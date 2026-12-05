@@ -1,4 +1,7 @@
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
+const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+/** 符号を保ったべき乗 (中央付近を細かく、端を大きく) */
+const expo = (v: number, p: number) => Math.sign(v) * Math.abs(v) ** p;
 
 export class Input {
   throttle = 0; brake = 0; steer = 0; handbrake = 0;
@@ -10,9 +13,14 @@ export class Input {
   private keys = new Set<string>();
   private padGas = false; private padBrake = false; private padHb = false;
   private wheelRot = 0; private wheelActive = false; private wheelLast = 0;
-  private readonly wheelMax = 1.5;
+  private readonly wheelMax = 2.0;      // 画面のハンドルがフルロックまで回る角度 [rad] (約115°)
   private lookActive = false; private lookX = 0; private lookY = 0;
   private kbSteer = 0;
+  private padSteer = 0;
+  private padPrev: boolean[] = [];
+  /** パッドが接続されている (操作したら true) */
+  padActive = false;
+  private padLooking = false;
   private wheelEl: HTMLElement;
 
   constructor(canvas: HTMLElement) {
@@ -76,26 +84,79 @@ export class Input {
     document.getElementById('view')!.addEventListener('click', () => (this.viewRequested = true));
   }
 
-  update(dt: number) {
+  /**
+   * @param dt      経過時間 [s]
+   * @param speed   車速 [km/h] (ハンドル操作を速度に合わせて変えるため)
+   */
+  update(dt: number, speed = 0) {
     const k = (c: string) => this.keys.has(c);
+    const pad = this.readPad();
+    const spd = clamp(speed / 150, 0, 1);       // 0 (停止) .. 1 (150km/h以上)
+
+    // ---- ペダル ----
     const gas = k('KeyW') || k('ArrowUp') || this.padGas;
     const brk = k('KeyS') || k('ArrowDown') || this.padBrake;
-    this.throttle = this.approach(this.throttle, gas ? 1 : 0, dt * (gas ? 4 : 8));
-    this.brake = this.approach(this.brake, brk ? 1 : 0, dt * (brk ? 6 : 10));
-    this.handbrake = k('Space') || this.padHb ? 1 : 0;
+    const gasT = Math.max(gas ? 1 : 0, pad ? pad.gas : 0);
+    const brkT = Math.max(brk ? 1 : 0, pad ? pad.brake : 0);
+    // キー: 踏み込みは少し遅れて (ガバッと開けない) 戻しは速く。アナログ入力はそのまま
+    this.throttle = pad && pad.gas > 0 && !gas ? pad.gas : this.approach(this.throttle, gasT, dt * (gas ? 3.2 : 8));
+    this.brake = pad && pad.brake > 0 && !brk ? pad.brake : this.approach(this.brake, brkT, dt * (brk ? 5 : 10));
+    this.handbrake = k('Space') || this.padHb || (pad && pad.hb) ? 1 : 0;
 
-    const kbTarget = (k('KeyD') || k('ArrowRight') ? 1 : 0) - (k('KeyA') || k('ArrowLeft') ? 1 : 0);
-    this.kbSteer = this.approach(this.kbSteer, kbTarget, dt * (kbTarget === 0 ? 5 : 2.8));
+    // ---- キーボードのハンドル ----
+    // 実車のハンドルを回す手つきを真似る: 高速ほどゆっくり切り足し、離すと速く戻る (セルフアライニング)。
+    // タップなら小舵角、押し続ければフルロックまで。逆方向へは一気に切り返せる
+    const dir = (k('KeyD') || k('ArrowRight') ? 1 : 0) - (k('KeyA') || k('ArrowLeft') ? 1 : 0);
+    const build = lerp(2.6, 0.9, spd ** 0.6);            // 切り足し速度 [/s]
+    const back = lerp(3.4, 6.0, spd);                    // 戻り速度 [/s]
+    if (dir === 0) this.kbSteer = this.approach(this.kbSteer, 0, dt * back);
+    else if (this.kbSteer * dir < 0) this.kbSteer = this.approach(this.kbSteer, 0, dt * (back + build) * 1.4);   // 切り返し
+    else this.kbSteer = this.approach(this.kbSteer, dir, dt * build);
 
-    if (!this.wheelActive) this.wheelRot = this.approach(this.wheelRot, 0, dt * 3.5);
+    // ---- タッチのハンドル: 指を離すとまっすぐに戻る (速いほど勢いよく) ----
+    if (!this.wheelActive) this.wheelRot = this.approach(this.wheelRot, 0, dt * lerp(2.6, 6.0, spd));
     this.wheelEl.style.transform = `rotate(${this.wheelRot}rad)`;
-    const touchSteer = this.wheelRot / this.wheelMax;
-    this.steer = clamp(this.kbSteer + touchSteer, -1, 1);
+    const touchSteer = expo(this.wheelRot / this.wheelMax, 1.35);
 
-    if (!this.lookActive) {
+    // ---- ゲームパッド: スティックはアナログ。速度が上がるほど遊びを大きく・鈍くする ----
+    if (pad) {
+      const dz = lerp(0.07, 0.12, spd);
+      const raw = Math.abs(pad.steer) < dz ? 0 : Math.sign(pad.steer) * (Math.abs(pad.steer) - dz) / (1 - dz);
+      const target = expo(raw, lerp(1.5, 1.9, spd));
+      this.padSteer = this.approach(this.padSteer, target, dt * (Math.abs(target) > Math.abs(this.padSteer) ? lerp(7, 3.2, spd) : lerp(9, 12, spd)));
+    } else this.padSteer = 0;
+
+    // 同時入力は大きい方を採用 (足し算だと切りすぎる)
+    const parts = [this.kbSteer, touchSteer, this.padSteer];
+    this.steer = clamp(parts.reduce((m, v) => (Math.abs(v) > Math.abs(m) ? v : m), 0), -1, 1);
+
+    if (!this.lookActive && !this.padLooking) {
       this.lookYaw = this.approach(this.lookYaw, 0, dt * 3);
       this.lookPitch = this.approach(this.lookPitch, 0, dt * 3);
     }
+  }
+
+  /** 標準マッピングのゲームパッド (左スティック=ハンドル、RT=アクセル、LT=ブレーキ、A=サイド、Y=視点、X=復帰、Start=メニュー) */
+  private readPad() {
+    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    const gp = Array.from(pads).find((g) => g && g.connected && g.mapping === 'standard');
+    if (!gp) { this.padActive = false; return null; }
+    const b = (i: number) => !!gp.buttons[i]?.pressed;
+    const edge = (i: number, fn: () => void) => { const on = b(i); if (on && !this.padPrev[i]) fn(); this.padPrev[i] = on; };
+    edge(3, () => (this.viewRequested = true));
+    edge(2, () => (this.resetRequested = true));
+    edge(9, () => (this.pauseRequested = true));
+    const trig = (i: number) => clamp(gp.buttons[i]?.value ?? 0, 0, 1);
+    const out = { steer: gp.axes[0] ?? 0, gas: trig(7), brake: trig(6), hb: b(0) || b(1) };
+    this.padActive = this.padActive || Math.abs(out.steer) > 0.2 || out.gas > 0.1 || out.brake > 0.1;
+    // 右スティックで見回し
+    const rx = gp.axes[2] ?? 0, ry = gp.axes[3] ?? 0;
+    this.padLooking = Math.abs(rx) > 0.15 || Math.abs(ry) > 0.15;
+    if (this.padLooking) {
+      this.lookYaw = clamp(this.lookYaw - expo(rx, 2) * 0.05, -2.0, 2.0);
+      this.lookPitch = clamp(this.lookPitch - expo(ry, 2) * 0.03, -0.55, 0.6);
+    }
+    return out;
   }
 
   private approach(v: number, target: number, step: number) {

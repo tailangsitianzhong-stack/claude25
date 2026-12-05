@@ -43,6 +43,7 @@ export interface CockpitState {
   brake: number;
   gear: number;         // -1=R, 0=N, 1..5
   rpm: number;
+  boost: number;        // ターボの過給 0..1
   kmh: number;
   headX: number;        // 頭の横揺れ (肩も少しつられる)
 }
@@ -393,7 +394,7 @@ export class Cockpit {
     const fuel: DialSpec = { cx: 820, cy: 98, r: 72, start: Math.PI * 0.8, sweep: Math.PI * 0.6, max: 1 };
     const temp: DialSpec = { cx: 820, cy: 236, r: 72, start: Math.PI * 0.8, sweep: Math.PI * 0.6, max: 1 };
     drawDial(cctx, speedo, { major: 20, minor: 10, label: (v) => (v % 40 === 0 ? String(v) : ''), title: 'km/h', font: 26 });
-    drawDial(cctx, tacho, { major: 1000, minor: 250, label: (v) => String(v / 1000), red: 7000, title: 'x1000r/min', font: 32 });
+    drawDial(cctx, tacho, { major: 1000, minor: 250, label: (v) => String(v / 1000), red: 8000, title: 'x1000r/min', font: 32 });
     drawDial(cctx, fuel, { major: 0.5, minor: 0.25, label: (v) => (v === 0 ? 'E' : v === 1 ? 'F' : ''), title: 'FUEL', font: 22 });
     drawDial(cctx, temp, { major: 0.5, minor: 0.25, label: (v) => (v === 0 ? 'C' : v === 1 ? 'H' : ''), title: 'TEMP', font: 22 });
     ['#3a1410', '#3a2a08', '#0a2a14', '#0a1a3a', '#3a1410'].forEach((c2, i) => { cctx.fillStyle = c2; cctx.fillRect(70 + i * 22, 20, 16, 10); });  // 警告灯(消灯)
@@ -637,9 +638,10 @@ export class Cockpit {
     // 計器
     this.needles.speed.set(s.kmh);
     this.needles.tach.set(s.rpm);
-    const boost = clamp((s.rpm - 2200) / 3000, 0, 1) * s.throttle - 0.6 * (1 - s.throttle) * clamp(s.rpm / 3000, 0, 1);
-    this.needles.BOOST.set(boost + 1);
-    this.oilTemp += (70 + (s.rpm / 7000) * 40 - this.oilTemp) * Math.min(1, dt * 0.05);
+    // ブースト計: 全開で +0.85bar、アクセルを戻した回転中は負圧 (-0.6bar 付近)
+    const vac = (1 - s.throttle) * clamp(s.rpm / 3000, 0, 1) * 0.6;
+    this.needles.BOOST.set(1 + 0.85 * s.boost - vac * (1 - s.boost));
+    this.oilTemp += (70 + (s.rpm / 8000) * 40 - this.oilTemp) * Math.min(1, dt * 0.05);
     this.needles.OIL.set(this.oilTemp);
     this.needles.VOLT.set(13.8 + Math.sin(performance.now() * 0.0007) * 0.1);
 

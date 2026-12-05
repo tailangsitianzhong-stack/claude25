@@ -54,6 +54,7 @@ function setView(v: View) {
   view = v;
   if (v === 'chase') { world.scene.add(camera); chaseYaw = car.heading; } else { chassis.add(camera); camera.rotation.set(0, 0, 0); }
   cockpit.head.visible = v === 'chase';
+  audio.setView(v === 'cockpit');
   resize();
 }
 
@@ -189,8 +190,8 @@ document.querySelectorAll<HTMLElement>('.seg').forEach((seg) => {
   });
 });
 $('help').innerHTML = isTouch
-  ? '左: ハンドルを回す ／ 右: アクセル・ブレーキ(止まって長押しでバック) ／ 画面ドラッグで見回し<br>HAND=サイドブレーキ(ドリフトのきっかけ) ⟲=コースに戻る 視点=車内/車外の切替'
-  : 'W/↑ アクセル ・ S/↓ ブレーキ(止まって長押しでバック) ・ A D/←→ ハンドル ・ Space サイドブレーキ<br>ドラッグで見回し ・ C 視点切替(車内/車外) ・ R コースに戻る ・ Esc メニュー';
+  ? '左: ハンドルを回す(指を離すとまっすぐ戻る) ／ 右: アクセル・ブレーキ(止まって長押しでバック) ／ 画面ドラッグで見回し<br>HAND=サイドブレーキ(ドリフトのきっかけ) ⟲=コースに戻る 視点=車内/車外の切替'
+  : 'W/↑ アクセル ・ S/↓ ブレーキ(止まって長押しでバック) ・ A D/←→ ハンドル(押し続けるほど切れる・高速ほどゆっくり) ・ Space サイドブレーキ<br>ドラッグで見回し ・ C 視点切替(車内/車外) ・ R コースに戻る ・ Esc メニュー';
 
 async function enterPlay(restart: boolean) {
   audio.start(); audio.resume();
@@ -201,7 +202,7 @@ async function enterPlay(restart: boolean) {
     try { await (screen.orientation as unknown as { lock?: (o: string) => Promise<void> }).lock?.('landscape'); } catch { /* ignore */ }
     try { await (navigator as unknown as { wakeLock?: { request: (t: string) => Promise<unknown> } }).wakeLock?.request('screen'); } catch { /* ignore */ }
   }
-  if (restart || needsReset || !startedOnce) { resetGame(); startedOnce = true; }
+  if (restart || needsReset || !startedOnce) { resetGame(); startedOnce = true; audio.ignite(); }
   else state = pausedFrom;
   resize();
 }
@@ -225,6 +226,7 @@ const ROAD: Surface = { mu: 1.1, rolling: 0 };
 const GRAVEL: Surface = { mu: 0.7, rolling: 2.5 };
 let physAcc = 0;
 let impact = 0;
+let lastImpactSound = 0;
 
 function stepPhysics() {
   const q0 = track.query(car.x, car.z);
@@ -236,6 +238,7 @@ function stepPhysics() {
   const q = track.query(car.x, car.z);
   const hit = car.collideRail(q.cx, q.cz, -q.tz, q.tx, track.railOffset - 0.12);
   if (hit > 0) impact = Math.max(impact, Math.min(1, hit / 12));
+  if (hit > 1.5 && performance.now() - lastImpactSound > 250) { lastImpactSound = performance.now(); audio.impact(Math.min(1, hit / 14)); }
   return q;
 }
 
@@ -283,7 +286,7 @@ function frame(now: number) {
 
   let q = track.query(car.x, car.z);
   if (state !== 'menu') {
-    input.update(dt);
+    input.update(dt, Math.abs(car.speed) * 3.6);
     if (state === 'countdown') {
       const before = Math.ceil(countdown);
       countdown -= dt;
@@ -296,7 +299,13 @@ function frame(now: number) {
     while (physAcc >= PHYS_DT) { q = stepPhysics(); physAcc -= PHYS_DT; }
     updateLap(q, dt);
     dist += Math.abs(car.speed) * dt;
-    audio.update(car.rpm, state === 'countdown' ? input.throttle : car.gear === -1 ? input.brake : input.throttle, car.speed, car.slip, Math.abs(q.offset) > track.width / 2 ? 1 : 0);
+    audio.update({
+      rpm: car.rpm,
+      throttle: state === 'countdown' ? input.throttle : car.gear === -1 ? input.brake : input.throttle,
+      load: car.load, boost: car.boost, speed: car.speed, slip: car.slip,
+      offroad: Math.abs(q.offset) > track.width / 2 ? 1 : 0,
+      gear: car.gear, limiter: car.limiter, shifting: car.shifting,
+    });
   }
 
   // 車の姿勢
@@ -336,7 +345,7 @@ function frame(now: number) {
     dt, wheelAngle: THREE.MathUtils.clamp(car.delta * 9, -4.7, 4.7),
     throttle: state === 'run' || state === 'countdown' ? input.throttle : 0,
     brake: state === 'run' ? input.brake : 0,
-    gear: car.gear, rpm: car.rpm, kmh: Math.abs(car.speed) * 3.6, headX,
+    gear: car.gear, rpm: car.rpm, boost: car.boost, kmh: Math.abs(car.speed) * 3.6, headX,
   });
 
   // HUD (10Hz)
@@ -397,4 +406,4 @@ QualityManager.calibrate().then((hz) => {
 });
 
 // デバッグ/テスト用
-(window as unknown as { __game: unknown }).__game = { car, track, settings, quality, input, cockpit, body, camera, setView, get state() { return state; } };
+(window as unknown as { __game: unknown }).__game = { car, audio, track, settings, quality, input, cockpit, body, camera, setView, get state() { return state; } };
