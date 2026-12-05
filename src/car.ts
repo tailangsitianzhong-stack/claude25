@@ -19,6 +19,7 @@ export interface CarInput {
   brake: number;      // 0..1
   steer: number;      // -1(左)..1(右)
   handbrake: number;  // 0..1
+  kick?: number;      // クラッチキック 0/1 (押した瞬間に後輪を空転させてテールを出す)
 }
 
 export interface Surface {
@@ -56,6 +57,8 @@ const MAX_LOCK = 0.6;
 // 大きいと中間の入力でもう限界に達してしまい、半分以上の舵が「効かない領域」になる。
 // 小さくして、舵の量とG (横加速度) がほぼ比例するようにした
 const LOCK_SLIP = FRONT_PEAK * 0.3;
+const COUNTER_GAIN = 0.8;       // ドリフトアシストの前輪切り角 / 車体スリップ角
+const KICK_TIME = 0.4;          // クラッチキックの効いている時間 [s]
 
 const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
 const tire = (alpha: number, B: number, D: number) => D * Math.sin(TIRE_C * Math.atan(B * alpha));
@@ -83,6 +86,7 @@ export class Car {
   steer = 0;            // 入力を速度制限したもの -1..1
   delta = 0;            // 前輪の実舵角 [rad]
   assist = 1;           // 0=なし .. 1=強 (トラクション/スタビリティ制御)
+  driftAssist = 0;      // 0..1 ドリフトアシスト (滑ったら自動でカウンターステア)
   boost = 0;            // ターボの過給 0..1 (アクセルを踏んでも回転が低いと遅れて立ち上がる)
   load = 0;             // いま出しているトルク / その回転数の最大トルク (0..1) — エンジン音用
   limiter = false;      // レブリミッター作動中
@@ -98,6 +102,9 @@ export class Car {
   wheelspin = 0;
 
   private shiftTimer = 0;
+  private kickTimer = 0;
+  private kickCooldown = 0;
+  private kickPrev = 0;
   private driveSlow = 0;    // シフトスケジュール用に平滑化したアクセル開度
   private revTimer = 0;
   private sinceShift = 0;
@@ -109,7 +116,7 @@ export class Car {
     this.gear = 1; this.rpm = IDLE; this.steer = this.delta = 0;
     this.speed = this.vf = this.vl = this.beta = 0;
     this.latAcc = this.longAcc = this.slip = this.wheelspin = this.ax = 0;
-    this.shiftTimer = this.revTimer = this.sinceShift = this.driveSlow = 0;
+    this.shiftTimer = this.revTimer = this.sinceShift = this.driveSlow = this.kickTimer = this.kickCooldown = 0;
     this.boost = this.load = 0; this.limiter = this.shifting = false;
   }
 
@@ -146,7 +153,13 @@ export class Car {
     let lock = Math.min(MAX_LOCK, LOCK_SLIP + (WHEELBASE * mu * G) / Math.max(vf * vf, 1));
     // カウンターステア方向には車体スリップ角ぶん余計に切れる
     if (this.steer * beta > 0) lock = Math.min(MAX_LOCK, lock + Math.abs(beta));
-    const delta = this.steer * lock;
+    let delta = this.steer * lock;
+    // ドリフトアシスト: 車体が横を向いて滑っているとき、前輪を進行方向へ自動で切る (カウンターステア)。
+    // プレイヤーの舵は上乗せ → 曲がる方へ切れば角度が深くなり、緩めれば浅くなる
+    if (this.driftAssist > 0 && vf > 6) {
+      const w = clamp((Math.abs(beta) - 0.1) / 0.2, 0, 1);
+      delta = clamp(delta + clamp(beta * COUNTER_GAIN, -MAX_LOCK, MAX_LOCK) * w * this.driftAssist, -MAX_LOCK, MAX_LOCK);
+    }
     this.delta = delta;
 
     // ---------- ギア ----------
@@ -162,8 +175,16 @@ export class Car {
     const drive = reverse ? inp.brake : inp.throttle;
     const brakePedal = reverse ? inp.throttle : inp.brake;
     const hb = inp.handbrake;
+    // クラッチキック: 押した瞬間に回転を跳ね上げて後輪へ駆動を叩き込む (走行中・前進・クールダウン明け)
+    this.kickCooldown = Math.max(0, this.kickCooldown - dt);
+    const kickIn = inp.kick ?? 0;
+    if (kickIn > 0.5 && this.kickPrev <= 0.5 && this.kickCooldown === 0 && !reverse && vf > 6) { this.kickTimer = KICK_TIME; this.kickCooldown = 1.0; }
+    this.kickPrev = kickIn;
+    this.kickTimer = Math.max(0, this.kickTimer - dt);
+    const kickK = this.kickTimer / KICK_TIME;
 
     this.shiftTimer = Math.max(0, this.shiftTimer - dt);
+    const holdGear = this.driftAssist > 0 && Math.abs(beta) > 0.15 && drive > 0.3;   // ドリフト中はシフトアップしない (回転を保つ)
     this.driveSlow += (drive - this.driveSlow) * Math.min(1, dt / 1.0);
     const ratioOf = (g: number) => (g === -1 ? REVERSE_RATIO : GEARS[g - 1]) * FINAL;
     const wheelRpm = (g: number) => (Math.abs(vf) / WHEEL_R) * ratioOf(g) * (60 / (2 * Math.PI));
@@ -177,7 +198,7 @@ export class Car {
       const gap = this.gear > 1 ? GEARS[this.gear - 2] / GEARS[this.gear - 1] : 1.6;
       const downAt = Math.max(Math.min(1800, (0.85 * 3000) / gap), this.driveSlow > 0.75 ? 1800 + ((this.driveSlow - 0.75) / 0.25) * 1800 : 0);
       const settled = this.sinceShift > 0.8; // 変速直後は次の変速をしない (ハンチング防止)
-      if (this.gear < GEARS.length && (r > REDLINE - 250 || (settled && r > upAt))) { this.gear++; this.shiftTimer = 0.22; this.sinceShift = 0; }
+      if (this.gear < GEARS.length && (r > REDLINE - 250 || (settled && r > upAt && !holdGear))) { this.gear++; this.shiftTimer = 0.22; this.sinceShift = 0; }
       else if (this.gear > 1 && (r < 1500 || (settled && r < downAt)) && wheelRpm(this.gear - 1) < SHIFT_UP - 900) { this.gear--; this.shiftTimer = 0.15; this.sinceShift = 0; }
     }
     const ratio = ratioOf(this.gear);
@@ -194,6 +215,7 @@ export class Car {
     // ---------- エンジン / 駆動力 (後輪) ----------
     const wr = wheelRpm(this.gear);
     let engineRpm = Math.max(wr, drive > 0.05 ? 1500 + drive * 2300 : IDLE);   // 低速は半クラッチ
+    if (kickK > 0) engineRpm = Math.min(REDLINE - 300, engineRpm + 2800 * kickK);
     // ターボ: 回転が低いほど立ち上がりが遅い (ターボラグ)。アクセルを戻すとすぐ抜ける
     {
       const bt = drive > 0.05 ? clamp(drive * 1.1, 0, 1) * clamp((engineRpm - 1700) / 2600, 0, 1) : 0;
@@ -226,8 +248,12 @@ export class Car {
     // ---------- トラクション ----------
     // ATTESA 風: ふだんは後輪寄り (前15%)。後輪の摩擦が足りなくなりそうなら最大50%まで前へ回す
     let spin = 0, Fdf = 0;
-    if (drive > 0.02 && Fdrive !== 0) {
-      const share = 0.15 + 0.35 * clamp((Math.abs(Fdrive) * 0.85 / Dr0 - 0.55) / 0.45, 0, 1);
+    // ドリフトアシスト: 滑っている間は後輪へ全力で駆動 (4WDの前配分を切り、空転を保ってテールを出し続ける)
+    const slide = this.driftAssist * clamp((Math.abs(beta) - 0.12) / 0.15, 0, 1) * (1 - clamp((Math.abs(beta) - 0.45) / 0.25, 0, 1)) * (reverse ? 0 : 1);   // 角度が深すぎたら (≈25°〜40°) 駆動を抜いてスピンを防ぐ
+    if (slide > 0 && drive > 0.4) Fdrive = Math.max(Fdrive * (1 + 0.7 * slide * drive), Dr0 * 1.12 * slide * Math.min(1, drive * 1.25));
+    if (kickK > 0 && !reverse) Fdrive = Math.max(Fdrive, Dr0 * (1.08 + 0.3 * kickK));   // キック: 後輪の限界を超える駆動力
+    if ((drive > 0.02 || kickK > 0) && Fdrive !== 0) {
+      const share = (0.15 + 0.35 * clamp((Math.abs(Fdrive) * 0.85 / Dr0 - 0.55) / 0.45, 0, 1)) * (1 - slide);
       Fdf = Fdrive * share;
       Fdrive -= Fdf;                                         // 以降 Fdrive は後輪の分
       // 前輪: 旋回に使っている横力を除いた余裕の範囲だけ駆動できる
@@ -235,7 +261,7 @@ export class Car {
       if (Math.abs(Fdf) > capF) { Fdrive += Fdf - Math.sign(Fdf) * capF; Fdf = Math.sign(Fdf) * capF; }
       // 後輪: 物理的上限 = 摩擦円。アシストは「いまの旋回に必要な横力」を残すよう駆動力を絞る (TCS)
       const tcCap = Math.max(0.15 * Dr0, Math.sqrt(Math.max(0, (0.95 * Dr0) ** 2 - Fyr0 * Fyr0)));
-      const cap = Dr0 + (tcCap - Dr0) * this.assist;
+      const cap = kickK > 0 ? Dr0 : Dr0 + (tcCap - Dr0) * this.assist;
       if (Math.abs(Fdrive) > cap) {
         if (cap >= Dr0 * 0.999) {                           // アシストなし: 空転
           spin = clamp((Math.abs(Fdrive) - Dr0) / Dr0 + 0.3, 0, 1);
@@ -282,7 +308,7 @@ export class Car {
     }
 
     // スタビリティアシスト: 大きく滑ったら舵角どおりのヨーへ引き戻す (サイドブレーキ中は効かせない)
-    if (this.assist > 0 && hb < 0.05 && vfN > 5) {
+    if (this.assist > 0 && hb < 0.05 && vfN > 5 && kickK === 0) {
       // 目標ヨー = 舵角どおり、ただしグリップで出せる範囲 (0.9μg/v) まで
       const lim = (0.9 * mu * G) / vfN;
       const omegaRef = clamp((vfN * Math.tan(delta)) / WHEELBASE, -lim, lim);

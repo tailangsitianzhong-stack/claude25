@@ -4,7 +4,7 @@ const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 const expo = (v: number, p: number) => Math.sign(v) * Math.abs(v) ** p;
 
 export class Input {
-  throttle = 0; brake = 0; steer = 0; handbrake = 0;
+  throttle = 0; brake = 0; steer = 0; handbrake = 0; kick = 0;
   lookYaw = 0; lookPitch = 0;
   resetRequested = false;
   pauseRequested = false;
@@ -12,6 +12,7 @@ export class Input {
 
   private keys = new Set<string>();
   private padL = false; private padR = false;
+  private padKick = false;
   private padGas = false; private padBrake = false; private padHb = false;
   private wheelRot = 0; private wheelActive = false; private wheelLast = 0;
   private readonly wheelMax = 2.0;      // 画面のハンドルがフルロックまで回る角度 [rad] (約115°)
@@ -79,6 +80,7 @@ export class Input {
     };
     hold('steerL', (v) => (this.padL = v));
     hold('steerR', (v) => (this.padR = v));
+    hold('kick', (v) => (this.padKick = v));
     hold('gas', (v) => (this.padGas = v));
     hold('brake', (v) => (this.padBrake = v));
     hold('hb', (v) => (this.padHb = v));
@@ -105,6 +107,7 @@ export class Input {
     this.throttle = pad && pad.gas > 0 && !gas ? pad.gas : this.approach(this.throttle, gasT, dt * (gas ? 3.2 : 8));
     this.brake = pad && pad.brake > 0 && !brk ? pad.brake : this.approach(this.brake, brkT, dt * (brk ? 5 : 10));
     this.handbrake = k('Space') || this.padHb || (pad && pad.hb) ? 1 : 0;
+    this.kick = k('ShiftLeft') || k('ShiftRight') || k('KeyK') || this.padKick || (pad && pad.kick) ? 1 : 0;
 
     // ---- キーボードのハンドル ----
     // 実車のハンドルを回す手つきを真似る: 高速ほどゆっくり切り足し、離すと速く戻る (セルフアライニング)。
@@ -150,7 +153,7 @@ export class Input {
     edge(2, () => (this.resetRequested = true));
     edge(9, () => (this.pauseRequested = true));
     const trig = (i: number) => clamp(gp.buttons[i]?.value ?? 0, 0, 1);
-    const out = { steer: gp.axes[0] ?? 0, gas: trig(7), brake: trig(6), hb: b(0) || b(1) };
+    const out = { steer: gp.axes[0] ?? 0, gas: trig(7), brake: trig(6), hb: b(0) || b(1), kick: b(4) || b(5) };
     this.padActive = this.padActive || Math.abs(out.steer) > 0.2 || out.gas > 0.1 || out.brake > 0.1;
     // 右スティックで見回し
     const rx = gp.axes[2] ?? 0, ry = gp.axes[3] ?? 0;

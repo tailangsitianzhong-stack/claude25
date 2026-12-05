@@ -1,10 +1,12 @@
 import type { QualityKey } from './quality';
 export type { QualityKey };
 export type TimeOfDay = 'day' | 'sunset' | 'night';
-export type Mode = 'free' | 'attack';
-export type Assist = 'high' | 'low' | 'off';
+export type Mode = 'free' | 'attack' | 'drift';
+export type Assist = 'high' | 'low' | 'off' | 'drift';
 export type SteerUI = 'wheel' | 'button';
-export const ASSIST_VALUE: Record<Assist, number> = { high: 1, low: 0.45, off: 0 };
+export const ASSIST_VALUE: Record<Assist, number> = { high: 1, low: 0.45, off: 0, drift: 0 };
+/** ドリフトアシスト (カウンターステア自動 + 駆動維持) は「ドリフト」設定のときだけ */
+export const DRIFT_ASSIST_VALUE: Record<Assist, number> = { high: 0, low: 0, off: 0, drift: 1 };
 
 export interface Settings {
   quality: QualityKey;
@@ -30,6 +32,12 @@ export function saveSettings(s: Settings) {
   try { localStorage.setItem(KEY, JSON.stringify(s)); } catch { /* ignore */ }
 }
 
+export function loadBestDrift(): number {
+  return parseFloat(localStorage.getItem('cockpit-drive-best-drift-v1') || '0') || 0;
+}
+export function saveBestDrift(v: number) {
+  try { localStorage.setItem('cockpit-drive-best-drift-v1', String(v)); } catch { /* ignore */ }
+}
 export function loadBest(): number | null {
   const v = localStorage.getItem('cockpit-drive-best-v1');
   return v ? parseFloat(v) : null;

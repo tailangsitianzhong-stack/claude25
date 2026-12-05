@@ -19,7 +19,11 @@
   #hud .top .big { font-size:26px; font-weight:700; }
   #hud .dbg { position:absolute; top:max(8px,env(safe-area-inset-top)); left:max(10px,env(safe-area-inset-left)); font-size:11px; opacity:.55; font-variant-numeric:tabular-nums; }
   #msg { position:absolute; top:34%; left:0; right:0; text-align:center; font-size:min(16vw,110px); font-weight:800; letter-spacing:.04em; }
+  #msg.small { font-size:min(7vw,44px); top:30%; color:#ffd24a; }
   #msg.warn { font-size:min(7vw,40px); color:#ffb02e; top:22%; }
+  #drift { position:absolute; top:max(118px,calc(env(safe-area-inset-top) + 108px)); left:0; right:0; text-align:center; font-variant-numeric:tabular-nums; }
+  #drift .chain { font-size:min(9vw,48px); font-weight:800; color:#ffd24a; }
+  #drift .sub { font-size:16px; font-weight:700; opacity:.9; }
   #speed { position:absolute; bottom:max(10px,env(safe-area-inset-bottom)); left:50%; transform:translateX(-50%); font-size:20px; font-weight:700; font-variant-numeric:tabular-nums; opacity:.85; }
 
   #touch { position:fixed; inset:0; pointer-events:none; display:none; }
@@ -40,6 +44,7 @@
   #brake { width:min(15vh,86px); height:min(26vh,130px); }
   #gas { width:min(18vh,100px); height:min(36vh,180px); }
   #hb { position:absolute; right:max(18px,env(safe-area-inset-right)); bottom:calc(max(14px,env(safe-area-inset-bottom)) + min(38vh,190px)); width:64px; height:40px; font-size:12px; border-radius:10px; }
+  #kick { position:absolute; right:calc(max(18px,env(safe-area-inset-right)) + 74px); bottom:calc(max(14px,env(safe-area-inset-bottom)) + min(38vh,190px)); width:64px; height:40px; font-size:12px; border-radius:10px; }
   .sbtn { position:fixed; top:max(10px,env(safe-area-inset-top)); width:44px; height:44px; border-radius:50%; border:2px solid rgba(255,255,255,.6);
     background:rgba(0,0,0,.35); color:#fff; font-size:18px; display:flex; align-items:center; justify-content:center; touch-action:none; }
   #pause { right:max(10px,env(safe-area-inset-right)); }
@@ -68,6 +73,7 @@
 <div id="hud">
   <div class="dbg" id="dbg"></div>
   <div class="top" id="lapinfo"></div>
+  <div id="drift"></div>
   <div id="msg"></div>
   <div id="speed"></div>
 </div>
@@ -87,6 +93,7 @@
     <div class="pedal" id="steerR">▶</div>
   </div>
   <button class="pedal" id="hb">HAND</button>
+  <button class="pedal" id="kick">KICK</button>
   <div id="pedals">
     <div class="pedal" id="brake">BRAKE</div>
     <div class="pedal" id="gas">GAS</div>
@@ -104,10 +111,11 @@
       <div class="seg" data-key="mode">
         <button data-v="free">フリードライブ</button>
         <button data-v="attack">タイムアタック</button>
+        <button data-v="drift">ドリフト</button>
       </div></div>
-    <div class="row"><label>走行アシスト(横滑り・空転防止)</label>
+    <div class="row"><label>走行アシスト(ドリフト=自動カウンター)</label>
       <div class="seg" data-key="assist">
-        <button data-v="high">強</button><button data-v="low">弱</button><button data-v="off">なし</button>
+        <button data-v="high">強</button><button data-v="low">弱</button><button data-v="off">なし</button><button data-v="drift">ドリフト</button>
       </div></div>
     <div class="row touchonly"><label>ハンドル操作(タッチ)</label>
       <div class="seg" data-key="steerUI">

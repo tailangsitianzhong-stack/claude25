@@ -7,7 +7,8 @@ import { CarBody } from './carbody';
 import { Input } from './input';
 import { EngineAudio } from './audio';
 import { QualityManager, type Tier } from './quality';
-import { loadSettings, saveSettings, loadBest, saveBest, ASSIST_VALUE, type Settings } from './settings';
+import { loadSettings, saveSettings, loadBest, saveBest, loadBestDrift, saveBestDrift, ASSIST_VALUE, DRIFT_ASSIST_VALUE, type Settings } from './settings';
+import { DriftScore } from './drift';
 
 const $ = (id: string) => document.getElementById(id)!;
 const canvas = $('c') as HTMLCanvasElement;
@@ -145,6 +146,9 @@ let pausedFrom: State = 'run';
 let needsReset = true;
 let startedOnce = false;
 let countdown = 0;
+const drift = new DriftScore();
+let bestDrift = loadBestDrift();
+let driftCrash = false;
 let lapTime = 0, lapCount = 1, lastLap: number | null = null, bestLap: number | null = loadBest();
 let prevS = 0, sectorMask = 1, wrongWay = 0, msgTimer = 0;
 
@@ -162,10 +166,11 @@ function resetGame() {
   resetCar();
   lapTime = 0; lapCount = 1; lastLap = null; sectorMask = 1; wrongWay = 0;
   needsReset = false;
+  drift.reset();
   if (settings.mode === 'attack') { state = 'countdown'; countdown = 3.99; } else state = 'run';
 }
-function showMsg(text: string, ms = 1200, warn = false) {
-  const el = $('msg'); el.textContent = text; el.className = warn ? 'warn' : ''; msgTimer = ms / 1000;
+function showMsg(text: string, ms = 1200, warn = false, small = false) {
+  const el = $('msg'); el.textContent = text; el.className = warn ? 'warn' : small ? 'small' : ''; msgTimer = ms / 1000;
 }
 
 // ---------- menu ----------
@@ -188,13 +193,13 @@ document.querySelectorAll<HTMLElement>('.seg').forEach((seg) => {
     if (key === 'quality') quality.setMode(settings.quality);
     if (key === 'tod') applyTod();
     if (key === 'steerUI') applySteerUI();
-    if (key === 'assist') car.assist = ASSIST_VALUE[settings.assist];
+    if (key === 'assist') { car.assist = ASSIST_VALUE[settings.assist]; car.driftAssist = DRIFT_ASSIST_VALUE[settings.assist]; }
     syncSeg();
   });
 });
 $('help').innerHTML = isTouch
-  ? '左: ハンドルを回す か ◀▶ボタン(メニューで切替・離すとまっすぐ戻る) ／ 右: アクセル・ブレーキ(止まって長押しでバック) ／ 画面ドラッグで見回し<br>HAND=サイドブレーキ(ドリフトのきっかけ) ⟲=コースに戻る 視点=車内/車外の切替'
-  : 'W/↑ アクセル ・ S/↓ ブレーキ(止まって長押しでバック) ・ A D/←→ ハンドル(押し続けるほど切れる・高速ほどゆっくり) ・ Space サイドブレーキ<br>ドラッグで見回し ・ C 視点切替(車内/車外) ・ R コースに戻る ・ Esc メニュー';
+  ? '左: ハンドルを回す か ◀▶ボタン(メニューで切替・離すとまっすぐ戻る) ／ 右: アクセル・ブレーキ(止まって長押しでバック) ／ 画面ドラッグで見回し<br>HAND=サイドブレーキ KICK=クラッチキック(ドリフトのきっかけ) ⟲=コースに戻る 視点=車内/車外の切替'
+  : 'W/↑ アクセル ・ S/↓ ブレーキ(止まって長押しでバック) ・ A D/←→ ハンドル(押し続けるほど切れる・高速ほどゆっくり) ・ Space サイドブレーキ ・ Shift/K クラッチキック(テールを出す)<br>ドラッグで見回し ・ C 視点切替(車内/車外) ・ R コースに戻る ・ Esc メニュー';
 
 async function enterPlay(restart: boolean) {
   audio.start(); audio.resume();
@@ -241,6 +246,7 @@ function stepPhysics() {
   const q = track.query(car.x, car.z);
   const hit = car.collideRail(q.cx, q.cz, -q.tz, q.tx, track.railOffset - 0.12);
   if (hit > 0) impact = Math.max(impact, Math.min(1, hit / 12));
+  if (hit > 2.5) driftCrash = true;
   if (hit > 1.5 && performance.now() - lastImpactSound > 250) { lastImpactSound = performance.now(); audio.impact(Math.min(1, hit / 14)); }
   return q;
 }
@@ -283,6 +289,7 @@ function frame(now: number) {
       const q = track.query(car.x, car.z, false);
       const c = track.pts[q.index], t = track.tan[q.index];
       car.reset(c.x, c.z, Math.atan2(-t.x, -t.z));
+      drift.fail('RESET');
       prevS = q.s;
     }
   }
@@ -302,6 +309,17 @@ function frame(now: number) {
     while (physAcc >= PHYS_DT) { q = stepPhysics(); physAcc -= PHYS_DT; }
     updateLap(q, dt);
     dist += Math.abs(car.speed) * dt;
+    if (settings.mode === 'drift' && state === 'run') {
+      const onRoad = Math.abs(q.offset) < track.width / 2 + 0.1;
+      let ev = driftCrash ? drift.fail('CRASH') : drift.update(dt, car.beta, Math.abs(car.speed) * 3.6, onRoad);
+      driftCrash = false;
+      if (ev?.type === 'bank') {
+        showMsg(`+${ev.points}${ev.combo > 1 ? `  COMBO ×${drift.multiplier.toFixed(1)}` : ''}`, 1600, false, true);
+        if (drift.total > bestDrift) { bestDrift = drift.total; saveBestDrift(bestDrift); }
+      } else if (ev?.type === 'fail') showMsg(ev.reason === 'OFF' ? 'コース外' : ev.reason === 'SPIN' ? 'スピン' : 'クラッシュ', 1200, true);
+      else if (ev?.type === 'switch') showMsg(`切り返し +${ev.points}`, 700, false, true);
+      ev = null;
+    } else driftCrash = false;
     audio.update({
       rpm: car.rpm,
       throttle: state === 'countdown' ? input.throttle : car.gear === -1 ? input.brake : input.throttle,
@@ -359,10 +377,15 @@ function frame(now: number) {
     if (settings.mode === 'attack') {
       $('lapinfo').innerHTML = `LAP ${lapCount}<div class="big">${fmt(lapTime)}</div>LAST ${fmt(lastLap)} ／ BEST ${fmt(bestLap)}`;
       cockpit.drawInfo([`TIME ATTACK  LAP ${lapCount}`, fmt(lapTime)]);
+    } else if (settings.mode === 'drift') {
+      $('lapinfo').innerHTML = `DRIFT SCORE<div class="big">${drift.total.toLocaleString()}</div>BEST ${bestDrift.toLocaleString()}`;
+      cockpit.drawInfo(['DRIFT SCORE', drift.total.toLocaleString()]);
     } else {
       $('lapinfo').textContent = '';
       cockpit.drawInfo(['FREE DRIVE  ODO', `${(dist / 1000).toFixed(1)} km`]);
     }
+    $('drift').innerHTML = settings.mode === 'drift' && drift.active
+      ? `<div class="chain">+${Math.round(drift.chain).toLocaleString()}</div><div class="sub">${Math.round(drift.angle)}° ・ ×${drift.multiplier.toFixed(1)}</div>` : '';
     if (wrongWay > 1.5 && msgTimer <= 0) showMsg('逆走しています', 300, true);
     $('dbg').textContent = `${Math.round(quality.lastFps)}fps ${quality.current.label}${quality.auto ? '(自動)' : ''} ${quality.refreshHz}Hz`;
   }
@@ -396,6 +419,7 @@ function frame(now: number) {
 
 // ---------- boot ----------
 car.assist = ASSIST_VALUE[settings.assist];
+car.driftAssist = DRIFT_ASSIST_VALUE[settings.assist];
 applyTod();
 cockpit.head.visible = false;
 resetCar();
@@ -409,4 +433,4 @@ QualityManager.calibrate().then((hz) => {
 });
 
 // デバッグ/テスト用
-(window as unknown as { __game: unknown }).__game = { car, audio, track, settings, quality, input, cockpit, body, camera, setView, get state() { return state; } };
+(window as unknown as { __game: unknown }).__game = { car, audio, drift, track, settings, quality, input, cockpit, body, camera, setView, get state() { return state; } };
