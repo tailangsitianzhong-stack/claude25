@@ -169,6 +169,8 @@ function showMsg(text: string, ms = 1200, warn = false) {
 }
 
 // ---------- menu ----------
+function applySteerUI() { document.body.classList.toggle('steer-btn', settings.steerUI === 'button'); }
+applySteerUI();
 function syncSeg() {
   document.querySelectorAll<HTMLElement>('.seg').forEach((seg) => {
     const key = seg.dataset.key as keyof Settings;
@@ -185,12 +187,13 @@ document.querySelectorAll<HTMLElement>('.seg').forEach((seg) => {
     if (key === 'mode') needsReset = true;
     if (key === 'quality') quality.setMode(settings.quality);
     if (key === 'tod') applyTod();
+    if (key === 'steerUI') applySteerUI();
     if (key === 'assist') car.assist = ASSIST_VALUE[settings.assist];
     syncSeg();
   });
 });
 $('help').innerHTML = isTouch
-  ? '左: ハンドルを回す(指を離すとまっすぐ戻る) ／ 右: アクセル・ブレーキ(止まって長押しでバック) ／ 画面ドラッグで見回し<br>HAND=サイドブレーキ(ドリフトのきっかけ) ⟲=コースに戻る 視点=車内/車外の切替'
+  ? '左: ハンドルを回す か ◀▶ボタン(メニューで切替・離すとまっすぐ戻る) ／ 右: アクセル・ブレーキ(止まって長押しでバック) ／ 画面ドラッグで見回し<br>HAND=サイドブレーキ(ドリフトのきっかけ) ⟲=コースに戻る 視点=車内/車外の切替'
   : 'W/↑ アクセル ・ S/↓ ブレーキ(止まって長押しでバック) ・ A D/←→ ハンドル(押し続けるほど切れる・高速ほどゆっくり) ・ Space サイドブレーキ<br>ドラッグで見回し ・ C 視点切替(車内/車外) ・ R コースに戻る ・ Esc メニュー';
 
 async function enterPlay(restart: boolean) {

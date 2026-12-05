@@ -11,6 +11,7 @@ export class Input {
   viewRequested = false;
 
   private keys = new Set<string>();
+  private padL = false; private padR = false;
   private padGas = false; private padBrake = false; private padHb = false;
   private wheelRot = 0; private wheelActive = false; private wheelLast = 0;
   private readonly wheelMax = 2.0;      // 画面のハンドルがフルロックまで回る角度 [rad] (約115°)
@@ -76,6 +77,8 @@ export class Input {
       el.addEventListener('pointerdown', on);
       el.addEventListener('pointerup', off); el.addEventListener('pointercancel', off); el.addEventListener('lostpointercapture', off);
     };
+    hold('steerL', (v) => (this.padL = v));
+    hold('steerR', (v) => (this.padR = v));
     hold('gas', (v) => (this.padGas = v));
     hold('brake', (v) => (this.padBrake = v));
     hold('hb', (v) => (this.padHb = v));
@@ -106,7 +109,7 @@ export class Input {
     // ---- キーボードのハンドル ----
     // 実車のハンドルを回す手つきを真似る: 高速ほどゆっくり切り足し、離すと速く戻る (セルフアライニング)。
     // タップなら小舵角、押し続ければフルロックまで。逆方向へは一気に切り返せる
-    const dir = (k('KeyD') || k('ArrowRight') ? 1 : 0) - (k('KeyA') || k('ArrowLeft') ? 1 : 0);
+    const dir = (k('KeyD') || k('ArrowRight') || this.padR ? 1 : 0) - (k('KeyA') || k('ArrowLeft') || this.padL ? 1 : 0);
     const build = lerp(2.6, 0.9, spd ** 0.6);            // 切り足し速度 [/s]
     const back = lerp(3.4, 6.0, spd);                    // 戻り速度 [/s]
     if (dir === 0) this.kbSteer = this.approach(this.kbSteer, 0, dt * back);

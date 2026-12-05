@@ -3,6 +3,7 @@ export type { QualityKey };
 export type TimeOfDay = 'day' | 'sunset' | 'night';
 export type Mode = 'free' | 'attack';
 export type Assist = 'high' | 'low' | 'off';
+export type SteerUI = 'wheel' | 'button';
 export const ASSIST_VALUE: Record<Assist, number> = { high: 1, low: 0.45, off: 0 };
 
 export interface Settings {
@@ -10,12 +11,13 @@ export interface Settings {
   tod: TimeOfDay;
   mode: Mode;
   assist: Assist;
+  steerUI: SteerUI;     // タッチのハンドル: 円形ハンドル / ◀▶ボタン
 }
 
 const KEY = 'cockpit-drive-settings-v1';
 
 export function loadSettings(): Settings {
-  const d: Settings = { quality: 'auto', tod: 'day', mode: 'free', assist: 'high' };
+  const d: Settings = { quality: 'auto', tod: 'day', mode: 'free', assist: 'high', steerUI: 'wheel' };
   try {
     const s = JSON.parse(localStorage.getItem(KEY) || '{}');
     return { ...d, ...s };

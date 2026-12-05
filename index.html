@@ -28,6 +28,11 @@
   #wheel { position:absolute; left:max(18px,env(safe-area-inset-left)); bottom:max(14px,env(safe-area-inset-bottom));
     width:min(48vh,240px); height:min(48vh,240px); opacity:.55; }
   #wheel svg { width:100%; height:100%; display:block; will-change:transform; }
+  #steerbtns { position:absolute; left:max(18px,env(safe-area-inset-left)); bottom:max(14px,env(safe-area-inset-bottom)); display:none; gap:14px; }
+  body.steer-btn #wheel { display:none; }
+  body.steer-btn #steerbtns { display:flex; }
+  #steerbtns .pedal { width:min(24vh,112px); height:min(34vh,150px); font-size:28px; }
+  body:not(.touch) .touchonly { display:none; }
   #pedals { position:absolute; right:max(18px,env(safe-area-inset-right)); bottom:max(14px,env(safe-area-inset-bottom)); display:flex; gap:14px; align-items:flex-end; }
   .pedal { border:2px solid rgba(255,255,255,.6); border-radius:18px; background:rgba(255,255,255,.12); color:#fff; font-weight:700; font-size:14px;
     display:flex; align-items:center; justify-content:center; letter-spacing:.08em; }
@@ -77,6 +82,10 @@
       <rect x="-9" y="-100" width="18" height="26" rx="4" fill="#ff4d3d"/>
     </svg>
   </div>
+  <div id="steerbtns">
+    <div class="pedal" id="steerL">◀</div>
+    <div class="pedal" id="steerR">▶</div>
+  </div>
   <button class="pedal" id="hb">HAND</button>
   <div id="pedals">
     <div class="pedal" id="brake">BRAKE</div>
@@ -99,6 +108,10 @@
     <div class="row"><label>走行アシスト(横滑り・空転防止)</label>
       <div class="seg" data-key="assist">
         <button data-v="high">強</button><button data-v="low">弱</button><button data-v="off">なし</button>
+      </div></div>
+    <div class="row touchonly"><label>ハンドル操作(タッチ)</label>
+      <div class="seg" data-key="steerUI">
+        <button data-v="wheel">円形ハンドル</button><button data-v="button">◀ ▶ ボタン</button>
       </div></div>
     <div class="row"><label>画質</label>
       <div class="seg" data-key="quality">
