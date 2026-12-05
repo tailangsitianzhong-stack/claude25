@@ -5,7 +5,7 @@
  * - 車体: 全高 1.36m / 全幅 1.78m クラス、右ハンドル
  * - ドライバー: 身長 175cm 男性。H点 (y0.39, z0.12)、背もたれ 22°、肩 (y0.85, z0.31)、目 (y1.09, z0.26)
  *   上腕 0.30 / 前腕 0.27 / 大腿 0.44 / 下腿 0.43 m
- * - ハンドル: 直径 370mm、傾き 24°、10時10分で握る
+ * - ハンドル: 直径 370mm、傾き 24°、中心は H点の 0.41m 前・0.385m 上。10時10分で握る
  *
  * 車ローカル座標: x=右, y=上 (地面=0), z=後ろ (前方は -z)
  *
@@ -26,8 +26,11 @@ const SHOULDER_L = new THREE.Vector3(DX - 0.2, 0.854, 0.317);
 const SHOULDER_R = new THREE.Vector3(DX + 0.2, 0.854, 0.317);
 const HIP_L = new THREE.Vector3(DX - 0.09, 0.4, 0.14);
 const HIP_R = new THREE.Vector3(DX + 0.09, 0.4, 0.14);
-const UPPER_ARM = 0.3, FOREARM = 0.27, THIGH = 0.44, SHIN = 0.43;
-const WHEEL_POS = new THREE.Vector3(DX, 0.83, -0.1);
+const UPPER_ARM = 0.32, FOREARM = 0.27, THIGH = 0.44, SHIN = 0.43;
+const WRIST_D = 0.085;                            // リム中心 → 手首
+// H点→ハンドル中心 水平 0.41m / 目→ハンドル中心 0.6m (実車のスポーツクーペ相当)
+const WHEEL_POS = new THREE.Vector3(DX, 0.775, -0.29);
+const PEDAL_Z = -0.84;
 const WHEEL_TILT = (24 * Math.PI) / 180;
 const WHEEL_R = 0.185;
 const SHIFT_PIVOT = new THREE.Vector3(0.04, 0.43, -0.07);
@@ -216,6 +219,8 @@ export class Cockpit {
   private leg: Record<'L' | 'R', Limb>;
   private hand = { L: new THREE.Group(), R: new THREE.Group() };
   private shoe = { L: new THREE.Group(), R: new THREE.Group() };
+  /** 頭 (車外視点でだけ表示。車内視点ではカメラが頭の中にある) */
+  readonly head = new THREE.Group();
 
   // アニメーション状態
   private shiftAnim = 1;          // 0..1 (1=完了)
@@ -259,10 +264,8 @@ export class Cockpit {
     const skin = M({ color: 0xc89a7c, roughness: 0.7 });
     const belt = M({ color: 0x2a2a2e, roughness: 0.8, map: fabricTex });
     const shoeM = M({ color: 0x202020, roughness: 0.6 });
-    const paint = M({ color: 0x2e2347, roughness: 0.28, metalness: 0.55 }, false);   // ミッドナイトパープル風
-    const mirrorGlass = M({ color: 0x3c444e, roughness: 0.08, metalness: 1 }, false);
     const glass = new THREE.MeshStandardMaterial({ color: 0x8fa6b8, roughness: 0.05, metalness: 0, transparent: true, opacity: 0.07, depthWrite: false, side: THREE.DoubleSide });
-    this.envMats.push(paint, metal, glass, mirrorGlass);
+    this.envMats.push(metal, glass);
 
     // ---------------- 床・トーボード・トンネル ----------------
     B.add(new THREE.BoxGeometry(1.46, 0.03, 2.2), carpet, mat([0, 0.16, 0.45]));
@@ -271,15 +274,15 @@ export class Cockpit {
 
     // ---------------- ダッシュボード ----------------
     const lowerFace: [number, number][] = [...quad([-0.45, 0.66], [-0.47, 0.58], [-0.56, 0.57]), [-0.95, 0.5], [-0.95, 0.8]];
-    const plainDash: [number, number][] = [[-0.83, 0.91], [-0.62, 0.91], ...quad([-0.62, 0.91], [-0.44, 0.905], [-0.43, 0.85]), [-0.45, 0.66], ...lowerFace];
+    const plainDash: [number, number][] = [[-0.8, 0.895], [-0.62, 0.91], ...quad([-0.62, 0.91], [-0.44, 0.905], [-0.43, 0.85]), [-0.45, 0.66], ...lowerFace];
     B.add(extrudeZY(plainDash, -0.72, 0.12, 0.004), dash);                                     // 助手席側
     B.add(extrudeZY([                                                                          // 運転席側: メーターフードと奥のメーター部
-      [-0.83, 0.91], [-0.68, 0.932], ...quad([-0.68, 0.932], [-0.42, 0.936], [-0.405, 0.912]), [-0.42, 0.898], [-0.5, 0.895],
+      [-0.8, 0.895], [-0.68, 0.932], ...quad([-0.68, 0.932], [-0.42, 0.936], [-0.405, 0.912]), [-0.42, 0.898], [-0.5, 0.895],
       [-0.565, 0.89], [-0.565, 0.74], [-0.47, 0.735], [-0.455, 0.7], [-0.45, 0.66], ...lowerFace,
     ], 0.12, 0.6, 0.004), dash);
     B.add(extrudeZY(plainDash, 0.6, 0.72, 0.004), dash);                                         // 右端
-    B.add(new THREE.BoxGeometry(1.4, 0.004, 0.16), dashTop, mat([0, 0.913, -0.74]));             // 上面のフェルト調
-    for (let i = 0; i < 18; i++) B.add(new THREE.BoxGeometry(0.06, 0.003, 0.012), black, mat([-0.62 + i * 0.073, 0.917, -0.8]));  // デフロスター
+    B.add(new THREE.BoxGeometry(1.4, 0.004, 0.13), dashTop, mat([0, 0.913, -0.72]));             // 上面のフェルト調
+    for (let i = 0; i < 18; i++) B.add(new THREE.BoxGeometry(0.06, 0.003, 0.012), black, mat([-0.62 + i * 0.073, 0.912, -0.775]));  // デフロスター
     B.add(extrudeZY([[-0.47, 0.7], [-0.47, 0.55], [-0.62, 0.52], [-0.62, 0.7]], 0.2, 0.52), dash);  // コラム下カバー
     for (const x of [-0.62, 0.64]) {                                                             // 両端のベント
       B.add(rbox(0.1, 0.06, 0.03, 0.01), trimDark, mat([x, 0.83, -0.43]));
@@ -411,11 +414,11 @@ export class Cockpit {
     const pedalDefs: ['clutch' | 'brake' | 'gas', number, number][] = [['clutch', 0.2, 0.07], ['brake', 0.37, 0.08], ['gas', 0.5, 0.045]];
     for (const [k, x, w] of pedalDefs) {
       const p = this.pedals[k];
-      p.position.set(x, 0.56, -0.8); this.group.add(p);
+      p.position.set(x, 0.56, PEDAL_Z); this.group.add(p);
       const armP = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.3, 0.014), metal); armP.position.set(0, -0.15, 0.03); armP.rotation.x = -0.2; p.add(armP);
       const padP = new THREE.Mesh(rbox(w, k === 'gas' ? 0.11 : 0.065, 0.014, 0.006), rubber); padP.position.set(0, -0.3, 0.07); padP.rotation.x = -0.35; p.add(padP);
     }
-    B.add(rbox(0.08, 0.16, 0.02, 0.008), rubber, mat([0.07, 0.3, -0.72], [-0.7, 0, 0]));       // フットレスト
+    B.add(rbox(0.08, 0.16, 0.02, 0.008), rubber, mat([0.07, 0.3, PEDAL_Z + 0.08], [-0.7, 0, 0]));       // フットレスト
 
     // ---------------- シート ----------------
     const seat = (x: number) => {
@@ -446,10 +449,15 @@ export class Cockpit {
     // ---------------- 側面の隙間を塞ぐ: キックパネル / サイドシル / リアクォーター ----------------
     for (const s of [-1, 1]) {
       const xa = s * 0.72, xb = s * 0.78, lo = Math.min(xa, xb), hi = Math.max(xa, xb);
-      B.add(extrudeZY([[-1.0, 0.16], [-0.84, 0.16], [-0.84, 0.92], [-1.0, 0.9]], lo, hi), dash);          // キックパネル
-      B.add(rbox(0.1, 0.14, 2.7, 0.02), carpet, mat([s * 0.72, 0.22, 0.35]));                         // サイドシル
-      B.add(extrudeZY([[0.84, 0.16], [1.75, 0.16], [1.75, 0.97], [0.84, 0.95]], s > 0 ? 0.68 : -0.78, s > 0 ? 0.78 : -0.68), trim);  // リアクォーター内張り
-      B.add(rbox(0.06, 0.05, 0.5, 0.015), dash, mat([s * 0.68, 0.62, 1.22]));                         // 後席アームレスト
+      B.add(extrudeZY([[-0.84, 0.16], [-0.84, 0.9], [-0.98, 0.88], [-0.98, 0.72], [-0.86, 0.3], [-0.86, 0.16]], lo, hi), dash);  // キックパネル (前輪ハウスを避ける)
+      B.add(rbox(0.1, 0.14, 1.88, 0.02), carpet, mat([s * 0.72, 0.22, 0.11]));                         // サイドシル
+      B.add(extrudeZY([[0.84, 0.16], [1.04, 0.16], [1.04, 0.45], [1.2, 0.72], [1.75, 0.72], [1.75, 0.95], [0.84, 0.94]], s > 0 ? 0.68 : -0.78, s > 0 ? 0.78 : -0.68), trim);  // リアクォーター内張り
+      B.add(rbox(0.06, 0.05, 0.5, 0.015), dash, mat([s * 0.68, 0.76, 1.22]));                         // 後席アームレスト
+      {                                                                                                  // 後輪のホイールハウス (室内側の張り出し)
+        const arc: [number, number][] = [];
+        for (let k = 0; k <= 12; k++) { const a = Math.PI * (k / 12); arc.push([1.45 + Math.cos(a) * 0.41, 0.326 + Math.sin(a) * 0.41]); }
+        B.add(extrudeZY([[1.86, 0.16], ...arc, [1.04, 0.16]], s > 0 ? 0.53 : -0.72, s > 0 ? 0.72 : -0.53, 0.01), trim);
+      }
     }
     // ---------------- ピラー・天井 ----------------
     const pillar = (a: THREE.Vector3, b: THREE.Vector3, w: number, d: number, m: THREE.Material) => {
@@ -457,14 +465,14 @@ export class Cockpit {
       B.add(rbox(w, a.distanceTo(b), d, 0.02), m, mat(a.clone().add(b).multiplyScalar(0.5), q));
     };
     for (const s of [-1, 1]) {
-      pillar(v3(s * 0.7, 0.905, -0.82), v3(s * 0.61, 1.255, -0.09), 0.075, 0.09, dash);          // Aピラー
-      pillar(v3(s * 0.69, 0.93, 0.88), v3(s * 0.62, 1.27, 0.9), 0.06, 0.12, headliner);          // Bピラー
-      pillar(v3(s * 0.66, 0.95, 1.65), v3(s * 0.58, 1.27, 1.05), 0.08, 0.3, headliner);          // Cピラー
+      pillar(v3(s * 0.69, 0.91, -0.79), v3(s * 0.6, 1.235, -0.1), 0.075, 0.09, dash);          // Aピラー
+      pillar(v3(s * 0.69, 0.93, 0.88), v3(s * 0.6, 1.26, 0.9), 0.06, 0.12, headliner);          // Bピラー
+      // Cピラー内側は車体 (carbody) の裏面を内張り色で描いている
       B.add(rbox(0.012, 0.05, 0.03, 0.006), metal, mat([s * 0.64, 1.2, 0.9]));                   // ベルトアンカー
       B.add(rbox(0.32, 0.015, 0.16, 0.008), headliner, mat([s * 0.33, 1.248, 0.0]));              // サンバイザー
     }
-    B.add(rbox(1.3, 0.04, 0.08, 0.015), dash, mat([0, 1.255, -0.09]));                             // フロントヘッダ
-    B.add(extrudeZY([[-0.06, 1.25], [1.0, 1.28], [1.05, 1.31], [-0.06, 1.3]], -0.68, 0.68), headliner);
+    B.add(rbox(1.16, 0.04, 0.08, 0.015), dash, mat([0, 1.235, -0.1]));                             // フロントヘッダ
+    B.add(extrudeZY([[-0.06, 1.25], [1.0, 1.265], [1.05, 1.285], [-0.06, 1.28]], -0.64, 0.64), headliner);
     B.add(rbox(0.16, 0.012, 0.08, 0.005), M({ color: 0xd8d6cf, roughness: 0.6 }), mat([0, 1.274, 0.55]));  // ルームランプ
     B.add(rbox(0.12, 0.02, 0.025, 0.008), trimDark, mat([-0.6, 1.2, 0.2], [0, 0, 0.5]));          // アシストグリップ
 
@@ -475,39 +483,7 @@ export class Cockpit {
     for (const x of [-0.42, 0.42]) B.add(new THREE.CylinderGeometry(0.07, 0.07, 0.01, 20), black, mat([x, 0.968, 1.72]));
     B.add(new THREE.BoxGeometry(1.4, 0.75, 0.04), trim, mat([0, 0.58, 1.6]));
 
-    // ---------------- 外装 (室内から見える部分) ----------------
-    const hood = new THREE.PlaneGeometry(1.56, 1.55, 24, 16);
-    hood.rotateX(-Math.PI / 2);
-    {
-      const p = hood.getAttribute('position') as THREE.BufferAttribute;
-      for (let i = 0; i < p.count; i++) {
-        const x = p.getX(i), t = (0.775 - p.getZ(i)) / 1.55;   // t: 0=カウル, 1=先端
-        p.setY(i, 0.89 - t * 0.085 - t * t * 0.025 - 0.1 * x * x + 0.012 * Math.exp(-(x * x) / 0.05) * (1 - t * 0.6));
-      }
-      hood.computeVertexNormals();
-    }
-    B.add(hood, paint, mat([0, 0, -1.6]));
-    for (const s of [-1, 1]) {                                                                    // フェンダーの峰
-      const f = new THREE.PlaneGeometry(0.16, 1.6, 4, 12); f.rotateX(-Math.PI / 2);
-      const p = f.getAttribute('position') as THREE.BufferAttribute;
-      for (let i = 0; i < p.count; i++) { const t = (0.8 - p.getZ(i)) / 1.6, xx = p.getX(i); p.setY(i, 0.84 - t * 0.1 + 0.04 * Math.cos((xx / 0.16) * Math.PI) - 0.02); }
-      f.computeVertexNormals();
-      B.add(f, paint, mat([s * 0.86, 0, -1.62]));
-    }
-    B.add(new THREE.BoxGeometry(1.5, 0.03, 0.1), black, mat([0, 0.89, -0.86]));                 // カウル
-    for (const [x, a] of [[-0.25, 0.08], [0.3, 0.1]] as [number, number][]) {                       // ワイパー
-      B.add(new THREE.BoxGeometry(0.62, 0.012, 0.012), black, mat([x, 0.91, -0.88], [0, a, 0]));
-      B.add(new THREE.BoxGeometry(0.58, 0.008, 0.02), rubber, mat([x, 0.905, -0.875], [0, a, 0]));
-    }
-    for (const s of [-1, 1]) {                                                                    // ドアミラー
-      B.add(rbox(0.11, 0.08, 0.06, 0.025), paint, mat([s * 0.93, 0.98, -0.6], [0, s * 0.25, 0]));
-      B.add(new THREE.BoxGeometry(0.095, 0.065, 0.002), mirrorGlass, mat([s * 0.93, 0.98, -0.567], [0, s * 0.25, 0]));
-      B.add(new THREE.BoxGeometry(0.12, 0.04, 0.03), paint, mat([s * 0.83, 0.95, -0.65]));
-    }
-    B.add(new THREE.BoxGeometry(1.5, 0.05, 0.6), paint, mat([0, 0.93, 2.05]));                    // トランク
-    for (const s of [-1, 1]) B.add(rbox(0.05, 0.16, 0.12, 0.015), paint, mat([s * 0.55, 1.03, 2.18], [0.2, 0, 0]));
-    B.add(rbox(1.55, 0.025, 0.24, 0.01), paint, mat([0, 1.12, 2.2], [-0.12, 0, 0]));              // リアウイング
-    for (const s of [-1, 1]) B.add(rbox(0.02, 0.1, 0.26, 0.008), paint, mat([s * 0.78, 1.1, 2.2]));
+    // 外装 (ボンネット・フェンダー・ミラー等) は carbody.ts
 
     // ---------------- ガラス ----------------
     const addGlass = (pts: THREE.Vector3[]) => {
@@ -515,9 +491,9 @@ export class Cockpit {
       g.computeVertexNormals();
       const m = new THREE.Mesh(g, glass); m.renderOrder = 5; this.group.add(m);
     };
-    addGlass([v3(-0.68, 0.915, -0.84), v3(0.68, 0.915, -0.84), v3(0.6, 1.25, -0.1), v3(-0.6, 1.25, -0.1)]);
-    for (const s of [-1, 1]) addGlass([v3(s * 0.74, 0.95, -0.78), v3(s * 0.74, 0.95, 0.86), v3(s * 0.66, 1.25, 0.86), v3(s * 0.64, 1.24, -0.12)]);
-    addGlass([v3(-0.58, 1.27, 1.05), v3(0.58, 1.27, 1.05), v3(0.62, 0.97, 1.7), v3(-0.62, 0.97, 1.7)]);
+    addGlass([v3(-0.66, 0.92, -0.8), v3(0.66, 0.92, -0.8), v3(0.58, 1.24, -0.12), v3(-0.58, 1.24, -0.12)]);
+    for (const s of [-1, 1]) addGlass([v3(s * 0.74, 0.95, -0.76), v3(s * 0.74, 0.95, 0.86), v3(s * 0.63, 1.25, 0.86), v3(s * 0.62, 1.22, -0.12)]);
+    addGlass([v3(-0.56, 1.25, 1.05), v3(0.56, 1.25, 1.05), v3(0.6, 0.97, 1.7), v3(-0.6, 0.97, 1.7)]);
     for (const s of [-1, 1]) addGlass([v3(s * 0.73, 0.96, 0.92), v3(s * 0.71, 0.97, 1.5), v3(s * 0.6, 1.26, 1.06), v3(s * 0.63, 1.27, 0.92)]);  // リアクォーターガラス
 
     // ---------------- ルームミラー ----------------
@@ -534,7 +510,7 @@ export class Cockpit {
     this.mirror.position.z = 0.0135; mir.add(this.mirror);
     this.group.add(mir);
     mir.updateMatrix();
-    const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.08, 8), black); stem.position.set(0, 0.07, -0.03); mir.add(stem);   // 鏡の裏から上 (ヘッダ) へ
+    const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.08, 8), black); stem.position.set(0, 0.05, -0.025); stem.scale.y = 0.7; mir.add(stem);   // 鏡の裏から上 (ヘッダ) へ
     this.mirrorCenter.set(0, 0, 0.0135).applyMatrix4(mir.matrix);
     this.mirrorRight.set(1, 0, 0).applyQuaternion(mir.quaternion);
     this.mirrorUp.set(0, 1, 0).applyQuaternion(mir.quaternion);
@@ -561,23 +537,50 @@ export class Cockpit {
       g.castShadow = true; this.group.add(g); return g;
     };
     const jointMesh = (r: number, m: THREE.Material) => { const j = new THREE.Mesh(new THREE.SphereGeometry(r, 14, 10), m); j.castShadow = true; this.group.add(j); return j; };
-    const mkArm = (): Limb => ({ upper: limbMesh(0.052, 0.043, jacket), lower: limbMesh(0.043, 0.034, jacket), j0: jointMesh(0.055, jacket), j1: jointMesh(0.044, jacket), j2: jointMesh(0.033, glove) });
+    const mkArm = (): Limb => ({ upper: limbMesh(0.05, 0.042, jacket), lower: limbMesh(0.042, 0.033, jacket), j0: jointMesh(0.054, jacket), j1: jointMesh(0.043, jacket), j2: jointMesh(0.031, glove) });
     const mkLeg = (): Limb => ({ upper: limbMesh(0.075, 0.055, jeans), lower: limbMesh(0.052, 0.04, jeans), j0: jointMesh(0.075, jeans), j1: jointMesh(0.056, jeans), j2: jointMesh(0.04, jeans) });
     this.arm = { L: mkArm(), R: mkArm() };
     this.leg = { L: mkLeg(), R: mkLeg() };
     for (const side of ['L', 'R'] as const) {
       const h = this.hand[side];
-      // グローブの拳: 原点=リムの断面中心。指はリムの裏側へ回り込む
-      const fist = new THREE.Mesh(rbox(0.09, 0.08, 0.06, 0.022, 3), glove); fist.position.set(0, 0.006, 0.008); h.add(fist);
-      for (let i = 0; i < 4; i++) { const k = new THREE.Mesh(new THREE.SphereGeometry(0.014, 10, 8), glove); k.position.set(-0.033 + i * 0.022, 0.03, -0.022); h.add(k); }
-      const thumb = new THREE.Mesh(new THREE.CapsuleGeometry(0.012, 0.035, 4, 8), glove);
-      thumb.rotation.z = Math.PI / 2; thumb.position.set(side === 'R' ? -0.04 : 0.04, -0.012, 0.03); h.add(thumb);
-      const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.034, 0.03, 12), glove);
-      cuff.position.set(0, 0.035, 0.065); cuff.rotation.x = Math.PI / 2 - 0.4; h.add(cuff);
+      // グローブをはめた手。原点 = 握っている棒 (リム) の断面中心
+      //   x: 棒の向き (左手は +x、右手は -x が人差し指側)  y: 手の甲の向き  z: 手首の向き
+      const sI = side === 'L' ? 1 : -1;
+      const part = (g: THREE.BufferGeometry, x: number, y: number, z: number) => { const m = new THREE.Mesh(g, glove); m.position.set(x, y, z); h.add(m); return m; };
+      part(rbox(0.084, 0.03, 0.1, 0.014, 3), 0, 0.032, 0.05);                                   // 手の甲〜手のひら
+      [0.031, 0.0105, -0.0095, -0.029].forEach((fx, i) => {                                           // 指: 棒を包むように曲げる
+        const f = new THREE.TorusGeometry(0.0275, i === 3 ? 0.0095 : 0.0107, 7, 12, (190 * Math.PI) / 180);
+        f.rotateZ((-100 * Math.PI) / 180).rotateY(Math.PI / 2);
+        part(f, sI * fx, 0, 0);
+        part(new THREE.SphereGeometry(0.0105, 10, 8), sI * fx, 0.03, 0.004);                    // 拳の山
+        part(new THREE.SphereGeometry(i === 3 ? 0.0095 : 0.0107, 8, 6), sI * fx, -0.0271, 0.0048);   // 指先 (筒の端をふさぐ)
+      });
+      {                                                                                         // 親指
+        const A = v3(sI * 0.04, 0.014, 0.072), Bp = v3(sI * 0.05, -0.026, 0.012);
+        const th = part(new THREE.CapsuleGeometry(0.0105, A.distanceTo(Bp), 4, 8), 0, 0, 0);
+        th.position.copy(A).lerp(Bp, 0.5); th.quaternion.setFromUnitVectors(UP, Bp.clone().sub(A).normalize());
+      }
+      part(new THREE.CylinderGeometry(0.034, 0.036, 0.035, 14).rotateX(Math.PI / 2), 0, 0.022, 0.1);   // 袖口
       h.traverse((o) => { o.castShadow = true; });
       this.group.add(h);
       const sole = new THREE.Mesh(rbox(0.1, 0.07, 0.27, 0.03), shoeM); sole.position.set(0, 0, -0.08); this.shoe[side].add(sole);
       this.group.add(this.shoe[side]);
+    }
+
+    {
+      // 頭・首 (目の位置 EYE が顔の前面に来る)
+      const hc = EYE.clone().add(v3(0, 0.035, 0.07));
+      const ell = (rx: number, ry: number, rz: number, m: THREE.Material, p: THREE.Vector3, cap = 1) => {
+        const g = new THREE.SphereGeometry(1, 22, 16, 0, Math.PI * 2, 0, Math.PI * cap).scale(rx, ry, rz);
+        const o = new THREE.Mesh(g, m); o.position.copy(p); o.castShadow = true; this.head.add(o); return o;
+      };
+      ell(0.077, 0.104, 0.097, skin, hc);
+      ell(0.082, 0.1, 0.103, M({ color: 0x1b1612, roughness: 0.9 }), hc.clone().add(v3(0, 0.014, 0.008)), 0.56);   // 髪
+      const shades = new THREE.Mesh(rbox(0.15, 0.032, 0.02, 0.008), M({ color: 0x050506, roughness: 0.1, metalness: 0.5 }));
+      shades.position.copy(EYE).add(v3(0, 0.004, -0.028)); this.head.add(shades);
+      const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.058, 0.16, 14), skin);
+      neck.position.set(DX, 0.95, 0.33); neck.rotation.x = 0.12; neck.castShadow = true; this.head.add(neck);
+      this.group.add(this.head);
     }
 
     B.build(this.group);
@@ -593,10 +596,38 @@ export class Cockpit {
 
   // ---------------- 毎フレーム ----------------
 
-  /** ハンドル上の握り位置 (時計の角度: 12時=0、時計回り正) の手の姿勢 */
-  private wheelGrip(angle: number, out: Pose) {
-    out.q.copy(this.wheelTilt.quaternion).multiply(new THREE.Quaternion().setFromAxisAngle(v3(0, 0, 1), -angle));
-    out.p.set(0, WHEEL_R, 0).applyQuaternion(out.q).add(WHEEL_POS);
+  /**
+   * 手の向きを決める。x = 握る棒の向き (固定)、z = 手首側を前腕の向きにそろえる。
+   * 手首が前腕とまっすぐつながるので、関節がねじれたり折れたりして見えない。
+   * 肘の位置は手首の位置で決まり、手首の位置は手の向きで決まるので 2 回反復する。
+   */
+  private aimHand(out: Pose, x: THREE.Vector3, shoulder: THREE.Vector3, pole: THREE.Vector3) {
+    const z = shoulder.clone().sub(out.p), y = new THREE.Vector3();
+    const elbow = new THREE.Vector3(), end = new THREE.Vector3(), wrist = new THREE.Vector3();
+    for (let it = 0; it < 3; it++) {
+      z.addScaledVector(x, -z.dot(x)).normalize();
+      y.crossVectors(z, x);
+      wrist.copy(out.p).addScaledVector(z, WRIST_D).addScaledVector(y, 0.022);
+      solveIK(shoulder, wrist, UPPER_ARM, FOREARM, pole, elbow, end);
+      z.copy(elbow).sub(out.p);
+    }
+    z.addScaledVector(x, -z.dot(x)).normalize();
+    y.crossVectors(z, x);
+    out.q.setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z));
+  }
+
+  /** ハンドルを握る手。θ = 時計の角度 (12時=0、運転者から見て時計回り正) */
+  private gripWheel(theta: number, shoulder: THREE.Vector3, pole: THREE.Vector3, out: Pose) {
+    const q = this.wheelTilt.quaternion, sn = Math.sin(theta), cs = Math.cos(theta);
+    out.p.set(sn * WHEEL_R, cs * WHEEL_R, 0).applyQuaternion(q).add(WHEEL_POS);
+    this.aimHand(out, v3(cs, -sn, 0).applyQuaternion(q), shoulder, pole);   // x = 時計回りの接線
+  }
+
+  /** シフトノブを上から握る手 */
+  private gripKnob(knob: THREE.Vector3, shoulder: THREE.Vector3, pole: THREE.Vector3, out: Pose) {
+    out.p.copy(knob);
+    const x = UP.clone().cross(shoulder.clone().sub(knob)).normalize();
+    this.aimHand(out, x, shoulder, pole);
   }
 
   update(s: CockpitState) {
@@ -638,22 +669,24 @@ export class Cockpit {
     // ---- 腕 ----
     const shift = s.headX * 0.6;
     const SL = SHOULDER_L.clone().setX(SHOULDER_L.x + shift), SR = SHOULDER_R.clone().setX(SHOULDER_R.x + shift);
+    const poleR = v3(0.5, -1, 0.1).normalize(), poleL = v3(-0.5, -1, 0.1).normalize();   // 肘は下・外へ
     // 10時10分。12時を越えて回す分は手がリム上を滑る (持ち替えの代わり。腕が伸び切らない範囲)
     const deg = (s.wheelAngle * 180) / Math.PI;
     const poseR: Pose = { p: new THREE.Vector3(), q: new THREE.Quaternion() };
     const poseL: Pose = { p: new THREE.Vector3(), q: new THREE.Quaternion() };
-    this.wheelGrip((clamp(60 + deg, -15, 150) * Math.PI) / 180, poseR);
-    this.wheelGrip((clamp(-60 + deg, -150, 15) * Math.PI) / 180, poseL);
+    this.gripWheel((clamp(60 + deg, -15, 150) * Math.PI) / 180, SR, poleR, poseR);
+    this.gripWheel((clamp(-60 + deg, -150, 15) * Math.PI) / 180, SL, poleL, poseL);
     const reach = this.shiftAnim < 1 ? Math.sin(Math.PI * clamp(this.shiftAnim / 0.95, 0, 1)) : 0;
     if (reach > 0) {
-      const knobPos = v3(0, SHIFT_LEN + 0.02, 0).applyMatrix4(this.shifter.matrix);
-      const knobQ = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(v3(1, 0, 0), v3(0, 0.8, -0.6), v3(0, 0.6, 0.8)));
+      const knob: Pose = { p: new THREE.Vector3(), q: new THREE.Quaternion() };
+      this.gripKnob(v3(0, SHIFT_LEN, 0).applyMatrix4(this.shifter.matrix), SL, poleL, knob);
       const e = reach * reach * (3 - 2 * reach);
-      poseL.p.lerp(knobPos, e);
-      poseL.q.slerp(knobQ, e);
+      poseL.p.lerp(knob.p, e);
+      poseL.q.slerp(knob.q, e);
+      poseL.p.y += Math.sin(Math.PI * e) * 0.04;        // ハンドルとノブの間は少し持ち上げて移動
     }
-    this.placeHand('R', poseR, SR, v3(0.7, -1, 0.15));
-    this.placeHand('L', poseL, SL, v3(-0.7, -1, 0.15));
+    this.placeHand('R', poseR, SR, poleR);
+    this.placeHand('L', poseL, SL, poleL);
 
     // ---- 脚 ----
     const wantBrake = s.brake > 0.05 && s.brake >= s.throttle ? 1 : 0;
@@ -665,7 +698,7 @@ export class Cockpit {
     const fb = this.footOnBrake;
     const rFoot = padPos(this.pedals.gas).lerp(padPos(this.pedals.brake), fb);
     rFoot.y += Math.sin(Math.PI * fb) * 0.05;
-    const lFoot = clutch > 0.01 ? padPos(this.pedals.clutch) : v3(0.08, 0.34, -0.69);
+    const lFoot = clutch > 0.01 ? padPos(this.pedals.clutch) : v3(0.08, 0.34, PEDAL_Z + 0.11);
     this.placeLeg('R', HIP_R, rFoot);
     this.placeLeg('L', HIP_L, lFoot);
   }
@@ -673,9 +706,9 @@ export class Cockpit {
   private placeHand(side: 'L' | 'R', pose: Pose, shoulder: THREE.Vector3, pole: THREE.Vector3) {
     const h = this.hand[side];
     h.position.copy(pose.p); h.quaternion.copy(pose.q);
-    const wrist = v3(0, 0.035, 0.07).applyQuaternion(pose.q).add(pose.p);   // 拳の手前・外側
+    const wrist = v3(0, 0.022, WRIST_D).applyQuaternion(pose.q).add(pose.p);
     const elbow = new THREE.Vector3(), end = new THREE.Vector3();
-    solveIK(shoulder, wrist, UPPER_ARM, FOREARM, pole.normalize(), elbow, end);
+    solveIK(shoulder, wrist, UPPER_ARM, FOREARM, pole, elbow, end);
     const a = this.arm[side];
     placeSegment(a.upper, shoulder, elbow);
     placeSegment(a.lower, elbow, end);

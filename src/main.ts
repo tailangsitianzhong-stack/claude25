@@ -3,6 +3,7 @@ import { Track } from './track';
 import { World } from './world';
 import { Car, type Surface } from './car';
 import { Cockpit, EYE, MIRROR_W, MIRROR_H } from './cockpit';
+import { CarBody } from './carbody';
 import { Input } from './input';
 import { EngineAudio } from './audio';
 import { QualityManager, type Tier } from './quality';
@@ -26,18 +27,35 @@ const camera = new THREE.PerspectiveCamera(65, 16 / 9, 0.08, 2600);
 camera.rotation.order = 'YXZ';
 const BASE_PITCH = -0.06;                        // 自然な視線はやや下向き
 
+// carRoot: 車の位置と向き。chassis: その中でロール・ピッチする車体 (車内・カメラも一緒に傾く)
 const carRoot = new THREE.Group();
+const chassis = new THREE.Group();
 world.scene.add(carRoot);
-carRoot.add(camera);
+carRoot.add(chassis);
+chassis.add(camera);
 
 const mirrorRT = new THREE.WebGLRenderTarget(256, 75, { depthBuffer: true });
 mirrorRT.texture.colorSpace = THREE.SRGBColorSpace;
 const mirrorCam = new THREE.PerspectiveCamera();
 mirrorCam.matrixAutoUpdate = false;
-carRoot.add(mirrorCam);
+chassis.add(mirrorCam);
 
 const cockpit = new Cockpit(mirrorRT.texture);
-carRoot.add(cockpit.group);
+chassis.add(cockpit.group);
+const body = new CarBody();
+chassis.add(body.group);
+carRoot.add(body.wheels);
+
+// ---------- 視点 (車内 / 車外追従) ----------
+type View = 'cockpit' | 'chase';
+let view: View = 'cockpit';
+let chaseYaw = 0;
+function setView(v: View) {
+  view = v;
+  if (v === 'chase') { world.scene.add(camera); chaseYaw = car.heading; } else { chassis.add(camera); camera.rotation.set(0, 0, 0); }
+  cockpit.head.visible = v === 'chase';
+  resize();
+}
 
 const car = new Car();
 const input = new Input(canvas);
@@ -63,11 +81,12 @@ function applyTod() {
   world.applyTimeOfDay(settings.tod);
   cockpit.setLight({ day: 0.22, sunset: 0.15, night: 0.06 }[settings.tod]);
   cockpit.setEnvMap(world.envMap);
+  body.setEnvMap(world.envMap);
 }
 function resize() {
   updatePixelRatio();
   camera.aspect = innerWidth / innerHeight;
-  const hfov = (92 * Math.PI) / 180;
+  const hfov = ((view === 'chase' ? 74 : 86) * Math.PI) / 180;
   camera.fov = THREE.MathUtils.clamp((2 * Math.atan(Math.tan(hfov / 2) / camera.aspect) * 180) / Math.PI, 52, 88);
   camera.updateProjectionMatrix();
 }
@@ -170,8 +189,8 @@ document.querySelectorAll<HTMLElement>('.seg').forEach((seg) => {
   });
 });
 $('help').innerHTML = isTouch
-  ? '左: ハンドルを回す ／ 右: アクセル・ブレーキ(止まって長押しでバック) ／ 画面ドラッグで見回し<br>HAND=サイドブレーキ(ドリフトのきっかけ) ⟲=コースに戻る'
-  : 'W/↑ アクセル ・ S/↓ ブレーキ(止まって長押しでバック) ・ A D/←→ ハンドル ・ Space サイドブレーキ<br>ドラッグで見回し ・ R コースに戻る ・ Esc メニュー';
+  ? '左: ハンドルを回す ／ 右: アクセル・ブレーキ(止まって長押しでバック) ／ 画面ドラッグで見回し<br>HAND=サイドブレーキ(ドリフトのきっかけ) ⟲=コースに戻る 視点=車内/車外の切替'
+  : 'W/↑ アクセル ・ S/↓ ブレーキ(止まって長押しでバック) ・ A D/←→ ハンドル ・ Space サイドブレーキ<br>ドラッグで見回し ・ C 視点切替(車内/車外) ・ R コースに戻る ・ Esc メニュー';
 
 async function enterPlay(restart: boolean) {
   audio.start(); audio.resume();
@@ -238,7 +257,7 @@ function updateLap(q: ReturnType<Track['query']>, dt: number) {
 }
 
 // ---------- frame ----------
-let headX = 0, headPitch = 0, shakeT = 0, dist = 0;
+let headX = 0, headPitch = 0, shakeT = 0, dist = 0, roll = 0, pitch = 0;
 let hudT = 0;
 let last = performance.now();
 const camWorld = new THREE.Vector3();
@@ -251,6 +270,7 @@ function frame(now: number) {
   quality.frame(dt, state !== 'menu');
 
   if (input.pauseRequested) { input.pauseRequested = false; openMenu(); }
+  if (input.viewRequested) { input.viewRequested = false; setView(view === 'cockpit' ? 'chase' : 'cockpit'); }
   if (input.resetRequested) {
     input.resetRequested = false;
     if (state !== 'menu') {
@@ -293,8 +313,24 @@ function frame(now: number) {
   const tp = THREE.MathUtils.clamp(car.longAcc * 0.0028, -0.04, 0.03);
   headX += (tx - headX) * Math.min(1, dt * 5);
   headPitch += (tp - headPitch) * Math.min(1, dt * 5);
-  camera.position.set(EYE.x + headX + sx, EYE.y + sy + impact * 0.03 * Math.sin(now * 0.05), EYE.z - headPitch * 1.2);
-  camera.rotation.set(BASE_PITCH + input.lookPitch + headPitch + sy * 0.6 + impact * 0.04, input.lookYaw + sx * 0.5, -headX * 0.25);
+  // 車体のロール・ピッチ (サスペンションの動き。GT系の固めの足: 1G で約1.5°)
+  roll += (THREE.MathUtils.clamp(car.latAcc * 0.0027, -0.04, 0.04) - roll) * Math.min(1, dt * 7);
+  pitch += (THREE.MathUtils.clamp(car.longAcc * 0.0016, -0.025, 0.02) - pitch) * Math.min(1, dt * 7);
+  chassis.rotation.set(pitch, 0, roll);
+  body.update(dt, car.vf, car.delta);
+  body.setLights(settings.tod === 'night', state === 'run' && car.gear !== -1 ? input.brake : 0);
+
+  if (view === 'cockpit') {
+    camera.position.set(EYE.x + headX + sx, EYE.y + sy + impact * 0.03 * Math.sin(now * 0.05), EYE.z - headPitch * 1.2);
+    camera.rotation.set(BASE_PITCH + input.lookPitch + headPitch + sy * 0.6 + impact * 0.04, input.lookYaw + sx * 0.5, -headX * 0.25);
+  } else {
+    // 車外: 少し遅れて車の後ろへ回り込む。ドラッグで周囲を見回せる
+    const want = car.heading + input.lookYaw;
+    chaseYaw += Math.atan2(Math.sin(want - chaseYaw), Math.cos(want - chaseYaw)) * Math.min(1, dt * 3.5);
+    const bx = Math.sin(chaseYaw), bz = Math.cos(chaseYaw), D = 5.8;
+    camera.position.set(car.x + bx * D, THREE.MathUtils.clamp(1.7 - input.lookPitch * 3, 0.5, 4.5), car.z + bz * D);
+    camera.lookAt(car.x - bx * 1.2, 0.8, car.z - bz * 1.2);
+  }
   // 車内: ハンドルは実舵角 × ステアリングギア比 (ロック to ロック 約1.5回転)、針、ペダル、手足
   cockpit.update({
     dt, wheelAngle: THREE.MathUtils.clamp(car.delta * 9, -4.7, 4.7),
@@ -328,12 +364,13 @@ function frame(now: number) {
 
   // ---- 描画 ----
   carRoot.updateMatrixWorld(true);
+  camera.updateMatrixWorld(true);
   camera.getWorldPosition(camWorld);
   world.update(carRoot.position, fx, fz, camWorld);
   if (tier.shadows) renderer.shadowMap.needsUpdate = true;
 
   // ミラー: 視界に入っている時だけ、ティアの間隔で描く
-  if (frameCounter % tier.mirrorEvery === 0 && mirrorVisible()) {
+  if (view === 'cockpit' && frameCounter % tier.mirrorEvery === 0 && mirrorVisible()) {
     updateMirrorCamera();
     mirrorCam.updateMatrixWorld(true);
     cockpit.mirrorAssembly.visible = false; // 車内も映すが、ミラー自身は除く
@@ -348,6 +385,7 @@ function frame(now: number) {
 // ---------- boot ----------
 car.assist = ASSIST_VALUE[settings.assist];
 applyTod();
+cockpit.head.visible = false;
 resetCar();
 syncSeg();
 QualityManager.calibrate().then((hz) => {
@@ -359,4 +397,4 @@ QualityManager.calibrate().then((hz) => {
 });
 
 // デバッグ/テスト用
-(window as unknown as { __game: unknown }).__game = { car, track, settings, quality, input, cockpit, camera, get state() { return state; } };
+(window as unknown as { __game: unknown }).__game = { car, track, settings, quality, input, cockpit, body, camera, setView, get state() { return state; } };

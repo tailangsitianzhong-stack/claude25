@@ -39,6 +39,7 @@
     background:rgba(0,0,0,.35); color:#fff; font-size:18px; display:flex; align-items:center; justify-content:center; touch-action:none; }
   #pause { right:max(10px,env(safe-area-inset-right)); }
   #reset { right:calc(max(10px,env(safe-area-inset-right)) + 54px); font-size:15px; }
+  #view { right:calc(max(10px,env(safe-area-inset-right)) + 108px); font-size:14px; }
 
   #menu { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; background:rgba(5,8,14,.72); backdrop-filter:blur(6px); z-index:10; overflow:auto; }
   #menu .card { width:min(92vw,560px); max-height:96vh; padding:22px 24px; border-radius:18px; background:rgba(20,24,32,.92); border:1px solid rgba(255,255,255,.14); }
@@ -81,6 +82,7 @@
     <div class="pedal" id="brake">BRAKE</div>
     <div class="pedal" id="gas">GAS</div>
   </div>
+  <button class="sbtn" id="view" title="視点切替">視点</button>
   <button class="sbtn" id="reset" title="コースに戻る">⟲</button>
   <button class="sbtn" id="pause" title="メニュー">☰</button>
 </div>

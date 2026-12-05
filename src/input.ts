@@ -5,6 +5,7 @@ export class Input {
   lookYaw = 0; lookPitch = 0;
   resetRequested = false;
   pauseRequested = false;
+  viewRequested = false;
 
   private keys = new Set<string>();
   private padGas = false; private padBrake = false; private padHb = false;
@@ -19,6 +20,7 @@ export class Input {
       if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' '].includes(e.key)) e.preventDefault();
       this.keys.add(e.code);
       if (e.code === 'KeyR') this.resetRequested = true;
+      if ((e.code === 'KeyC' || e.code === 'KeyV') && !e.repeat) this.viewRequested = true;
       if (e.code === 'Escape' || e.code === 'KeyP') this.pauseRequested = true;
     });
     addEventListener('keyup', (e) => this.keys.delete(e.code));
@@ -71,6 +73,7 @@ export class Input {
     hold('hb', (v) => (this.padHb = v));
     document.getElementById('reset')!.addEventListener('click', () => (this.resetRequested = true));
     document.getElementById('pause')!.addEventListener('click', () => (this.pauseRequested = true));
+    document.getElementById('view')!.addEventListener('click', () => (this.viewRequested = true));
   }
 
   update(dt: number) {
