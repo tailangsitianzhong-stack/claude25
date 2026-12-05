@@ -98,6 +98,37 @@ for (const assist of [1, 0.45]) {
   check('壁で跳ね返り、めり込まない', hit > 0 && maxX < 5 - 0.85 && kmh(c) > 30, `残速 ${kmh(c).toFixed(0)}km/h, 中心x最大 ${maxX.toFixed(2)}`);
 }
 
+// ---- 横向きに滑っても速度が突然消えない (すべり摩擦ぶんだけ減速) ----
+{
+  const c = new Car(); c.assist = 0; c.reset(0, 0, 0); c.vx = 80 / 3.6; c.vz = 0; c.gear = 3;   // 進行方向に対して真横 (β=90°)
+  let t = 0;
+  while (t < 0.3) { c.update(DT, none, ROAD); t += DT; }
+  check('真横に滑っても速度が急に消えない', kmh(c) > 55 && kmh(c) < 78, `0.3秒後 ${kmh(c).toFixed(0)}km/h`);
+}
+
+// ---- ドリフト: キックで入って、ドリフトアシストで角度を保てる / 切り返せる ----
+{
+  const drift = (v0: number, plan: (t: number) => { steer: number; thr: number; kick: number }, T: number, onStep?: (c: Car, t: number) => void) => {
+    const c = new Car(); c.assist = 0; c.driftAssist = 1; c.reset(0, 0, 0); c.vz = -v0 / 3.6; c.gear = v0 <= 80 ? 2 : 3;
+    let t = 0, sum = 0, n = 0, maxB = 0;
+    while (t < T) {
+      const p = plan(t); c.update(DT, { throttle: p.thr, brake: 0, steer: p.steer, handbrake: 0, kick: p.kick }, ROAD); t += DT;
+      if (t > 1.5) { sum += Math.abs(c.beta); n++; }
+      maxB = Math.max(maxB, Math.abs(c.beta)); onStep?.(c, t);
+    }
+    return { mean: (sum / n) * 57.3, max: maxB * 57.3 };
+  };
+  const kick = (t: number) => ({ thr: 0.9, steer: t < 0.5 ? 0.8 : 0.25, kick: t >= 0.5 && t < 0.6 ? 1 : 0 });
+  const res = [60, 80, 90, 110].map((v) => drift(v, kick, 5));
+  check('キック+ドリフトアシストで角度を保つ', res.every((r) => r.mean > 15 && r.mean < 50 && r.max < 70),
+    res.map((r, i) => `${[60, 80, 90, 110][i]}km/h 平均${r.mean.toFixed(0)}°/最大${r.max.toFixed(0)}°`).join(', '));
+  // 右ドリフト → 2秒で左へ振り返す (一瞬アクセルを抜く)
+  let newSide = 0;
+  const sw = drift(80, (t) => ({ thr: t >= 2 && t < 2.2 ? 0 : 0.9, steer: t < 0.5 ? 0.8 : t < 2 ? 0.25 : t < 2.45 ? -0.8 : -0.3, kick: t >= 0.5 && t < 0.6 ? 1 : 0 }), 5,
+    (c, t) => { if (t > 2.5) newSide = Math.max(newSide, c.beta); });
+  check('ドリフトの切り返し', newSide > 0.2 && sw.max < 75, `反対側へ最大 ${(newSide * 57.3).toFixed(0)}°, 全体の最大 ${sw.max.toFixed(0)}°`);
+}
+
 // ---- コースを自動操縦で2周 ----
 for (const assist of [1, 0.45, 0]) {
   const tr = new Track(); const c = new Car(); c.assist = assist;
@@ -109,11 +140,14 @@ for (const assist of [1, 0.45, 0]) {
   while (t < 200 && laps < 2) {
     const q = tr.query(c.x, c.z);
     const spd = Math.hypot(c.vx, c.vz);
-    let vt = 99; for (let k = 0; k < 60; k++) vt = Math.min(vt, Math.sqrt(vmax((q.index + k) % N) ** 2 + 2 * 8 * k * 3));
+    let vt = 99; for (let k = 0; k < 60; k++) vt = Math.min(vt, Math.sqrt(vmax((q.index + k) % N) ** 2 + 2 * 6 * k * 3));
     const pt = tr.pts[(q.index + Math.round((6 + spd * 0.45) / 3)) % N];
     const dx = pt.x - c.x, dz = pt.z - c.z;
     const s = (dx * Math.cos(c.heading) - dz * Math.sin(c.heading)) / Math.hypot(dx, dz);
-    c.update(DT, { throttle: spd < vt - 1 ? 1 : spd < vt ? 0.4 : 0, brake: spd > vt + 2 ? Math.min(1, (spd - vt) / 6) : 0, steer: Math.max(-1, Math.min(1, s * 4)), handbrake: 0 },
+    // 最低限の人間らしさ: テールが流れたらカウンターを当て、アクセルを緩める。減速は 6m/s² で計画 (曲がりながら限界まで踏まない)
+    // (以前の物理は β≈75° で横速度を消してスピンを強制的に止めていたため、これなしでも完走できていた)
+    const ease = Math.max(0, 1 - Math.max(0, Math.abs(c.beta) - 0.06) * 5);
+    c.update(DT, { throttle: (spd < vt - 1 ? 1 : spd < vt ? 0.4 : 0) * ease, brake: spd > vt + 2 ? Math.min(1, (spd - vt) / 6) : 0, steer: Math.max(-1, Math.min(1, s * 4 + c.beta * 2.5)), handbrake: 0 },
       Math.abs(q.offset) < tr.width / 2 + 0.1 ? ROAD : GRAVEL);
     const q2 = tr.query(c.x, c.z);
     c.collideRail(q2.cx, q2.cz, -q2.tz, q2.tx, tr.railOffset - 0.12);

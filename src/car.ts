@@ -1,11 +1,14 @@
 /**
  * 車両物理: 2輪(バイシクル)ダイナミクスモデル。諸元は BNR33 (R33 GT-R) をモデルにしている
  *
- * - 前後軸それぞれのスリップ角からタイヤ横力を計算 (簡易マジックフォーミュラ)
- * - 加減速による前後荷重移動 → ブレーキングで前が食い付き、加速で後ろが粘る
- * - 旋回中の左右荷重移動によるグリップ低下 (前軸の方が大きい = 限界付近で弱アンダー)
- * - 摩擦円: 駆動力/制動力を使うほど横グリップが減る (サイドブレーキでのドリフト)
- * - 駆動: RB26DETT 風のツインターボ (ブースト遅れあり) + ATTESA 風の後輪寄り4WD (後輪が滑りそうなら前へ配分)
+ * - 前後軸それぞれのスリップ角からタイヤ横力を計算 (簡易マジックフォーミュラ)。
+ *   限界を超えると すべり摩擦 (ピークの86%) へなめらかに落ち着く → 滑り出しが唐突すぎない
+ * - 後輪は周速を状態に持つ: 駆動トルクが勝てば空転、サイドブレーキでロック。
+ *   前後スリップ率とスリップ角の複合スリップ (摩擦楕円) で、空転/ロック中は横力が抜けてテールが出る
+ * - 加減速による前後荷重移動、旋回中の左右荷重移動。どちらもサスペンションの遅れ (2次遅れ) を通す
+ *   → アクセルオフでノーズが沈んでリアが軽くなる / ロールが入れ替わる瞬間 (切り返し) にリアが抜けやすい
+ * - 駆動: RB26DETT 風のツインターボ (ブースト遅れあり) + ATTESA 風の後輪寄り4WD
+ *   (後輪が滑りそう/空転したら前へ配分。ただし大きく横を向いているドリフト中は前への配分を絞る)
  * - 低速域はキネマティックモデルへブレンド (スリップ角の発散を防ぐ)
  * - 固定ステップ (1/240s) で積分する前提
  *
@@ -59,9 +62,35 @@ const MAX_LOCK = 0.6;
 const LOCK_SLIP = FRONT_PEAK * 0.3;
 const COUNTER_GAIN = 0.8;       // ドリフトアシストの前輪切り角 / 車体スリップ角
 const KICK_TIME = 0.4;          // クラッチキックの効いている時間 [s]
+// キックで上げた回転のうち後輪の空転に回る割合 (残りはつなぐ瞬間にエンジン側の回転が落ちる)
+const KICK_SHARE = 0.4;
+const SLIDE_MU = 0.86;          // すべり摩擦 / ピーク摩擦
+const KX = 1.25;                // 前後スリップ率の重み (ピーク κ ≈ 0.1)
+const I_ENGINE = 0.22;          // エンジン+フライホイールの慣性 [kg·m²]
+const I_WHEELS = 2.6;           // 後輪+ドライブシャフト周り [kg·m²]
+const PITCH_W = 2 * Math.PI * 1.5, PITCH_Z = 0.6;   // ピッチの固有振動数/減衰比
+const ROLL_W = 2 * Math.PI * 1.3, ROLL_Z = 0.5;
 
 const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
-const tire = (alpha: number, B: number, D: number) => D * Math.sin(TIRE_C * Math.atan(B * alpha));
+// 限界 (ピーク) を超えたら sin(C·atan) のまま落ち続けず、すべり摩擦 (ピークの SLIDE_MU 倍) へなめらかに落ち着く
+const X_PEAK = Math.tan(Math.PI / (2 * TIRE_C));
+function tireMag(x: number) {           // x = B·|スリップ| (>=0) → 0..1
+  if (x <= X_PEAK) return Math.sin(TIRE_C * Math.atan(x));
+  const u = (x - X_PEAK) / X_PEAK;
+  return SLIDE_MU + (1 - SLIDE_MU) * Math.exp(-u * u);
+}
+const tire = (alpha: number, B: number, D: number) => D * Math.sign(alpha) * tireMag(B * Math.abs(alpha));
+/**
+ * 複合スリップ: 前後スリップ率 κ と スリップ角 α を合成したスリップ量で摩擦力の大きさを決め、
+ * その向きはスリップの向きに沿わせる (摩擦楕円)。空転/ロックで κ が大きいと横力はほとんど残らない。
+ * 戻り値 [前後力, 横力]
+ */
+function combined(alpha: number, kappa: number, B: number, D: number): [number, number] {
+  const sx = kappa * KX, sy = alpha;
+  const s = Math.hypot(sx, sy);
+  const g = s < 1e-6 ? D * B * TIRE_C : (D * tireMag(B * s)) / s;
+  return [g * sx, -g * sy];
+}
 
 // RB26DETT (ブースト全開): 368Nm@4400 / 280ps@6800 (=289Nm)。低回転はターボが効かず細い
 const T_RPM = [800, 1500, 2000, 2500, 3000, 3500, 4400, 5000, 5500, 6000, 6800, 7500, 8000, 8400];
@@ -108,7 +137,13 @@ export class Car {
   private driveSlow = 0;    // シフトスケジュール用に平滑化したアクセル開度
   private revTimer = 0;
   private sinceShift = 0;
-  private ax = 0;       // 荷重移動用に平滑化した前後加速度
+  private ax = 0;       // 表示用に平滑化した前後加速度
+  private pitchA = 0;   // 荷重移動に効く前後加速度 (ピッチの遅れ込み)
+  private pitchV = 0;
+  private rollA = 0;    // 荷重移動に効く横加速度 (ロールの遅れ込み)
+  private rollV = 0;
+  rearSlip = 0;         // 後輪の周速 - 車速 [m/s] (+=空転, -=ロック)
+  private slideHold = 0;
 
   reset(x: number, z: number, heading: number) {
     this.x = x; this.z = z; this.heading = heading;
@@ -116,13 +151,14 @@ export class Car {
     this.gear = 1; this.rpm = IDLE; this.steer = this.delta = 0;
     this.speed = this.vf = this.vl = this.beta = 0;
     this.latAcc = this.longAcc = this.slip = this.wheelspin = this.ax = 0;
+    this.pitchA = this.pitchV = this.rollA = this.rollV = this.rearSlip = this.slideHold = 0;
     this.shiftTimer = this.revTimer = this.sinceShift = this.driveSlow = this.kickTimer = this.kickCooldown = 0;
     this.boost = this.load = 0; this.limiter = this.shifting = false;
   }
 
   /** カウントダウン中: ニュートラルで空ぶかしだけできる */
   idle(dt: number, throttle: number) {
-    this.vx = this.vz = this.omega = 0;
+    this.vx = this.vz = this.omega = this.rearSlip = 0;
     this.gear = 0;
     const target = IDLE + throttle * (REDLINE - 300 - IDLE);
     this.rpm += (target - this.rpm) * Math.min(1, dt * (throttle > 0.05 ? 6 : 3));
@@ -148,7 +184,9 @@ export class Car {
     const target = inp.steer;
     const rate = (Math.abs(target) > Math.abs(this.steer) && Math.sign(target) === Math.sign(this.steer || target) ? 4.0 : 6.0) * dt;
     this.steer += clamp(target - this.steer, -rate, rate);
-    const beta = vf > 2 ? Math.atan2(vl, vf) : 0;
+    const spd0 = Math.hypot(vf, vl);
+    // 横向きに滑っているときも β を正しく (バックギアで後退中は 0 とみなす)
+    const beta = vf > 2 || (this.gear !== -1 && spd0 > 3) ? Math.atan2(vl, vf) : 0;
     // 速度感応: フル舵 ≒ グリップ限界で曲がれる角度 (どの速度でも「切れば曲がる最大」)。入力と横Gはほぼ比例
     let lock = Math.min(MAX_LOCK, LOCK_SLIP + (WHEELBASE * mu * G) / Math.max(vf * vf, 1));
     // カウンターステア方向には車体スリップ角ぶん余計に切れる
@@ -156,7 +194,7 @@ export class Car {
     let delta = this.steer * lock;
     // ドリフトアシスト: 車体が横を向いて滑っているとき、前輪を進行方向へ自動で切る (カウンターステア)。
     // プレイヤーの舵は上乗せ → 曲がる方へ切れば角度が深くなり、緩めれば浅くなる
-    if (this.driftAssist > 0 && vf > 6) {
+    if (this.driftAssist > 0 && vf > 0 && spd0 > 6) {
       const w = clamp((Math.abs(beta) - 0.1) / 0.2, 0, 1);
       delta = clamp(delta + clamp(beta * COUNTER_GAIN, -MAX_LOCK, MAX_LOCK) * w * this.driftAssist, -MAX_LOCK, MAX_LOCK);
     }
@@ -178,13 +216,16 @@ export class Car {
     // クラッチキック: 押した瞬間に回転を跳ね上げて後輪へ駆動を叩き込む (走行中・前進・クールダウン明け)
     this.kickCooldown = Math.max(0, this.kickCooldown - dt);
     const kickIn = inp.kick ?? 0;
-    if (kickIn > 0.5 && this.kickPrev <= 0.5 && this.kickCooldown === 0 && !reverse && vf > 6) { this.kickTimer = KICK_TIME; this.kickCooldown = 1.0; }
+    const kickFire = kickIn > 0.5 && this.kickPrev <= 0.5 && this.kickCooldown === 0 && !reverse && vf > 6;
+    if (kickFire) { this.kickTimer = KICK_TIME; this.kickCooldown = 1.0; }
     this.kickPrev = kickIn;
     this.kickTimer = Math.max(0, this.kickTimer - dt);
     const kickK = this.kickTimer / KICK_TIME;
 
     this.shiftTimer = Math.max(0, this.shiftTimer - dt);
-    const holdGear = this.driftAssist > 0 && Math.abs(beta) > 0.15 && drive > 0.3;   // ドリフト中はシフトアップしない (回転を保つ)
+    // 横を向いて滑っている間と、その直後はシフトアップしない (アクセルを一瞬抜いても回転を保つ → 切り返しで失速しない)
+    this.slideHold = Math.abs(beta) > 0.15 && Math.abs(vf) > 5 ? 0.8 : Math.max(0, this.slideHold - dt);
+    const holdGear = this.slideHold > 0;
     this.driveSlow += (drive - this.driveSlow) * Math.min(1, dt / 1.0);
     const ratioOf = (g: number) => (g === -1 ? REVERSE_RATIO : GEARS[g - 1]) * FINAL;
     const wheelRpm = (g: number) => (Math.abs(vf) / WHEEL_R) * ratioOf(g) * (60 / (2 * Math.PI));
@@ -200,22 +241,41 @@ export class Car {
       const settled = this.sinceShift > 0.8; // 変速直後は次の変速をしない (ハンチング防止)
       if (this.gear < GEARS.length && (r > REDLINE - 250 || (settled && r > upAt && !holdGear))) { this.gear++; this.shiftTimer = 0.22; this.sinceShift = 0; }
       else if (this.gear > 1 && (r < 1500 || (settled && r < downAt)) && wheelRpm(this.gear - 1) < SHIFT_UP - 900) { this.gear--; this.shiftTimer = 0.15; this.sinceShift = 0; }
+      // ドリフトアシスト: 滑りながら踏んでいるのに回転が低い → 1段落としてパワーバンドに入れる
+      else if (this.driftAssist > 0 && Math.abs(beta) > 0.15 && drive > 0.5 && this.gear > 1 && r < 4600 && this.sinceShift > 0.4 && wheelRpm(this.gear - 1) < 6900) { this.gear--; this.shiftTimer = 0.12; this.sinceShift = 0; }
     }
     const ratio = ratioOf(this.gear);
 
     // ---------- 荷重 ----------
+    // 前後・左右とも、サスペンションの遅れ (ばね+ダンパー) を通した加速度で荷重移動させる。
+    // アクセルを抜く/ブレーキ → 少し遅れてノーズが沈み、揺り戻しで一瞬リアが軽くなる (切り返しのきっかけ)
     const W = MASS * G;
-    let Nf = W * CG_REAR / WHEELBASE - MASS * this.ax * CG_HEIGHT / WHEELBASE;
+    let Nf = W * CG_REAR / WHEELBASE - MASS * this.pitchA * CG_HEIGHT / WHEELBASE;
     Nf = clamp(Nf, W * 0.2, W * 0.8);
     const Nr = W - Nf;
-    // 旋回中は左右の荷重移動で軸全体のグリップが落ちる。前軸の方が大きく落ちる → 限界付近で弱アンダー
-    const q = Math.min(1, Math.abs(this.latAcc) / (mu * G));
-    const Df0 = mu * Nf * (1 - 0.07 * q * q), Dr0 = mu * Nr * (1 - 0.045 * q * q);
+    // 旋回中は左右の荷重移動で軸全体のグリップが落ちる。前軸の方が大きく落ちる → 限界付近で弱アンダー。
+    // ロールは横Gより遅れるので、切り返しの瞬間はロールが抜けて (水平) 一瞬グリップが戻る
+    const q = Math.min(1.2, Math.abs(this.rollA) / (mu * G));
+    // ロールが速く入れ替わる瞬間 (切り返し) は、ダンパーの力で後軸の荷重が一時的に偏り、後輪の横グリップが少し抜ける
+    // (ロールの戻り中、かつ既に滑っているときだけ。グリップ走行の S 字では効かせない)
+    const rollRate = this.rollV * this.rollA < 0 ? clamp(Math.abs(this.rollV) / (4 * mu * G), 0, 1) * clamp((Math.abs(beta) - 0.08) / 0.1, 0, 1) : 0;
+    const Df0 = mu * Nf * (1 - 0.07 * q * q), Dr0 = mu * Nr * (1 - 0.045 * q * q) * (1 - 0.15 * rollRate);
 
-    // ---------- エンジン / 駆動力 (後輪) ----------
-    const wr = wheelRpm(this.gear);
-    let engineRpm = Math.max(wr, drive > 0.05 ? 1500 + drive * 2300 : IDLE);   // 低速は半クラッチ
-    if (kickK > 0) engineRpm = Math.min(REDLINE - 300, engineRpm + 2800 * kickK);
+    // ---------- エンジン ----------
+    // 後輪は空転できる: rearSlip = 後輪の周速 - 車速 [m/s]。エンジン回転は後輪の周速から決まる
+    const vref = Math.max(spd0, 3);
+    const wr = wheelRpm(this.gear);                                         // 車速ぶん (シフト判断用)
+    const wrW = (Math.abs(vf + this.rearSlip) / WHEEL_R) * ratio * (60 / (2 * Math.PI));   // 後輪の実回転ぶん
+    const clutchRpm = drive > 0.05 ? 1500 + drive * 2300 : IDLE;           // 低速は半クラッチ
+    let engineRpm = Math.max(wrW, clutchRpm);
+    const coupled = this.shiftTimer === 0 && hb < 0.5 && wrW >= clutchRpm - 50;   // クラッチがつながっている
+    // クラッチキック: クラッチを切って回転を上げ、つなぎ直す → エンジン+フライホイールの勢いで後輪が一気に空転する
+    if (kickFire && this.shiftTimer === 0 && hb < 0.5) {
+      const add = Math.max(0, Math.min(2800, REDLINE - 300 - engineRpm));
+      // 回転に余裕がない (レブ付近) ときも、つなぐ衝撃で最低限は空転させる
+      this.rearSlip += Math.max(((add * 2 * Math.PI) / 60 / ratio) * WHEEL_R * KICK_SHARE, 0.25 * vref);
+      engineRpm += add;
+    }
     // ターボ: 回転が低いほど立ち上がりが遅い (ターボラグ)。アクセルを戻すとすぐ抜ける
     {
       const bt = drive > 0.05 ? clamp(drive * 1.1, 0, 1) * clamp((engineRpm - 1700) / 2600, 0, 1) : 0;
@@ -228,79 +288,104 @@ export class Car {
       if (drive > 0.02) {
         if (engineRpm < REDLINE) torque = torqueNA(engineRpm) * drive + (torqueFull(engineRpm) - torqueNA(engineRpm)) * this.boost;
         else this.limiter = drive > 0.9;                                    // 燃料カット
-      } else if (wr > IDLE * 1.3) torque = -(12 + wr * 0.008);             // エンジンブレーキ
+      } else if (wrW > IDLE * 1.3) torque = -(12 + wrW * 0.008);           // エンジンブレーキ
     }
     this.load += (clamp(torque / Math.max(torqueFull(engineRpm), 1), 0, 1) - this.load) * Math.min(1, dt * 20);
     this.shifting = this.shiftTimer > 0;
     if (reverse && vf < -12) torque = Math.min(torque, 0);
     let Fdrive = (torque * ratio * EFF / WHEEL_R) * (reverse ? -1 : 1);
 
-    // ---------- タイヤ横力 (純横滑りでの値) ----------
+    // ---------- スリップ角 ----------
     const vlon = Math.max(Math.abs(vf), 2.5);
     const alphaF = Math.atan2(vl + CG_FRONT * omega, vlon) - delta * sgnV;
     const alphaR = Math.atan2(vl - CG_REAR * omega, vlon);
     // 停止付近はスリップ角が定義できない (止まった車の切れた前輪が横力を出してしまう) ので、
     // キネマティックへ切り替わる速度域ではタイヤ横力を弱める
-    const lowK = clamp((Math.abs(vf) - 0.5) / 3.5, 0, 1);
+    const lowK = clamp((spd0 - 0.5) / 3.5, 0, 1);
     const Fyf0 = -tire(alphaF, TIRE_B_FRONT, Df0) * lowK;
-    const Fyr0 = -tire(alphaR, TIRE_B_REAR, Dr0 * (1 - 0.6 * hb)) * lowK;   // ロックした後輪は横に流れる
+    const Fyr0 = -tire(alphaR, TIRE_B_REAR, Dr0) * lowK;                   // 後輪の純横滑りでの横力 (TCS の目安)
 
-    // ---------- トラクション ----------
-    // ATTESA 風: ふだんは後輪寄り (前15%)。後輪の摩擦が足りなくなりそうなら最大50%まで前へ回す
-    let spin = 0, Fdf = 0;
-    // ドリフトアシスト: 滑っている間は後輪へ全力で駆動 (4WDの前配分を切り、空転を保ってテールを出し続ける)
-    const slide = this.driftAssist * clamp((Math.abs(beta) - 0.12) / 0.15, 0, 1) * (1 - clamp((Math.abs(beta) - 0.45) / 0.25, 0, 1)) * (reverse ? 0 : 1);   // 角度が深すぎたら (≈25°〜40°) 駆動を抜いてスピンを防ぐ
-    if (slide > 0 && drive > 0.4) Fdrive = Math.max(Fdrive * (1 + 0.7 * slide * drive), Dr0 * 1.12 * slide * Math.min(1, drive * 1.25));
-    if (kickK > 0 && !reverse) Fdrive = Math.max(Fdrive, Dr0 * (1.08 + 0.3 * kickK));   // キック: 後輪の限界を超える駆動力
-    if ((drive > 0.02 || kickK > 0) && Fdrive !== 0) {
-      const share = (0.15 + 0.35 * clamp((Math.abs(Fdrive) * 0.85 / Dr0 - 0.55) / 0.45, 0, 1)) * (1 - slide);
-      Fdf = Fdrive * share;
+    // ---------- 駆動配分 (ATTESA) ----------
+    // ふだんは後輪寄り (前15%)。後輪が滑りそう/滑ったら最大50%まで前へ回す。
+    // ただし車体が大きく横を向いているとき (ドリフト中) は前への配分を絞る: 前輪が引っ張って車をまっすぐに戻してしまうため。
+    // ドリフトアシストは角度が深すぎるとき (≈25°〜40°) だけ前を戻してスピンを防ぐ
+    const aB = Math.abs(beta);
+    const slide = this.driftAssist * clamp((aB - 0.12) / 0.15, 0, 1) * (1 - clamp((aB - 0.45) / 0.25, 0, 1)) * (reverse ? 0 : 1);
+    const kapR = this.rearSlip / vref;
+    if (slide > 0 && drive > 0.4) Fdrive = Math.max(Fdrive * (1 + 0.7 * slide * drive), Dr0 * 0.95 * slide * Math.min(1, drive * 1.25));
+    let Fdf = 0;
+    if (Fdrive !== 0) {
+      const want = Math.max(clamp((Math.abs(Fdrive) * 0.85 / Dr0 - 0.55) / 0.45, 0, 1), clamp((Math.abs(kapR) - 0.04) / 0.12, 0, 1));
+      const cut = Math.max(slide, clamp((aB - 0.25) / 0.2, 0, 1) * 0.6 * (1 - clamp((aB - 0.8) / 0.3, 0, 1)));
+      Fdf = Fdrive * (0.15 + 0.35 * want) * (1 - cut);
       Fdrive -= Fdf;                                         // 以降 Fdrive は後輪の分
       // 前輪: 旋回に使っている横力を除いた余裕の範囲だけ駆動できる
       const capF = Math.max(0.1 * Df0, Math.sqrt(Math.max(0, (0.95 * Df0) ** 2 - Fyf0 * Fyf0)));
       if (Math.abs(Fdf) > capF) { Fdrive += Fdf - Math.sign(Fdf) * capF; Fdf = Math.sign(Fdf) * capF; }
-      // 後輪: 物理的上限 = 摩擦円。アシストは「いまの旋回に必要な横力」を残すよう駆動力を絞る (TCS)
-      const tcCap = Math.max(0.15 * Dr0, Math.sqrt(Math.max(0, (0.95 * Dr0) ** 2 - Fyr0 * Fyr0)));
-      const cap = kickK > 0 ? Dr0 : Dr0 + (tcCap - Dr0) * this.assist;
-      if (Math.abs(Fdrive) > cap) {
-        if (cap >= Dr0 * 0.999) {                           // アシストなし: 空転
-          spin = clamp((Math.abs(Fdrive) - Dr0) / Dr0 + 0.3, 0, 1);
-          Fdrive = Math.sign(Fdrive) * Dr0 * 0.9;
-        } else Fdrive = Math.sign(Fdrive) * cap;
+      // TCS (アシスト): いまの旋回に必要な横力を残す範囲まで後輪の駆動を絞り、空転し始めたらさらに絞る
+      if (this.assist > 0 && kickK === 0 && drive > 0.02) {
+        const tcCap = Math.max(0.15 * Dr0, Math.sqrt(Math.max(0, (0.95 * Dr0) ** 2 - Fyr0 * Fyr0)));
+        const cap = Dr0 + (tcCap - Dr0) * this.assist;
+        if (Math.abs(Fdrive) > cap) Fdrive = Math.sign(Fdrive) * cap;
+        Fdrive *= 1 - this.assist * clamp((Math.abs(kapR) - 0.05) / 0.08, 0, 1);
       }
     }
-    this.wheelspin += (spin - this.wheelspin) * Math.min(1, dt * 8);
+    if (kickK > 0 && !reverse) Fdrive = Math.max(Fdrive, Dr0 * (0.6 + 0.25 * kickK));   // キック直後はつながったクラッチで押し続ける
 
-    // ---------- ブレーキ (ABS: 荷重比で配分) ----------
+    // ---------- 後輪: 空転/ロックを含む複合スリップ ----------
+    // 後輪の周速を状態として持ち、(駆動トルク - タイヤの前後力) で加減速させる。
+    // タイヤ力は「前後スリップ率 κ と スリップ角 α の合成」で決まる摩擦楕円 → 空転/ロックすると横力が抜けてテールが出る
+    const hbMax = hb * Nr * mu * 1.3;                        // サイドブレーキはロックさせられる強さ
+    const fxR = (s: number) => combined(alphaR, s / vref, TIRE_B_REAR, Dr0)[0];
+    {
+      const vw = vf + this.rearSlip;                         // 後輪の周速
+      const f0 = fxR(this.rearSlip);
+      if (hbMax > 0 && Math.abs(vw) < 0.12 && Math.abs(Fdrive - f0) <= hbMax) this.rearSlip = -vf;   // ロック継続
+      else {
+        const mEq = ((coupled ? I_ENGINE * ratio * ratio : 0) + I_WHEELS) / (WHEEL_R * WHEEL_R);    // 後輪周りの等価質量
+        const Fhb = -Math.sign(vw || vf) * hbMax;
+        const kS = (fxR(this.rearSlip + 0.02) - f0) / 0.02;
+        let rs = this.rearSlip + (dt * (Fdrive + Fhb - f0)) / (mEq + dt * Math.max(kS, 0));   // 半陰的 (硬いので)
+        if (hbMax > 0 && Math.sign(vf + rs) !== Math.sign(vw) && vw !== 0) rs = -vf;          // 止まった → ロック
+        this.rearSlip = clamp(rs, -Math.abs(vf) - 1, 80);
+      }
+    }
+    const [FxR, FyR0] = combined(alphaR, this.rearSlip / vref, TIRE_B_REAR, Dr0);
+    const spinK = clamp((this.rearSlip / vref - 0.1) / 0.3, 0, 1) * (Math.abs(vf) > 1 ? 1 : 0);
+    this.wheelspin += (spinK - this.wheelspin) * Math.min(1, dt * 8);
+
+    // ---------- ブレーキ (ABS) ----------
     const brakeTotal = brakePedal > 0.01 ? brakePedal * mu * W * 0.98 : 0;
-    const Bf = brakeTotal * Nf / W;
-    const Br = brakeTotal * Nr / W;
-    const hbForce = hb * Dr0 * 0.7;
+    // 前寄りのブレーキバランス (後輪は荷重比の75%まで): ブレーキを残して曲がっても (トレイルブレーキ) リアが出すぎない
+    const Br = brakeTotal * (Nr / W) * 0.75;
+    const Bf = Math.min(brakeTotal - Br, Df0 * 0.98);
 
-    // ---------- 摩擦円: 縦横の合力が上限を超えた分だけ横力を削る ----------
-    const rearLong = Math.min(Dr0, Math.abs(Fdrive) + Br + hbForce);
-    const availR = spin > 0 ? Dr0 * 0.3 : Math.max(Dr0 * 0.2, Math.sqrt(Dr0 * Dr0 - rearLong * rearLong));
+    // ---------- 摩擦円: ブレーキ/前輪駆動ぶん横力を削る ----------
+    const rearUsed = Math.min(Dr0, Math.abs(FxR) + Br);
+    const availR = Br > 0 ? Math.max(Dr0 * 0.2, Math.sqrt(Dr0 * Dr0 - rearUsed * rearUsed)) : Dr0;
     const frontLong = Math.min(Df0, Bf + Math.abs(Fdf));
     const availF = Math.max(Df0 * 0.4, Math.sqrt(Math.max(0, Df0 * Df0 - frontLong * frontLong)));
     const Fyf = clamp(Fyf0, -availF, availF);
-    const Fyr = clamp(Fyr0, -availR, availR);
+    const Fyr = clamp(FyR0 * lowK, -availR, availR);
     const cd = Math.cos(delta), sd = Math.sin(delta);
 
     // ---------- 運動方程式 ----------
-    const FxActive = Fdrive + Fdf * cd - Fyf * sd;      // 駆動 + 舵角による抵抗
-    const resist = Bf + Br + hbForce + (C_RR * W + surf.rolling * MASS) + AERO * vf * vf;
+    const FxActive = FxR + Fdf * cd - Fyf * sd;         // 駆動 + 舵角による抵抗
+    const resist = Bf + Br + (C_RR * W + surf.rolling * MASS) + AERO * vf * vf;
     const FyBody = Fyf * cd + Fyr + Fdf * sd;           // 前輪駆動は切った方向へ横力も出す
     const yawTorque = CG_FRONT * (Fyf * cd + Fdf * sd) - CG_REAR * Fyr;
 
     // 旧座標系の成分で積分し、旧座標系でワールド速度に戻す (座標系の回転は次ステップの射影で自然に入る)
     let vfN = vf + (FxActive / MASS) * dt;
     const dv = (resist / MASS) * dt;                     // 抵抗は速度の符号を反転させない
-    if (Math.abs(vfN) <= dv && Math.abs(Fdrive) < resist) vfN = 0; else vfN -= Math.sign(vfN || sgnV) * dv;
+    if (Math.abs(vfN) <= dv && Math.abs(FxR + Fdf) < resist) vfN = 0; else vfN -= Math.sign(vfN || sgnV) * dv;
     let vlN = vl + (FyBody / MASS) * dt;
     let omegaN = omega + (yawTorque / IZ) * dt;
 
     // 低速はキネマティックへブレンド (バック時も)
-    const k = vfN > 0 ? clamp((vfN - 1) / 4, 0, 1) : 0;
+    // (横向きに滑っているときは前進速度が小さくても動力学のまま: 速度の大きさで判断する)
+    const spdN = Math.hypot(vfN, vlN);
+    const k = vfN > 0 || !reverse ? clamp((spdN - 1) / 4, 0, 1) : 0;
     if (k < 1) {
       const omegaKin = (vfN * Math.tan(delta)) / WHEELBASE;
       omegaN = omegaN * k + omegaKin * (1 - k);
@@ -328,20 +413,24 @@ export class Car {
     this.x += this.vx * dt;
     this.z += this.vz * dt;
 
-    // ---------- テレメトリ ----------
-    const axNow = (vfN - vf) / dt;                       // 乗員が感じる前後G
+    // ---------- テレメトリ / サスペンション ----------
+    const axNow = clamp((vfN - vf) / dt, -15, 15);       // 乗員が感じる前後G
     this.ax += (axNow - this.ax) * Math.min(1, dt * 10);
     this.longAcc = this.ax;
     this.latAcc += (FyBody / MASS - this.latAcc) * Math.min(1, dt * 10);
+    // ピッチ/ロール: 減衰の弱い2次遅れ (少し行き過ぎて戻る)
+    this.pitchV += (PITCH_W * PITCH_W * (axNow - this.pitchA) - 2 * PITCH_Z * PITCH_W * this.pitchV) * dt;
+    this.pitchA += this.pitchV * dt;
+    this.rollV += (ROLL_W * ROLL_W * (FyBody / MASS - this.rollA) - 2 * ROLL_Z * ROLL_W * this.rollV) * dt;
+    this.rollA += this.rollV * dt;
     this.vf = vfN; this.vl = vlN; this.speed = vfN; this.beta = beta;
 
-    const spinRpm = this.wheelspin * 2500;
-    engineRpm = this.shiftTimer > 0 ? engineRpm * 0.92 : Math.min(REDLINE + 100, engineRpm + spinRpm);
-    this.rpm += (engineRpm - this.rpm) * Math.min(1, dt * 15);
+    if (this.shiftTimer > 0) engineRpm *= 0.92;
+    this.rpm += (Math.min(REDLINE + 100, engineRpm) - this.rpm) * Math.min(1, dt * 15);
 
     const sp = Math.abs(vf);
     const tireSlip = Math.max(Math.abs(alphaF) - 0.1, Math.abs(alphaR) - 0.09, 0) * 3.5 * k;
-    const lockSlip = (hb > 0.05 && sp > 3 ? 0.7 : 0) + (brakePedal > 0.9 && sp > 25 ? 0.15 : 0);
+    const lockSlip = (this.rearSlip < -0.3 * sp && sp > 3 ? 0.7 : 0) + (brakePedal > 0.9 && sp > 25 ? 0.15 : 0);
     const slipTarget = clamp(tireSlip + this.wheelspin + lockSlip, 0, 1) * clamp(sp / 6, 0, 1);
     this.slip += (slipTarget - this.slip) * Math.min(1, dt * 12);
   }
