@@ -358,7 +358,7 @@ function frame(now: number) {
 
   // ヘッドライト
   const fx = -Math.sin(car.heading), fz = -Math.cos(car.heading);
-  world.headlight.position.set(car.x + fx * 1.2, 0.8, car.z + fz * 1.2);
+  world.headlight.position.set(car.x + fx * 2.32, 0.66, car.z + fz * 2.32);   // ノーズの少し前 (車体の内側を照らさない)
   world.headlight.target.position.set(car.x + fx * 30, 0, car.z + fz * 30);
   world.headlight.target.updateMatrixWorld();
 

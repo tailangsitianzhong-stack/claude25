@@ -9,7 +9,8 @@
  *   Catmull-Rom で滑らかにつないだロフト面。断面形状は数表 (z → 幅や高さ) を単調3次補間して作る
  * - ホイールアーチは側面の面を円で抜き、境界の頂点を円周に吸着させて滑らかにする
  * - キャビン (ガラス・ピラー・ルーフ) も同じ方法のロフト面で、面ごとにガラス/塗装/黒モールを塗り分ける
- * - ライト・グリル・見切り線などは車体表面に沿わせたデカール (表面から数mm浮かせたメッシュ)
+ * - ヘッドライト・グリル・バンパー開口は面を実際に抜いて奥行きのある凹みにし、中にレンズ・反射板・桟などを置く
+ * - 見切り線・ウインカーなどは車体表面に沿わせたデカール (表面から数mm浮かせたメッシュ)
  * - 静的部品は材質ごとに結合 (ドローコール削減)。ホイールだけ回転・操舵のため別オブジェクト
  */
 import * as THREE from 'three';
@@ -128,7 +129,7 @@ function lowerCtrl(z: number): V2[] {
   ];
 }
 const mirror = (p: V2): V2 => [-p[0], p[1]];
-const LOWER_COUNTS = [4, 3, 4, 3, 5, 3, 3, 8];
+const LOWER_COUNTS = [4, 3, 4, 3, 5, 3, 5, 30];    // 上面は細かく (ライト・グリルの開口をきれいに抜くため)
 /** 下半身の閉じた断面 (P0 → 右側 → 上面 → 左側 → P0) */
 function lowerRing(z: number, fine = 1) {
   const P = lowerCtrl(z);
@@ -277,6 +278,98 @@ function pointInPoly(x: number, y: number, poly: V2[]) {
   return inside;
 }
 
+/** 閉じた多角形の角を丸め (2次ベジェ)、約 1cm 間隔に細分する */
+function roundPoly(pts: V2[], r: number, step = 0.01): V2[] {
+  const n = pts.length, raw: V2[] = [];
+  for (let i = 0; i < n; i++) {
+    const p0 = pts[(i - 1 + n) % n], p = pts[i], p1 = pts[(i + 1) % n];
+    const d0 = Math.hypot(p0[0] - p[0], p0[1] - p[1]), d1 = Math.hypot(p1[0] - p[0], p1[1] - p[1]);
+    const rr = Math.min(r, d0 * 0.45, d1 * 0.45);
+    const a: V2 = [p[0] + ((p0[0] - p[0]) * rr) / d0, p[1] + ((p0[1] - p[1]) * rr) / d0];
+    const b: V2 = [p[0] + ((p1[0] - p[0]) * rr) / d1, p[1] + ((p1[1] - p[1]) * rr) / d1];
+    for (let k = 0; k <= 6; k++) {
+      const t = k / 6, u = 1 - t;
+      raw.push([u * u * a[0] + 2 * u * t * p[0] + t * t * b[0], u * u * a[1] + 2 * u * t * p[1] + t * t * b[1]]);
+    }
+  }
+  const out: V2[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const a = raw[i], b = raw[(i + 1) % raw.length], k = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / step));
+    if (Math.hypot(b[0] - a[0], b[1] - a[1]) < 1e-6) continue;
+    for (let j = 0; j < k; j++) out.push([a[0] + ((b[0] - a[0]) * j) / k, a[1] + ((b[1] - a[1]) * j) / k]);
+  }
+  return out;
+}
+/** 多角形の辺上で最も近い点と距離 */
+function nearestOnPoly(x: number, y: number, poly: V2[]): [number, number, number] {
+  let best: [number, number, number] = [x, y, Infinity];
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i], b = poly[(i + 1) % poly.length];
+    const dx = b[0] - a[0], dy = b[1] - a[1], L = dx * dx + dy * dy;
+    const t = L > 0 ? Math.max(0, Math.min(1, ((x - a[0]) * dx + (y - a[1]) * dy) / L)) : 0;
+    const px = a[0] + dx * t, py = a[1] + dy * t, d = Math.hypot(x - px, y - py);
+    if (d < best[2]) best = [px, py, d];
+  }
+  return best;
+}
+/** 面の向き (頂点0の法線) を want 側にそろえる */
+function orient(g: THREE.BufferGeometry, want: THREE.Vector3) {
+  g.computeVertexNormals();
+  const nr = g.getAttribute('normal') as THREE.BufferAttribute;
+  if (nr.getX(0) * want.x + nr.getY(0) * want.y + nr.getZ(0) * want.z < 0) {
+    const ix = g.index!.array as Uint16Array | Uint32Array;
+    for (let k = 0; k < ix.length; k += 3) { const t = ix[k + 1]; ix[k + 1] = ix[k + 2]; ix[k + 2] = t; }
+    g.computeVertexNormals();
+  }
+  return g;
+}
+/** 多角形 (x,z) の内側を重心からの同心リングで張った面。at(x, z, t) → 3D 点 (t=0 中心 .. 1 縁) */
+function polyPatch(poly: V2[], at: (x: number, z: number, t: number) => THREE.Vector3, want: THREE.Vector3, rings = 5) {
+  const n = poly.length;
+  const cx = poly.reduce((a, p) => a + p[0], 0) / n, cz = poly.reduce((a, p) => a + p[1], 0) / n;
+  const pos: number[] = [], idx: number[] = [];
+  const c = at(cx, cz, 0); pos.push(c.x, c.y, c.z);
+  for (let k = 1; k <= rings; k++) {
+    const t = k / rings;
+    for (const [x, z] of poly) { const p = at(cx + (x - cx) * t, cz + (z - cz) * t, t); pos.push(p.x, p.y, p.z); }
+  }
+  for (let i = 0; i < n; i++) idx.push(0, 1 + i, 1 + ((i + 1) % n));
+  for (let k = 1; k < rings; k++) {
+    const r0 = 1 + (k - 1) * n, r1 = 1 + k * n;
+    for (let i = 0; i < n; i++) { const j = (i + 1) % n; idx.push(r0 + i, r1 + i, r1 + j, r0 + i, r1 + j, r0 + j); }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setIndex(idx);
+  return orient(g, want);
+}
+/** 閉じた輪郭に沿った帯 (a 側の点列 → b 側の点列)。凹みの側壁など */
+function polyWall(poly: V2[], a: (x: number, z: number) => THREE.Vector3, b: (x: number, z: number) => THREE.Vector3) {
+  const pos: number[] = [], idx: number[] = [], n = poly.length;
+  for (const [x, z] of poly) { const p = a(x, z), q = b(x, z); pos.push(p.x, p.y, p.z, q.x, q.y, q.z); }
+  for (let i = 0; i < n; i++) { const j = (i + 1) % n; idx.push(i * 2, i * 2 + 1, j * 2 + 1, i * 2, j * 2 + 1, j * 2); }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  return g;
+}
+
+// ---------------------------------------------------------------- フロントの開口 (上面 x,z の輪郭。右側)
+
+/** ヘッドライト: 内側が高く、外側へ行くほど細くフェンダーへ回り込む */
+const HL_OUT = roundPoly([
+  [0.33, -2.208], [0.52, -2.199], [0.68, -2.17], [0.762, -2.104], [0.785, -2.025], [0.765, -1.98], [0.56, -2.031], [0.366, -2.083],
+], 0.022);
+/** グリル: ヘッドライトの間の横長の開口 (左右対称) */
+const GR_OUT = roundPoly([[-0.302, -2.212], [0.302, -2.212], [0.336, -2.095], [-0.336, -2.095]], 0.014);
+const NOSE_Z = -1.92;     // これより前の上面を細かい格子にして開口を抜く
+/** バンパー正面 (x,y) の開口: 中央の大開口 (インタークーラー) と左右のブレーキダクト */
+const INTAKE = roundPoly([[-0.42, 0.243], [0.42, 0.243], [0.395, 0.45], [-0.395, 0.45]], 0.045);
+const DUCT_R = roundPoly([[0.478, 0.268], [0.57, 0.268], [0.64, 0.335], [0.64, 0.425], [0.478, 0.425]], 0.022);
+const DUCT_L = DUCT_R.map(([x, y]): V2 => [-x, y]).reverse();
+const BUMPER_HOLES = [INTAKE, DUCT_R, DUCT_L];
+
 /** (z, y) の断面を x0..x1 に押し出す */
 function extrudeZY(pts: V2[], x0: number, x1: number, bevel = 0) {
   const s = new THREE.Shape();
@@ -341,6 +434,7 @@ export class CarBody {
   private envMats: THREE.MeshStandardMaterial[] = [];
   private headLamp: THREE.MeshStandardMaterial;
   private fogLamp: THREE.MeshStandardMaterial;
+  private hlBack: THREE.MeshStandardMaterial;
   private tailLamp: THREE.MeshStandardMaterial;
 
   constructor() {
@@ -356,17 +450,18 @@ export class CarBody {
     const chrome = new THREE.MeshStandardMaterial({ color: 0xc9ced4, roughness: 0.12, metalness: 1 });
     const darkChrome = new THREE.MeshStandardMaterial({ color: 0x55595f, roughness: 0.25, metalness: 0.9 });
     this.headLamp = new THREE.MeshStandardMaterial({ color: 0xa7afb7, roughness: 0.16, metalness: 0.95, emissive: 0xfff3dc, emissiveIntensity: 0 });
-    this.fogLamp = new THREE.MeshStandardMaterial({ color: 0xbfc6cc, roughness: 0.1, metalness: 0.3, emissive: 0xfff0c8, emissiveIntensity: 0 });
+    this.fogLamp = new THREE.MeshStandardMaterial({ color: 0x39434b, roughness: 0.04, metalness: 0.7, emissive: 0xfff0c8, emissiveIntensity: 0 });
+    this.hlBack = new THREE.MeshStandardMaterial({ color: 0x8f979f, roughness: 0.22, metalness: 0.95, emissive: 0xfff3dc, emissiveIntensity: 0 });
     this.tailLamp = new THREE.MeshStandardMaterial({ color: 0xa3140f, roughness: 0.18, metalness: 0.1, emissive: 0xff1a0e, emissiveIntensity: 0.06 });
     const lens = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.02, metalness: 0, transparent: true, opacity: 0.18, depthWrite: false });
     const amber = new THREE.MeshStandardMaterial({ color: 0xd8780e, roughness: 0.2, emissive: 0x5a2600, emissiveIntensity: 0.3 });
     const plate = new THREE.MeshStandardMaterial({ color: 0xd9d9d2, roughness: 0.5 });
-    this.envMats.push(paint, glass, chrome, darkChrome, this.headLamp, this.fogLamp, lens, this.tailLamp);
+    this.envMats.push(paint, glass, chrome, darkChrome, this.headLamp, this.hlBack, this.fogLamp, lens, this.tailLamp);
 
     // ---------------- 下半身 (ロフト) ----------------
     {
       const stations: number[] = [];
-      for (let z = Z_FRONT; z < Z_REAR - 1e-6; z += 0.02) stations.push(z);
+      for (let z = Z_FRONT; z < Z_REAR - 1e-6; z += z < NOSE_Z ? 0.01 : 0.02) stations.push(z);
       stations.push(Z_REAR);
       const rings = stations.map((z) => lowerRing(z));
       const W = rings[0].pts.length;        // 1周の頂点数 (始点と終点は同じ位置)
@@ -374,6 +469,23 @@ export class CarBody {
       rings.forEach((r, i) => r.pts.forEach(([x, y]) => pos.push(x, y, stations[i])));
       const vid = (i: number, j: number) => i * W + j;
       const segOf = (j: number) => { const s = rings[0].seg[j]; return s < 8 ? s : 15 - s; };   // 左右対称な区間番号
+      // ノーズ上面の開口 (ヘッドライト・グリル): 輪郭の近くにある内側の頂点を輪郭上へ吸着 → 重心が内側の面を抜く
+      const cuts = [HL_OUT, GR_OUT];
+      const inCut = (x: number, z: number) => cuts.some((c) => pointInPoly(c === GR_OUT ? x : Math.abs(x), z, c));
+      for (let i = 0; stations[i] < NOSE_Z; i++) {
+        for (let j = 0; j < W; j++) {
+          if (segOf(j) < 5) continue;
+          const v = vid(i, j), x = pos[v * 3], z = pos[v * 3 + 2], sx = x < 0 ? -1 : 1;
+          for (const c of cuts) {
+            const lx = c === GR_OUT ? x : Math.abs(x);
+            if (!pointInPoly(lx, z, c)) continue;
+            const [nx, nz, d] = nearestOnPoly(lx, z, c);
+            if (d > 0.03) continue;                                  // 深く内側の頂点は面ごと消えるのでそのまま
+            const wx = c === GR_OUT ? nx : nx * sx;
+            pos[v * 3] = wx; pos[v * 3 + 2] = nz; pos[v * 3 + 1] = topY(nz, Math.abs(wx));
+          }
+        }
+      }
       const paintIdx: number[] = [], underIdx: number[] = [];
       const used = new Uint8Array(stations.length * W);
       const inArch = (z: number, y: number) => Math.min(Math.hypot(z - AXLE_F, y - ARCH_Y), Math.hypot(z - AXLE_R, y - ARCH_Y)) < ARCH_R;
@@ -385,6 +497,15 @@ export class CarBody {
           const yc = (pos[a * 3 + 1] + pos[b * 3 + 1] + pos[c * 3 + 1] + pos[d * 3 + 1]) / 4;
           if (s >= 6 && zc > Z_COWL && zc < Z_DECK) continue;      // キャビン部分は上面なし (キャビン側で覆う)
           if (s <= 5 && inArch(zc, yc)) continue;                  // ホイールアーチ
+          if (s >= 5 && zc < NOSE_Z) {
+            // 三角形ごとに判定。対角線は残る三角形が多い方 (開口のすき間の細い塗装面を残す)
+            const out = (p: number, q: number, r: number) => !inCut((pos[p * 3] + pos[q * 3] + pos[r * 3]) / 3, (pos[p * 3 + 2] + pos[q * 3 + 2] + pos[r * 3 + 2]) / 3);
+            const s1 = [[a, b, c], [a, c, d]].filter(([p, q, r]) => out(p, q, r));
+            const s2 = [[a, b, d], [b, c, d]].filter(([p, q, r]) => out(p, q, r));
+            const keep = s2.length > s1.length ? s2 : s1;
+            for (const t of keep) { paintIdx.push(...t); for (const v of t) used[v] = 1; }
+            continue;
+          }
           (s === 0 ? underIdx : paintIdx).push(a, b, c, a, c, d);
           used[a] = used[b] = used[c] = used[d] = 1;
         }
@@ -409,8 +530,18 @@ export class CarBody {
       mesh.castShadow = mesh.receiveShadow = true;
       this.group.add(mesh);
 
-      // 前後の端面 (バンパー正面・テールパネル): 中心からの扇で閉じる。角はロフトの丸みで出ている
-      for (const [z, sgn] of [[Z_FRONT, -1], [Z_REAR, 1]] as [number, number][]) {
+      // バンパー正面: 断面の輪郭を、開口 (中央の大開口・左右のダクト) を抜いた平面で閉じる
+      {
+        const outline = lowerRing(Z_FRONT).pts.slice(0, -1);
+        const shape = new THREE.Shape(outline.map(([x, y]) => new THREE.Vector2(x, y)));
+        for (const h of BUMPER_HOLES) shape.holes.push(new THREE.Path(h.map(([x, y]) => new THREE.Vector2(x, y))));
+        const cg = new THREE.ShapeGeometry(shape);
+        orient(cg, v3(0, 0, -1));
+        cg.translate(0, 0, Z_FRONT);
+        B.add(cg, paint);
+      }
+      // テールパネル: 中心からの扇で閉じる。角はロフトの丸みで出ている
+      for (const [z, sgn] of [[Z_REAR, 1]] as [number, number][]) {
         const ring = lowerRing(z).pts;
         const cy = ring.reduce((a, p) => a + p[1], 0) / ring.length;
         const cp: number[] = [];
@@ -551,36 +682,129 @@ export class CarBody {
     B.add(sideDecal(-1.84, -1.74, 0.545, 0.567, 0.0015, 4, 2), amber, undefined, true);
 
     // ---------------- フロント ----------------
-    // ヘッドライト: 斜めに後退した細長い形
-    const hlPoly: V2[] = [[0.3, -2.205], [0.68, -2.177], [0.775, -2.06], [0.772, -1.985], [0.37, -2.065]];
-    const inHL = (x: number, z: number) => pointInPoly(x, z, hlPoly);
-    B.add(topDecal(0.29, 0.78, -2.21, -1.98, 0.003, 36, 18, inHL), this.headLamp, undefined, true);
-    B.add(topDecal(0.29, 0.78, -2.21, -1.98, 0.011, 36, 18, inHL), lens, undefined, true);
-    // ヘッドライト下縁の黒い帯 (ライトを細く鋭く見せる)
-    B.add(surfaceLine([[0.31, -2.2], [0.69, -2.172], [0.772, -2.055]], 'top', 0.016, 0.005), black, undefined, true);
-    {                                                                        // 内側のプロジェクター (1灯)
-      const { p, n } = topPoint(0.45, -2.155, 0.004);
-      const dir = n.clone().add(v3(0, 0, -1.4)).normalize();
-      const m = new THREE.Matrix4().compose(p, new THREE.Quaternion().setFromUnitVectors(v3(0, 1, 0), dir), v3(1, 1, 1));
-      B.add(new THREE.CylinderGeometry(0.031, 0.034, 0.01, 24).translate(0, 0.005, 0), darkChrome, m, true);
-      B.add(new THREE.SphereGeometry(0.026, 18, 8, 0, Math.PI * 2, 0, Math.PI / 2).scale(1, 0.35, 1).translate(0, 0.01, 0), this.fogLamp, m, true);
-    }
-    // ボンネット先端のグリル (横スリット)
-    const grPoly: V2[] = [[-0.29, -2.212], [0.29, -2.212], [0.33, -2.085], [-0.33, -2.085]];
-    B.add(topDecal(-0.34, 0.34, -2.216, -2.08, 0.0025, 30, 10, (x, z) => pointInPoly(x, z, grPoly)), black);
-    for (const z of [-2.18, -2.145, -2.11]) B.add(surfaceLine([[-0.3 - (z + 2.212) * 0.3, z], [0.3 + (z + 2.212) * 0.3, z]], 'top', 0.007, 0.006), darkChrome);
-    // バンパー正面 (平らな端面に貼る)
-    const front = (geo: THREE.BufferGeometry, m: THREE.Material, x: number, y: number, dz = 0.002, both = false) => {
-      geo.rotateY(Math.PI); B.add(geo, m, mat4([x, y, Z_FRONT - dz]), false);
-      if (both) { const g2 = geo.clone(); B.add(g2, m, mat4([-x, y, Z_FRONT - dz])); }
+    // ヘッドライト・グリルはボンネット先端の面を実際に抜いて、奥行きのある凹みとして作る
+    const cavity = new THREE.MeshStandardMaterial({ color: 0x060607, roughness: 0.95, side: THREE.DoubleSide });
+    const housing = new THREE.MeshStandardMaterial({ color: 0x3d4248, roughness: 0.32, metalness: 0.75, side: THREE.DoubleSide });
+    const grilleBar = new THREE.MeshStandardMaterial({ color: 0x1d1e21, roughness: 0.28, metalness: 0.55 });
+    this.envMats.push(housing, grilleBar);
+    const UP = v3(0, 1, 0);
+    const closed = (poly: V2[]) => [...poly, poly[0]];
+    /** 開口の奥へ沈める方向: その点の法線と開口全体の平均法線の中間 */
+    const sinkDir = (x: number, z: number, avg: THREE.Vector3) => topPoint(x, z, 0).n.multiplyScalar(0.35).addScaledVector(avg, 0.65).normalize();
+    const sinker = (avg: THREE.Vector3) => (x: number, z: number, d: number) => topPoint(x, z, 0).p.addScaledVector(sinkDir(x, z, avg), -d);
+    /** 開口の外周の下に黒い縁 (塗装面との継ぎ目に隙間ができても車内が透けないように) */
+    const flange = (poly: V2[], sink: (x: number, z: number, d: number) => THREE.Vector3) => {
+      const cx = poly.reduce((a, p) => a + p[0], 0) / poly.length, cz = poly.reduce((a, p) => a + p[1], 0) / poly.length;
+      return polyWall(poly, (x, z) => sink(x, z, 0.004), (x, z) => {
+        const d = Math.hypot(x - cx, z - cz);
+        // バンパー正面より前には出さない
+        return sink(x + ((x - cx) / d) * 0.025, Math.max(z + ((z - cz) / d) * 0.025, Math.max(z, Z_FRONT + 0.006)), 0.004);
+      });
     };
-    front(roundRect(0.7, 0.15, 0.04), black, 0, 0.32);                                  // 中央の大開口
-    for (const y of [0.3, 0.345]) front(new THREE.BoxGeometry(0.66, 0.012, 0.012), plastic, 0, y, 0.008);
-    front(roundRect(0.16, 0.085, 0.03), black, 0.515, 0.325, 0.002, true);              // サイドダクト
-    front(new THREE.CircleGeometry(0.028, 20), this.fogLamp, 0.515, 0.325, 0.006, true); // フォグ
-    front(new THREE.TorusGeometry(0.03, 0.004, 6, 20), darkChrome, 0.515, 0.325, 0.007, true);
-    B.add(rbox(1.24, 0.022, 0.1, 0.008), plastic, mat4([0, 0.208, Z_FRONT + 0.02]));       // リップスポイラー
-    B.add(sideDecal(-2.2, -2.11, 0.445, 0.5, 0.002, 5, 3), amber, undefined, true);     // ウインカー
+
+    // ヘッドライト (右側を作って左右反転)
+    {
+      const avg = topPoint(0.55, -2.1, 0).n;
+      const sink = sinker(avg);
+      const D = 0.055;
+      B.add(polyWall(HL_OUT, (x, z) => sink(x, z, -0.001), (x, z) => sink(x, z, D)), housing, undefined, true);   // 側壁
+      B.add(polyPatch(HL_OUT, (x, z) => sink(x, z, D), avg), this.hlBack, undefined, true);                    // 奥の反射面
+      B.add(flange(HL_OUT, sink), cavity, undefined, true);
+      // 透明レンズ (わずかに膨らませて映り込みを出す) と外周の黒い隙間
+      B.add(polyPatch(HL_OUT, (x, z, t) => topPoint(x, z, 0.0012 + 0.0045 * (1 - t * t)).p, avg, 6), lens, undefined, true);
+      B.add(surfaceLine(closed(HL_OUT), 'top', 0.007, 0.0016), black, undefined, true);
+      // 上縁のガーニッシュ (レンズの内側)
+      B.add(surfaceLine([[0.752, -1.995], [0.56, -2.043], [0.375, -2.094]], 'top', 0.016, -0.007), housing, undefined, true);
+      const unit = (x: number, z: number, d: number, tilt = 0.35) => {
+        const ax = sinkDir(x, z, avg).add(v3(0, 0, -tilt)).normalize();
+        return new THREE.Matrix4().compose(sink(x, z, d), new THREE.Quaternion().setFromUnitVectors(UP, ax), v3(1, 1, 1));
+      };
+      {                                                   // 内側: プロジェクター (ロービーム)
+        const m = unit(0.447, -2.14, 0.032);
+        B.add(new THREE.CylinderGeometry(0.031, 0.034, 0.016, 28).translate(0, 0, 0), darkChrome, m, true);
+        B.add(new THREE.TorusGeometry(0.037, 0.0035, 6, 28).rotateX(Math.PI / 2).translate(0, 0.009, 0), chrome, m, true);
+        B.add(new THREE.SphereGeometry(0.029, 24, 8, 0, Math.PI * 2, 0, Math.PI / 2).scale(1, 0.5, 1).translate(0, 0.008, 0), this.fogLamp, m, true);
+      }
+      {                                                   // 中央: リフレクター (ハイビーム) — 凹んだメッキの椀と電球
+        const m = unit(0.6, -2.103, 0.01);
+        const bowl = new THREE.SphereGeometry(0.043, 28, 8, 0, Math.PI * 2, 0, Math.PI / 2).scale(1, -0.55, 1);
+        bowl.deleteAttribute('normal'); bowl.computeVertexNormals();
+        B.add(bowl, this.headLamp, m, true);
+        B.add(new THREE.TorusGeometry(0.044, 0.003, 6, 28).rotateX(Math.PI / 2), darkChrome, m, true);
+        B.add(new THREE.SphereGeometry(0.008, 12, 8).translate(0, -0.013, 0), chrome, m, true);
+      }
+      // 外側: 車幅灯部 (仕切りと縦のカット)
+      const zLo = (x: number) => -2.17 + (x - 0.68) * (0.066 / 0.082), zUp = (x: number) => -2.083 + (x - 0.366) * (0.103 / 0.399);
+      B.add(surfaceLine([[0.693, zLo(0.693) + 0.006], [0.703, zUp(0.703) - 0.006]], 'top', 0.006, -0.004), housing, undefined, true);
+      for (const x of [0.718, 0.733, 0.748]) B.add(surfaceLine([[x, zLo(x) + 0.012], [x + 0.006, zUp(x) - 0.014]], 'top', 0.0035, -0.03), chrome, undefined, true);
+    }
+
+    // グリル: 横長の開口に横桟
+    {
+      const avg = topPoint(0, -2.15, 0).n;
+      const sink = sinker(avg);
+      const D = 0.07;
+      B.add(polyWall(GR_OUT, (x, z) => sink(x, z, -0.001), (x, z) => sink(x, z, D)), cavity);
+      B.add(polyPatch(GR_OUT, (x, z) => sink(x, z, D), avg), cavity);
+      B.add(flange(GR_OUT, sink), cavity);
+      B.add(surfaceLine(closed(GR_OUT), 'top', 0.006, 0.0012), black);
+      const z0 = -2.212, z1 = -2.095;
+      for (const f of [0.2, 0.4, 0.6, 0.8]) {
+        const z = z0 + (z1 - z0) * f, hw = 0.302 + 0.034 * f - 0.006;
+        B.add(surfaceLine([[-hw, z], [hw, z]], 'top', 0.011, -0.013), grilleBar);
+      }
+      for (const x of [-0.16, 0.16]) B.add(surfaceLine([[x, z0 + 0.004], [x * 1.06, z1 - 0.004]], 'top', 0.007, -0.022), black);   // 縦の支え
+    }
+
+    // バンパーの開口: トンネル状の側壁と奥
+    {
+      for (const h of BUMPER_HOLES) {
+        const depth = h === INTAKE ? 0.075 : 0.07;
+        B.add(polyWall(h, (x, y) => v3(x, y, Z_FRONT + 0.001), (x, y) => v3(x, y, Z_FRONT + depth)), cavity);
+        if (h !== INTAKE) {
+          const back = new THREE.ShapeGeometry(new THREE.Shape(h.map(([x, y]) => new THREE.Vector2(x, y))));
+          B.add(back.translate(0, 0, Z_FRONT + depth), cavity);
+        }
+      }
+      for (const x of [0.508, 0.542, 0.576]) B.add(new THREE.BoxGeometry(0.005, 0.14, 0.05), plastic, mat4([x, 0.347, Z_FRONT + 0.03]), true);   // ダクトの縦フィン
+      // 中央の奥にインタークーラーのコア (フィンの模様)
+      const { c, ctx } = makeCanvas(64, 64);
+      ctx.fillStyle = '#26282b'; ctx.fillRect(0, 0, 64, 64);
+      for (let x = 0; x < 64; x += 2) { ctx.fillStyle = x % 4 ? '#3a3d41' : '#16171a'; ctx.fillRect(x, 0, 1, 64); }
+      for (let y = 0; y < 64; y += 8) { ctx.fillStyle = '#55595e'; ctx.fillRect(0, y, 64, 3); ctx.fillStyle = '#0e0f10'; ctx.fillRect(0, y + 3, 64, 1); }
+      const tex = new THREE.CanvasTexture(c);
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping; tex.repeat.set(9, 9); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
+      const coreMat = new THREE.MeshStandardMaterial({ map: tex, color: 0xb0b4b8, roughness: 0.5, metalness: 0.6 });
+      this.envMats.push(coreMat);
+      const core = new THREE.ShapeGeometry(new THREE.Shape(INTAKE.map(([x, y]) => new THREE.Vector2(x, y))));
+      orient(core, v3(0, 0, -1));
+      const cm = new THREE.Mesh(core.translate(0, 0, Z_FRONT + 0.075), coreMat);
+      this.group.add(cm);
+    }
+
+    // バンパー角のウインカー (正面〜側面に回り込む)
+    {
+      const y0 = 0.447, y1 = 0.49, e0 = sideX(Z_FRONT, y0) - 0.0015, e1 = sideX(Z_FRONT, y1) - 0.0015;   // 外側は角の丸みまで
+      const sg = new THREE.ShapeGeometry(new THREE.Shape(roundPoly([[0.555, y0], [e0 - 0.002, y0], [e0, y0 + 0.004], [e1, y1 - 0.004], [e1 - 0.002, y1], [0.555, y1]], 0.006).map(([x, y]) => new THREE.Vector2(x, y))));
+      orient(sg, v3(0, 0, -1));
+      B.add(sg.translate(0, 0, Z_FRONT - 0.002), amber, undefined, true);
+      B.add(sideDecal(Z_FRONT + 0.0002, -2.135, y0, y1, 0.002, 10, 3), amber, undefined, true);
+    }
+
+    // リップスポイラー: 正面の下で少し前に張り出す
+    {
+      const s = new THREE.Shape();
+      const N = 24, X = 0.63;
+      for (let i = 0; i <= N; i++) {
+        const x = -X + (2 * X * i) / N, k = (x / X) ** 4;
+        const z = Z_FRONT - 0.038 + 0.032 * k;
+        i ? s.lineTo(x, -z) : s.moveTo(x, -z);
+      }
+      s.lineTo(X, -(Z_FRONT + 0.06)); s.lineTo(-X, -(Z_FRONT + 0.06)); s.closePath();
+      const g = new THREE.ExtrudeGeometry(s, { depth: 0.016, bevelEnabled: true, bevelThickness: 0.003, bevelSize: 0.003, bevelSegments: 1, curveSegments: 4 });
+      g.rotateX(-Math.PI / 2);
+      B.add(g, plastic, mat4([0, 0.188, 0]));
+    }
     // カウルとワイパー
     B.add(new THREE.BoxGeometry(1.42, 0.015, 0.09), plastic, mat4([0, 0.893, -0.905], [-0.08, 0, 0]));
     for (const [x, a] of [[-0.22, 0.1], [0.33, 0.12]] as V2[]) {
@@ -709,8 +933,9 @@ export class CarBody {
 
   /** ライト: head=前照灯/尾灯 点灯, brake=ブレーキ 0..1 */
   setLights(head: boolean, brake: number) {
-    this.headLamp.emissiveIntensity = head ? 2.2 : 0;
-    this.fogLamp.emissiveIntensity = head ? 1.2 : 0;
+    this.headLamp.emissiveIntensity = head ? 1.5 : 0;     // リフレクター
+    this.hlBack.emissiveIntensity = head ? 0.7 : 0;      // 奥の反射面はほんのり
+    this.fogLamp.emissiveIntensity = head ? 4 : 0;        // プロジェクターと電球がいちばん明るい
     this.tailLamp.emissiveIntensity = 0.06 + (head ? 0.7 : 0) + brake * 2.2;
   }
 
