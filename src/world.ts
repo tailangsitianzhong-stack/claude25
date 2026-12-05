@@ -39,6 +39,11 @@ export class World {
   private tmp = new THREE.Vector3();
   private lr = new THREE.Vector3();
   private lu = new THREE.Vector3();
+  /** 塗装・ガラス・金属用の映り込み (空だけを PMREM 化、時間帯変更時に作り直す) */
+  envMap: THREE.Texture | null = null;
+  private pmrem: THREE.PMREMGenerator;
+  private envScene = new THREE.Scene();
+  private envGround = new THREE.MeshBasicMaterial({ color: 0x333333 });
 
   constructor(private renderer: THREE.WebGLRenderer, readonly track: Track) {
     const aniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
@@ -70,6 +75,11 @@ export class World {
     this.sky = new THREE.Mesh(new THREE.SphereGeometry(1500, 24, 14), this.skyMat);
     this.sky.frustumCulled = false; this.sky.renderOrder = -10;
     scene.add(this.sky);
+    this.pmrem = new THREE.PMREMGenerator(renderer);
+    const envSky = new THREE.Mesh(new THREE.SphereGeometry(50, 24, 14), this.skyMat);
+    const envGround = new THREE.Mesh(new THREE.CircleGeometry(400, 24).rotateX(-Math.PI / 2), this.envGround);
+    envGround.position.y = -1.2;
+    this.envScene.add(envSky, envGround);
 
     // 光
     scene.add(this.hemi, this.sun, this.sun.target);
@@ -205,6 +215,10 @@ export class World {
     this.buildingMat.emissiveIntensity = p.windows;
     this.lampMat.emissiveIntensity = p.lamps;
     this.headlight.intensity = p.headlights ? 1100 : 0;
+    this.envGround.color.set(p.hemiGround).multiplyScalar(p.hemiIntensity * 0.5);
+    const old = this.envMap;
+    this.envMap = this.pmrem.fromScene(this.envScene, 0, 0.1, 600).texture;
+    old?.dispose();
   }
 
   /**

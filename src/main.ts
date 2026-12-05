@@ -24,6 +24,7 @@ const track = new Track();
 const world = new World(renderer, track);
 const camera = new THREE.PerspectiveCamera(65, 16 / 9, 0.08, 2600);
 camera.rotation.order = 'YXZ';
+const BASE_PITCH = -0.06;                        // 自然な視線はやや下向き
 
 const carRoot = new THREE.Group();
 world.scene.add(carRoot);
@@ -60,12 +61,13 @@ function updatePixelRatio() {
 }
 function applyTod() {
   world.applyTimeOfDay(settings.tod);
-  cockpit.setLight({ day: 0.38, sunset: 0.3, night: 0.12 }[settings.tod]);
+  cockpit.setLight({ day: 0.22, sunset: 0.15, night: 0.06 }[settings.tod]);
+  cockpit.setEnvMap(world.envMap);
 }
 function resize() {
   updatePixelRatio();
   camera.aspect = innerWidth / innerHeight;
-  const hfov = (98 * Math.PI) / 180;
+  const hfov = (92 * Math.PI) / 180;
   camera.fov = THREE.MathUtils.clamp((2 * Math.atan(Math.tan(hfov / 2) / camera.aspect) * 180) / Math.PI, 52, 88);
   camera.updateProjectionMatrix();
 }
@@ -237,7 +239,7 @@ function updateLap(q: ReturnType<Track['query']>, dt: number) {
 
 // ---------- frame ----------
 let headX = 0, headPitch = 0, shakeT = 0, dist = 0;
-let hudT = 0, clusterT = 0;
+let hudT = 0;
 let last = performance.now();
 const camWorld = new THREE.Vector3();
 const noise = (t: number) => Math.sin(t * 1.7) * 0.5 + Math.sin(t * 3.9 + 1.3) * 0.3 + Math.sin(t * 8.3 + 0.4) * 0.2;
@@ -292,26 +294,26 @@ function frame(now: number) {
   headX += (tx - headX) * Math.min(1, dt * 5);
   headPitch += (tp - headPitch) * Math.min(1, dt * 5);
   camera.position.set(EYE.x + headX + sx, EYE.y + sy + impact * 0.03 * Math.sin(now * 0.05), EYE.z - headPitch * 1.2);
-  camera.rotation.set(input.lookPitch + headPitch + sy * 0.6 + impact * 0.04, input.lookYaw + sx * 0.5, -headX * 0.25);
-  // ハンドルは実舵角 × ステアリングギア比で回す (ロック to ロック 約1.5回転)
-  cockpit.setWheelAngle(THREE.MathUtils.clamp(car.delta * 9, -4.7, 4.7));
+  camera.rotation.set(BASE_PITCH + input.lookPitch + headPitch + sy * 0.6 + impact * 0.04, input.lookYaw + sx * 0.5, -headX * 0.25);
+  // 車内: ハンドルは実舵角 × ステアリングギア比 (ロック to ロック 約1.5回転)、針、ペダル、手足
+  cockpit.update({
+    dt, wheelAngle: THREE.MathUtils.clamp(car.delta * 9, -4.7, 4.7),
+    throttle: state === 'run' || state === 'countdown' ? input.throttle : 0,
+    brake: state === 'run' ? input.brake : 0,
+    gear: car.gear, rpm: car.rpm, kmh: Math.abs(car.speed) * 3.6, headX,
+  });
 
-  // メーター (30Hz) / HUD (10Hz)
-  clusterT += dt;
-  if (clusterT > 1 / 30) {
-    clusterT = 0;
-    cockpit.drawCluster({ kmh: Math.abs(car.speed) * 3.6, rpm: car.rpm, gear: car.gear });
-  }
+  // HUD (10Hz)
   hudT += dt;
   if (hudT > 0.1) {
     hudT = 0;
-    $('speed').textContent = `${Math.round(Math.abs(car.speed) * 3.6)} km/h`;
+    $('speed').textContent = `${car.gear === -1 ? 'R' : car.gear === 0 ? 'N' : car.gear}  ${Math.round(Math.abs(car.speed) * 3.6)} km/h`;
     if (settings.mode === 'attack') {
       $('lapinfo').innerHTML = `LAP ${lapCount}<div class="big">${fmt(lapTime)}</div>LAST ${fmt(lastLap)} ／ BEST ${fmt(bestLap)}`;
-      cockpit.drawInfo(['TIME ATTACK', `LAP ${lapCount}`, fmt(lapTime), `BEST ${fmt(bestLap)}`]);
+      cockpit.drawInfo([`TIME ATTACK  LAP ${lapCount}`, fmt(lapTime)]);
     } else {
       $('lapinfo').textContent = '';
-      cockpit.drawInfo(['FREE DRIVE', `${Math.round(dist / 100) / 10} km`, `${Math.round(Math.abs(car.speed) * 3.6)} km/h`]);
+      cockpit.drawInfo(['FREE DRIVE  ODO', `${(dist / 1000).toFixed(1)} km`]);
     }
     if (wrongWay > 1.5 && msgTimer <= 0) showMsg('逆走しています', 300, true);
     $('dbg').textContent = `${Math.round(quality.lastFps)}fps ${quality.current.label}${quality.auto ? '(自動)' : ''} ${quality.refreshHz}Hz`;
@@ -334,11 +336,11 @@ function frame(now: number) {
   if (frameCounter % tier.mirrorEvery === 0 && mirrorVisible()) {
     updateMirrorCamera();
     mirrorCam.updateMatrixWorld(true);
-    cockpit.group.visible = false;          // 車内は映さない (後席越しの景色だけ)
+    cockpit.mirrorAssembly.visible = false; // 車内も映すが、ミラー自身は除く
     renderer.setRenderTarget(mirrorRT);
     renderer.render(world.scene, mirrorCam);
     renderer.setRenderTarget(null);
-    cockpit.group.visible = true;
+    cockpit.mirrorAssembly.visible = true;
   }
   renderer.render(world.scene, camera);
 }
@@ -357,4 +359,4 @@ QualityManager.calibrate().then((hz) => {
 });
 
 // デバッグ/テスト用
-(window as unknown as { __game: unknown }).__game = { car, track, settings, quality, get state() { return state; } };
+(window as unknown as { __game: unknown }).__game = { car, track, settings, quality, input, cockpit, camera, get state() { return state; } };
