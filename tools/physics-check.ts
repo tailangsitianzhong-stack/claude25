@@ -1,0 +1,130 @@
+/**
+ * 車両物理の回帰チェック (ブラウザ不要)。  npm run check:physics
+ * 物理を調整したら実行して、走れる・曲がれる・スピンしない等が保たれているか確かめる。
+ */
+import { Track } from '../src/track';
+import { Car, type Surface } from '../src/car';
+
+const DT = 1 / 240;
+const ROAD: Surface = { mu: 1.1, rolling: 0 };
+const GRAVEL: Surface = { mu: 0.7, rolling: 2.5 };
+const kmh = (c: Car) => Math.hypot(c.vx, c.vz) * 3.6;
+const finite = (c: Car) => [c.x, c.z, c.vx, c.vz, c.omega, c.heading].every(Number.isFinite);
+const none = { throttle: 0, brake: 0, steer: 0, handbrake: 0 };
+
+let failed = 0;
+function check(name: string, ok: boolean, detail: string) {
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}: ${detail}`);
+  if (!ok) failed++;
+}
+
+// ---- 加速・最高速・制動 ----
+{
+  const c = new Car(); c.reset(0, 0, 0);
+  let t = 0, t100 = 0;
+  while (t < 60) { c.update(DT, { ...none, throttle: 1 }, ROAD); t += DT; if (!t100 && kmh(c) >= 100) t100 = t; }
+  check('0-100km/h', t100 > 4 && t100 < 8, `${t100.toFixed(2)}s`);
+  check('最高速', kmh(c) > 200 && kmh(c) < 260, `${kmh(c).toFixed(0)}km/h`);
+  check('直進性', Math.abs(c.x) < 0.01, `横ずれ ${c.x.toFixed(4)}m`);
+
+  c.reset(0, 0, 0); c.vz = -100 / 3.6; let d = 0; t = 0;
+  while (kmh(c) > 0.2 && t < 10) { const z0 = c.z; c.update(DT, { ...none, brake: 1 }, ROAD); d += Math.abs(c.z - z0); t += DT; }
+  check('制動 100→0', d > 28 && d < 42, `${d.toFixed(1)}m`);
+}
+
+// ---- ハンドルを切ったままの発進 ----
+for (const assist of [1, 0]) {
+  const c = new Car(); c.assist = assist; c.reset(0, 0, 0); let t = 0;
+  while (t < 3) { c.update(DT, { ...none, throttle: 1, steer: 1 }, ROAD); t += DT; }
+  check(`フル舵で発進 assist=${assist}`, kmh(c) > 8, `3秒で ${kmh(c).toFixed(0)}km/h`);
+}
+
+// ---- 定常円: アシスト強/弱ではどの速度・舵角でもスピンしない ----
+for (const assist of [1, 0.45]) {
+  let spins = 0, maxG = 0;
+  for (const v of [40, 70, 100, 140]) for (const steer of [0.2, 0.4, 0.6, 0.8, 1]) {
+    const c = new Car(); c.assist = assist; c.reset(0, 0, 0); c.vz = -v / 3.6; c.gear = v < 60 ? 2 : v < 100 ? 3 : 4;
+    let t = 0, integ = 0;
+    while (t < 6) {
+      const e = v - kmh(c); integ += e * DT;
+      c.update(DT, { throttle: Math.max(0, Math.min(1, e * 0.08 + integ * 0.02)), brake: e < -3 ? Math.min(1, -e * 0.03) : 0, steer, handbrake: 0 }, ROAD);
+      t += DT;
+      if (t > 4) maxG = Math.max(maxG, Math.abs(c.latAcc) / 9.81);
+      if (Math.abs(c.beta) > 1.2 || !finite(c)) { spins++; break; }
+    }
+  }
+  check(`定常円でスピンなし assist=${assist}`, spins === 0, `スピン ${spins}/20, 最大横G ${maxG.toFixed(2)}`);
+  check(`横G上限 assist=${assist}`, maxG > 0.9 && maxG < 1.25, `${maxG.toFixed(2)}G (μ=1.1)`);
+}
+
+// ---- 高速での直進安定性 ----
+{
+  const c = new Car(); c.assist = 0; c.reset(0, 0, 0); c.vz = -200 / 3.6; c.gear = 5;
+  let t = 0, maxW = 0;
+  while (t < 6) { c.update(DT, { ...none, throttle: 0.8, steer: t < 1 ? Math.sin(t * 9) * 0.25 : 0 }, ROAD); t += DT; if (t > 2) maxW = Math.max(maxW, Math.abs(c.omega)); }
+  check('200km/hで舵を揺すって離すと収束', maxW < 0.05 && finite(c), `ヨーレート ${maxW.toFixed(3)}rad/s`);
+}
+
+// ---- サイドブレーキで向きが変わる ----
+{
+  const c = new Car(); c.reset(0, 0, 0); c.vz = -60 / 3.6; c.gear = 2; let t = 0;
+  while (t < 1.2) { c.update(DT, { ...none, steer: 1, handbrake: t < 0.7 ? 1 : 0 }, ROAD); t += DT; }
+  const deg = -c.heading * 57.3;
+  check('サイドブレーキ旋回', deg > 45 && deg < 180, `1.2秒で ${deg.toFixed(0)}°`);
+}
+
+// ---- ギアのハンチング ----
+{
+  let worst = 0;
+  for (const target of [40, 57, 62, 95, 100]) {
+    const c = new Car(); c.reset(0, 0, 0); c.vz = -target / 3.6; c.gear = 2;
+    let t = 0, shifts = 0, g = c.gear, thr = 0;
+    while (t < 20) {
+      const want = kmh(c) < target ? 1 : 0; thr += Math.max(-8 * DT, Math.min(4 * DT, want - thr));
+      c.update(DT, { ...none, throttle: thr }, ROAD); t += DT;
+      if (c.gear !== g) { shifts++; g = c.gear; }
+    }
+    worst = Math.max(worst, shifts);
+  }
+  check('アクセルON/OFF巡航でギアが暴れない', worst <= 4, `20秒で最大 ${worst} 回`);
+}
+
+// ---- ガードレール ----
+{
+  const c = new Car(); c.reset(0, 0, 0);
+  const a = 30 / 57.3, v = 80 / 3.6; c.heading = -a; c.vx = Math.sin(a) * v; c.vz = -Math.cos(a) * v; c.gear = 3;
+  let t = 0, hit = 0, maxX = 0;
+  while (t < 1.5) { c.update(DT, none, ROAD); hit = Math.max(hit, c.collideRail(0, c.z, 1, 0, 5)); maxX = Math.max(maxX, c.x); t += DT; }
+  check('壁で跳ね返り、めり込まない', hit > 0 && maxX < 5 - 0.85 && kmh(c) > 30, `残速 ${kmh(c).toFixed(0)}km/h, 中心x最大 ${maxX.toFixed(2)}`);
+}
+
+// ---- コースを自動操縦で2周 ----
+for (const assist of [1, 0.45, 0]) {
+  const tr = new Track(); const c = new Car(); c.assist = assist;
+  const p = tr.startPose(3); c.reset(p.x, p.z, p.heading);
+  const N = tr.N, curv: number[] = [];
+  for (let i = 0; i < N; i++) { const a = tr.tan[(i - 2 + N) % N], b = tr.tan[(i + 2) % N]; curv.push(Math.acos(Math.min(1, a.x * b.x + a.z * b.z)) / 12); }
+  const vmax = (i: number) => Math.min(70, Math.sqrt((1.1 * 9.81 * 0.8) / Math.max(curv[i], 1e-4)));
+  let t = 0, prevS = 0, laps = 0, lapT = 0, off = 0; const times: number[] = [];
+  while (t < 200 && laps < 2) {
+    const q = tr.query(c.x, c.z);
+    const spd = Math.hypot(c.vx, c.vz);
+    let vt = 99; for (let k = 0; k < 60; k++) vt = Math.min(vt, Math.sqrt(vmax((q.index + k) % N) ** 2 + 2 * 8 * k * 3));
+    const pt = tr.pts[(q.index + Math.round((6 + spd * 0.45) / 3)) % N];
+    const dx = pt.x - c.x, dz = pt.z - c.z;
+    const s = (dx * Math.cos(c.heading) - dz * Math.sin(c.heading)) / Math.hypot(dx, dz);
+    c.update(DT, { throttle: spd < vt - 1 ? 1 : spd < vt ? 0.4 : 0, brake: spd > vt + 2 ? Math.min(1, (spd - vt) / 6) : 0, steer: Math.max(-1, Math.min(1, s * 4)), handbrake: 0 },
+      Math.abs(q.offset) < tr.width / 2 + 0.1 ? ROAD : GRAVEL);
+    const q2 = tr.query(c.x, c.z);
+    c.collideRail(q2.cx, q2.cz, -q2.tz, q2.tx, tr.railOffset - 0.12);
+    if (Math.abs(q2.offset) > tr.width / 2 + 0.1) off += DT;
+    t += DT; lapT += DT;
+    if (prevS > tr.length * 0.8 && q2.s < tr.length * 0.2) { laps++; times.push(lapT); lapT = 0; }
+    prevS = q2.s;
+    if (!finite(c)) break;
+  }
+  check(`自動操縦で2周 assist=${assist}`, laps === 2 && off < 1, `ラップ ${times.map((x) => x.toFixed(1)).join(', ')}s, 路肩 ${off.toFixed(1)}s`);
+}
+
+console.log(failed ? `\n${failed} 件失敗` : '\nすべてOK');
+process.exit(failed ? 1 : 0);

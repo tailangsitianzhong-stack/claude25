@@ -11,6 +11,8 @@ interface TodParams {
   exposure: number; windows: number; lamps: number; headlights: boolean;
 }
 
+const SHADOW_EXTENT = 42;
+
 const TOD: Record<TimeOfDay, TodParams> = {
   day: { top: 0x2f6fc0, horizon: 0xbcd7ee, fog: 0xbcd7ee, fogDensity: 0.0016, sunColor: 0xfff1da, sunIntensity: 3.0, sunDir: [0.45, 0.62, -0.35],
     hemiSky: 0xbcd7ee, hemiGround: 0x5a6340, hemiIntensity: 1.0, exposure: 1.0, windows: 0, lamps: 0.05, headlights: false },
@@ -33,6 +35,10 @@ export class World {
   private lampMat!: THREE.MeshStandardMaterial;
   private sunDir = new THREE.Vector3();
   private treeMax = 0;
+  private texel = 0.1;
+  private tmp = new THREE.Vector3();
+  private lr = new THREE.Vector3();
+  private lu = new THREE.Vector3();
 
   constructor(private renderer: THREE.WebGLRenderer, readonly track: Track) {
     const aniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
@@ -69,7 +75,7 @@ export class World {
     scene.add(this.hemi, this.sun, this.sun.target);
     this.sun.castShadow = true;
     const sc = this.sun.shadow.camera;
-    sc.left = -45; sc.right = 45; sc.top = 45; sc.bottom = -45; sc.near = 1; sc.far = 260;
+    sc.left = -SHADOW_EXTENT; sc.right = SHADOW_EXTENT; sc.top = SHADOW_EXTENT; sc.bottom = -SHADOW_EXTENT; sc.near = 1; sc.far = 260;
     this.sun.shadow.bias = -0.0004; this.sun.shadow.normalBias = 0.04;
     scene.add(this.headlight, this.headlight.target);
 
@@ -201,24 +207,47 @@ export class World {
     this.headlight.intensity = p.headlights ? 1100 : 0;
   }
 
-  applyQuality(shadows: boolean, shadowSize: number, trees: number) {
+  /**
+   * 画質ティアの適用。影の ON/OFF・方式が変わる時だけシェーダを作り直す (重いので)。
+   */
+  applyQuality(shadows: boolean, shadowSize: number, soft: boolean, trees: number) {
+    const type = soft ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
+    const recompile = this.renderer.shadowMap.enabled !== shadows || (shadows && this.renderer.shadowMap.type !== type);
     this.renderer.shadowMap.enabled = shadows;
+    this.renderer.shadowMap.type = type;
     this.sun.castShadow = shadows;
     if (this.sun.shadow.mapSize.x !== shadowSize) {
       this.sun.shadow.mapSize.set(shadowSize, shadowSize);
       this.sun.shadow.map?.dispose();
       this.sun.shadow.map = null;
     }
+    this.texel = (SHADOW_EXTENT * 2) / shadowSize;
     this.treeTrunks.count = this.treeLeaves.count = Math.min(this.treeMax, trees);
-    // シェーダ再コンパイルを促す
-    this.scene.traverse((o) => { const m = (o as THREE.Mesh).material as THREE.Material | undefined; if (m) m.needsUpdate = true; });
+    if (recompile) {
+      this.scene.traverse((o: THREE.Object3D) => {
+        const m = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+        if (Array.isArray(m)) m.forEach((x) => (x.needsUpdate = true)); else if (m) m.needsUpdate = true;
+      });
+    }
   }
 
-  /** 毎フレーム: 空を追従、影カメラを車に追従 */
-  update(carPos: THREE.Vector3, camWorldPos: THREE.Vector3) {
+  /**
+   * 毎フレーム: 空をカメラに追従。影の範囲は車の少し前方を中心にし、
+   * 光源空間でシャドウマップのテクセル単位にスナップして移動時のちらつきを抑える。
+   */
+  update(carPos: THREE.Vector3, fwdX: number, fwdZ: number, camWorldPos: THREE.Vector3) {
     this.sky.position.copy(camWorldPos);
-    this.sun.target.position.copy(carPos);
-    this.sun.position.copy(carPos).addScaledVector(this.sunDir, 120);
+    const c = this.tmp.set(carPos.x + fwdX * SHADOW_EXTENT * 0.45, 0, carPos.z + fwdZ * SHADOW_EXTENT * 0.45);
+    // 光源の右・上ベクトル
+    const d = this.sunDir;
+    const r = this.lr.set(0, 1, 0).cross(d).normalize();
+    const u = this.lu.copy(d).cross(r).normalize();
+    const pr = Math.round(c.dot(r) / this.texel) * this.texel;
+    const pu = Math.round(c.dot(u) / this.texel) * this.texel;
+    const pd = c.dot(d);
+    c.copy(r).multiplyScalar(pr).addScaledVector(u, pu).addScaledVector(d, pd);
+    this.sun.target.position.copy(c);
+    this.sun.position.copy(c).addScaledVector(d, 120);
     this.sun.target.updateMatrixWorld();
   }
 }

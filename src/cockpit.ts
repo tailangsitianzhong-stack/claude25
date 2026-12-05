@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { makeCanvas } from './textures';
 
 export const EYE = new THREE.Vector3(0.36, 1.18, 0.15);
+export const MIRROR_W = 0.25;
+export const MIRROR_H = 0.073;
 
 export interface ClusterState { kmh: number; rpm: number; gear: number; }
 
@@ -96,21 +98,41 @@ export class Cockpit {
 
     // ルームミラー
     const mir = new THREE.Group();
-    mir.position.set(0.0, 1.4, -0.5); mir.rotation.order = 'YXZ'; mir.rotation.set(0.3, 0.5, 0);
+    // 向き: 目→鏡の視線が「真後ろやや下 (後席の窓の中央)」へ反射するよう、鏡面の法線を二等分線に合わせる
+    mir.position.set(0.0, 1.4, -0.5);
+    {
+      const toEye = EYE.clone().sub(mir.position).normalize();
+      const back = new THREE.Vector3(0, -0.04, 1).normalize();
+      const n = toEye.add(back).normalize();
+      const m = new THREE.Matrix4().lookAt(mir.position.clone().add(n), mir.position, new THREE.Vector3(0, 1, 0));
+      mir.quaternion.setFromRotationMatrix(m);
+    }
     mir.add(new THREE.Mesh(new THREE.BoxGeometry(0.27, 0.09, 0.03), dark));
-    const mirTex = mirrorTex;
-    mirTex.wrapS = THREE.RepeatWrapping; mirTex.repeat.x = -1; mirTex.offset.x = 1;
-    this.mirror = new THREE.Mesh(new THREE.PlaneGeometry(0.25, 0.073), new THREE.MeshBasicMaterial({ map: mirTex, toneMapped: false, color: 0xdddddd }));
+    // 鏡像は左右反転して貼る。RT はトーンマップ前の値なので、ここでトーンマップして本画面と色を揃える
+    mirrorTex.wrapS = THREE.RepeatWrapping; mirrorTex.repeat.x = -1; mirrorTex.offset.x = 1;
+    this.mirror = new THREE.Mesh(new THREE.PlaneGeometry(MIRROR_W, MIRROR_H), new THREE.MeshBasicMaterial({ map: mirrorTex, color: 0xd8d8d8 }));
     this.mirror.position.z = 0.017; mir.add(this.mirror);
-    box(0.02, 0.1, 0.02, dark, 0, 0, 0).position.set(0, 0.07, -0.02);
-    g.add(mir);
     mir.add(new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.1, 0.02), dark).translateY(0.08).translateZ(-0.04));
+    g.add(mir);
+
+    // 鏡面の位置・向き (車ローカル)。ミラーカメラの計算に使う
+    mir.updateMatrix();
+    this.mirrorCenter.set(0, 0, 0.017).applyMatrix4(mir.matrix);
+    this.mirrorRight.set(1, 0, 0).applyQuaternion(mir.quaternion);
+    this.mirrorUp.set(0, 1, 0).applyQuaternion(mir.quaternion);
+    this.mirrorNormal.set(0, 0, 1).applyQuaternion(mir.quaternion);
   }
+
+  readonly mirrorCenter = new THREE.Vector3();
+  readonly mirrorRight = new THREE.Vector3();
+  readonly mirrorUp = new THREE.Vector3();
+  readonly mirrorNormal = new THREE.Vector3();
 
   /** 車内の見やすさ用の自己発光(影が無いぶんの環境光の代わり) */
   setLight(k: number) { for (const m of this.mats) m.emissiveIntensity = k; }
 
-  setSteer(s: number) { this.wheel.rotation.z = -s * 2.4; }
+  /** ハンドルの回転角 [rad] (右回し=正) */
+  setWheelAngle(a: number) { this.wheel.rotation.z = -a; }
 
   drawCluster(st: ClusterState) {
     const { ctx } = this.gauge;
@@ -136,7 +158,7 @@ export class Cockpit {
     ctx.fillStyle = '#e8f2ff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.font = 'bold 34px sans-serif'; ctx.fillText(String(Math.round(Math.max(0, st.kmh))), 140, 128);
     ctx.font = 'bold 36px sans-serif'; ctx.fillStyle = '#6fe0ff';
-    ctx.fillText(st.gear < 0 ? 'R' : String(st.gear), 256, 88);
+    ctx.fillText(st.gear < 0 ? 'R' : st.gear === 0 ? 'N' : String(st.gear), 256, 88);
     ctx.font = '11px sans-serif'; ctx.fillStyle = '#7d8a99'; ctx.fillText('GEAR', 256, 114);
     this.gaugeTex.needsUpdate = true;
   }

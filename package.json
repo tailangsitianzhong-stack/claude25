@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite --host",
     "build": "tsc --noEmit && vite build",
-    "preview": "vite preview --host"
+    "preview": "vite preview --host",
+    "check:physics": "esbuild tools/physics-check.ts --bundle --platform=node --log-level=warning --outfile=node_modules/.cache/physics-check.cjs && node node_modules/.cache/physics-check.cjs"
   },
   "dependencies": {
     "three": "^0.170.0"
@@ -14,6 +15,7 @@
   "devDependencies": {
     "@types/three": "^0.170.0",
     "typescript": "^5.6.0",
-    "vite": "^6.0.0"
+    "vite": "^6.0.0",
+    "esbuild": "^0.25.12"
   }
 }

@@ -111,7 +111,7 @@ export class Track {
       geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
       geo.setIndex(idx);
       geo.computeVertexNormals();
-      const m = new THREE.MeshStandardMaterial({ map: asphaltTexture(aniso), roughness: 0.92, metalness: 0 });
+      const m = new THREE.MeshStandardMaterial({ map: asphaltTexture(aniso), roughness: 0.92, metalness: 0, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
       const mesh = new THREE.Mesh(geo, m);
       mesh.receiveShadow = true;
       g.add(mesh);
@@ -129,7 +129,7 @@ export class Track {
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
       geo.setIndex(idx); geo.computeVertexNormals();
-      const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0x8a8578, roughness: 1 }));
+      const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0x8a8578, roughness: 1, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }));
       mesh.receiveShadow = true;
       g.add(mesh);
     }

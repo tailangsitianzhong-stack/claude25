@@ -1,32 +1,21 @@
-export type QualityKey = 'auto' | 'low' | 'medium' | 'high';
+import type { QualityKey } from './quality';
+export type { QualityKey };
 export type TimeOfDay = 'day' | 'sunset' | 'night';
 export type Mode = 'free' | 'attack';
+export type Assist = 'high' | 'low' | 'off';
+export const ASSIST_VALUE: Record<Assist, number> = { high: 1, low: 0.45, off: 0 };
 
 export interface Settings {
   quality: QualityKey;
   tod: TimeOfDay;
   mode: Mode;
+  assist: Assist;
 }
-
-export interface QualityPreset {
-  pixelRatioCap: number;
-  shadows: boolean;
-  shadowSize: number;
-  mirrorW: number;
-  mirrorEvery: number;
-  trees: number;
-}
-
-export const PRESETS: Record<Exclude<QualityKey, 'auto'>, QualityPreset> = {
-  low: { pixelRatioCap: 1, shadows: false, shadowSize: 1024, mirrorW: 192, mirrorEvery: 3, trees: 250 },
-  medium: { pixelRatioCap: 1.5, shadows: true, shadowSize: 1024, mirrorW: 256, mirrorEvery: 2, trees: 650 },
-  high: { pixelRatioCap: 2, shadows: true, shadowSize: 2048, mirrorW: 512, mirrorEvery: 1, trees: 1300 },
-};
 
 const KEY = 'cockpit-drive-settings-v1';
 
 export function loadSettings(): Settings {
-  const d: Settings = { quality: 'auto', tod: 'day', mode: 'free' };
+  const d: Settings = { quality: 'auto', tod: 'day', mode: 'free', assist: 'high' };
   try {
     const s = JSON.parse(localStorage.getItem(KEY) || '{}');
     return { ...d, ...s };
