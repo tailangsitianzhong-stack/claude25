@@ -16,6 +16,7 @@ import { StanceFollower, wheelGaps } from '../src/stage/stance';
 import { padContains, padH } from '../src/stage/town/sites';
 import { KIND_SIZE, TrafficSim, type Agent } from '../src/stage/town/traffic';
 import { TougeAttack, tougeCourses } from '../src/stage/town/touge';
+import { CAR_SPECS, validateCarSpecs } from '../src/stage/town/car-types';
 
 let failed = 0;
 function check(name: string, ok: boolean, detail: string) {
@@ -398,6 +399,12 @@ for (const LAT of [0.7, 0.9]) {
   for (const n of g.nodes) n.occupants.clear();
   check('交通: 街・IC の 8 場面 × 3 分の模擬 (56 台)', overlaps === 0 && red === 0 && stuckMax < 60 && entered > 500,
     `交差点の通過 ${entered} 回、車どうしの重なり ${overlaps}${ovAt.length ? ' (' + ovAt.join(' ') + ')' : ''}、赤信号で進入 ${red}、最長の停止 ${stuckMax.toFixed(0)}s、平均 ${(vSum / Math.max(1, vN) * 3.6).toFixed(0)}km/h (計算 ${((Date.now() - tr0) / 1000).toFixed(1)}s)`);
+}
+
+// ---- 車種表 (ほかの車の寸法とシルエット) ----
+{
+  const bad = validateCarSpecs();
+  check(`車種表: 寸法・輪郭・タイヤ・地上高の整合 (${CAR_SPECS.length}車種)`, bad.length === 0, bad.length ? bad.join(', ') : CAR_SPECS.map((c) => `${c.name} ${c.L}×${c.W}×${c.H}`).join(' / '));
 }
 
 // ---- 峠アタック (M3) ----
