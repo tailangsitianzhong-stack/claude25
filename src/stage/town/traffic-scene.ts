@@ -8,6 +8,7 @@ import * as THREE from 'three';
 import { CAR_SPECS } from './car-types';
 import { buildCarGeometry, buildWheelGeometry, carMaterial, wheelSlots, type Lod, type WheelSlot } from './car-model';
 import type { Agent, TrafficSim } from './traffic';
+import type { ParkedCar, ParkedIndex } from './parking';
 
 const CAP: Record<Lod, number> = { 0: 12, 1: 64, 2: 64 };
 const NEAR_D = 45, MID_D = 120;
@@ -22,13 +23,15 @@ export class TrafficScene {
   private wheelN = [0, 0];
   private wheelSlots: WheelSlot[][];
   private night = false;
+  /** 路上駐車を描く距離 (画質で変える) */
+  parkDist = 260;
   private mat = carMaterial();
   private wheelMat = carMaterial();
   private track = new Map<number, Track>();
   private m = new THREE.Matrix4(); private q = new THREE.Quaternion(); private e = new THREE.Euler(0, 0, 0, 'YXZ');
   private p = new THREE.Vector3(); private one = new THREE.Vector3(1, 1, 1); private c = new THREE.Color();
   private mw = new THREE.Matrix4(); private mt = new THREE.Matrix4(); private mr = new THREE.Matrix4(); private ms = new THREE.Matrix4();
-  private order: { a: Agent; d: number }[] = [];
+  private order: { a: Agent | ParkedCar; d: number }[] = [];
 
   constructor() {
     this.wheelSlots = CAR_SPECS.map((c) => wheelSlots(c));
@@ -67,7 +70,7 @@ export class TrafficScene {
   }
 
   /** cam: カメラの位置 (詳細度を決める)。vis: 見えるか (見えない車は描かない。近くの車は影のため描く) */
-  update(sim: TrafficSim | null, nowMs: number, cam?: THREE.Vector3, vis?: (x: number, y: number, z: number) => boolean) {
+  update(sim: TrafficSim | null, nowMs: number, cam?: THREE.Vector3, vis?: (x: number, y: number, z: number) => boolean, parked?: ParkedIndex | null) {
     for (const row of this.slots) for (const s of row) s.n = 0;
     this.wheelN[0] = this.wheelN[1] = 0;
     const blink = Math.floor(nowMs / 380) % 2 === 0, t = nowMs / 1000;
@@ -77,6 +80,13 @@ export class TrafficScene {
       if (d > 30 && vis && !vis(a.x, a.y + 1, a.z)) continue;
       order.push({ a, d });
     }
+    // 路上駐車: 近くのものだけ
+    const PARK_D = this.parkDist;
+    if (parked && cam) parked.near(cam.x, cam.z, PARK_D, (c) => {
+      const d = Math.hypot(c.x - cam.x, c.y - cam.y, c.z - cam.z);
+      if (d > PARK_D || (d > 30 && vis && !vis(c.x, c.y + 1, c.z))) return;
+      order.push({ a: c, d });
+    });
     order.sort((p, q) => p.d - q.d);
     let nearN = 0;
     const seen = new Set<number>();
@@ -102,11 +112,11 @@ export class TrafficScene {
       sl.mesh.setMatrixAt(i, this.m);
       sl.mesh.setColorAt(i, this.c.setHex(a.color));
       // 灯火: 前照灯 (夜)、尾灯 (夜 + ブレーキ)、ウインカー (曲がる所・車線変更)、止まった車はハザード
-      const hazard = a.crashT > 0;
-      const turnL = a.turn ? a.turn.move.turn === 'L' : a.next ? a.next.move.turn === 'L' && a.v < 9 : false;
-      const turnR = a.turn ? a.turn.move.turn === 'R' : a.next ? a.next.move.turn === 'R' && a.v < 9 : false;
-      const head = this.night ? 4.5 : 0;
-      const tail = (this.night ? 0.9 : 0) + (a.brake ? 2.6 : 0);
+      const isParked = 'side' in a, hazard = a.crashT > 0;
+      const turnL = isParked ? false : a.turn ? a.turn.move.turn === 'L' : a.next ? a.next.move.turn === 'L' && a.v < 9 : false;
+      const turnR = isParked ? false : a.turn ? a.turn.move.turn === 'R' : a.next ? a.next.move.turn === 'R' && a.v < 9 : false;
+      const head = this.night && !isParked ? 4.5 : 0;
+      const tail = (this.night && !isParked ? 0.9 : 0) + (a.brake ? 2.6 : 0);
       const ambL = blink && (hazard || turnL) ? 2.2 : 0, ambR = blink && (hazard || turnR) ? 2.2 : 0;
       sl.lamp.setXYZW(i, head, tail, ambL, ambR);
       // タイヤ

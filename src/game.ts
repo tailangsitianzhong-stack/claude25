@@ -124,6 +124,7 @@ const quality = new QualityManager((t) => {
   world.applyQuality(t);
   updatePixelRatio();
   if (town) town.traffic.maxAgents = trafficCount();
+  if (trafficScene) trafficScene.parkDist = t.drawDist <= 750 ? 150 : t.drawDist <= 1100 ? 210 : 260;
 }, isTouch);
 
 function updatePixelRatio() {
@@ -369,7 +370,7 @@ function updateTraffic(dt: number, now: number) {
     player.x = car.x; player.z = car.z; player.y = carY; player.vx = car.vx; player.vz = car.vz; player.heading = car.heading;
     town.traffic.update(dt, now / 1000, player, trafficVisible);
   }
-  trafficScene.update(town.traffic, now, camWorld, trafficVisible);
+  trafficScene.update(town.traffic, now, camWorld, trafficVisible, town.parked);
 }
 
 // ---------- frame ----------

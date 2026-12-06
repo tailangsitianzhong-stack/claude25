@@ -18,6 +18,7 @@ import { KIND_SIZE, TrafficSim, laneCount, type Agent } from '../src/stage/town/
 import { TougeAttack, tougeCourses } from '../src/stage/town/touge';
 import { CAR_SPECS, validateCarSpecs } from '../src/stage/town/car-types';
 import { buildCarGeometry, buildWheelGeometry } from '../src/stage/town/car-model';
+import { type ParkedCar } from '../src/stage/town/parking';
 
 let failed = 0;
 function check(name: string, ok: boolean, detail: string) {
@@ -406,6 +407,43 @@ for (const LAT of [0.7, 0.9]) {
     `出た台数 ${CAR_SPECS.map((c, i) => `${c.name} ${kindN[i]}`).join(' / ')}、大型寄りが追い越し車線にいた回数 ${heavyFast}`);
   check('交通: 街・IC の 8 場面 × 3 分の模擬 (84 台)', overlaps === 0 && red === 0 && stuckMax < 90 && entered > 500,
     `交差点の通過 ${entered} 回、車どうしの重なり ${overlaps}${ovAt.length ? ' (' + ovAt.join(' ') + ')' : ''}、赤信号で進入 ${red}、最長の停止 ${stuckMax.toFixed(0)}s、平均 ${(vSum / Math.max(1, vN) * 3.6).toFixed(0)}km/h (計算 ${((Date.now() - tr0) / 1000).toFixed(1)}s)`);
+}
+
+// ---- 路上駐車 ----
+{
+  const list: ParkedCar[] = st.parked.list, g = st.traffic.g;
+  const bad: string[] = [];
+  const corners = (c: ParkedCar) => { const [L, W] = KIND_SIZE[c.kind], fx = -Math.sin(c.heading), fz = -Math.cos(c.heading), rx = -fz, rz = fx; return [[1, 1], [1, -1], [-1, -1], [-1, 1]].map(([a, b]) => [c.x + fx * a * L / 2 + rx * b * W / 2, c.z + fz * a * L / 2 + rz * b * W / 2]); };
+  let tooNear = 0, onOther = 0, inLane = 0, overlap = 0, offCurb = 0;
+  for (const c of list) {
+    for (const n of g.nodes) if (Math.hypot(n.x - c.x, n.z - c.z) < n.r + 12) tooNear++;
+    const r = c.road, sec = r.sec, inner = sec.median / 2 + sec.innerShoulder + sec.lanesPerSide * sec.laneWidth;
+    const hw = r.hw;
+    // 道路の中心線からの横の距離 (舗装の端 = hw)
+    const q = net.nearest(c.x, c.z, c.y);
+    for (const [x, z] of corners(c)) {
+      net.forEachNear(x, z, 3, (o, i, t, d) => { if (o !== r && o.type !== 'railway' && Math.abs(o.level(i, t) - c.y) < 3 && d - o.hw < 0.3) onOther++; });
+      const e = net.nearest(x, z, c.y);
+      if (e.r === r) { if (e.d < inner - 0.05) inLane++; if (e.d > hw - 0.05) offCurb++; }
+    }
+    void q;
+  }
+  // 駐車どうしの重なり
+  const bucket = new Map<string, ParkedCar[]>();
+  for (const c of list) { const k = `${Math.floor(c.x / 20)},${Math.floor(c.z / 20)}`; (bucket.get(k) ?? bucket.set(k, []).get(k)!).push(c); }
+  for (const c of list) for (let gx = -1; gx <= 1; gx++) for (let gz = -1; gz <= 1; gz++) for (const o of bucket.get(`${Math.floor(c.x / 20) + gx},${Math.floor(c.z / 20) + gz}`) ?? []) {
+    if (o.id <= c.id || Math.abs(o.y - c.y) > 3 || Math.hypot(o.x - c.x, o.z - c.z) > 7) continue;
+    const A = corners(c), B = corners(o);
+    const axes = [[A[1][0] - A[0][0], A[1][1] - A[0][1]], [A[2][0] - A[1][0], A[2][1] - A[1][1]], [B[1][0] - B[0][0], B[1][1] - B[0][1]], [B[2][0] - B[1][0], B[2][1] - B[1][1]]];
+    let sep = false;
+    for (const [ax, az] of axes) { const pa = A.map(([x, z]) => x * ax + z * az), pb = B.map(([x, z]) => x * ax + z * az); if (Math.max(...pa) < Math.min(...pb) || Math.max(...pb) < Math.min(...pa)) { sep = true; break; } }
+    if (!sep) { overlap++; if (process.env.STAGE_DEBUG) console.log('  駐車重なり', c.road.id, c.side, c.s.toFixed(0), c.kind, '|', o.road.id, o.side, o.s.toFixed(0), o.kind, c.x.toFixed(0), c.z.toFixed(0)); }
+  }
+  if (tooNear) bad.push(`交差点の近く ${tooNear}`); if (onOther) bad.push(`ほかの道路の舗装にかかる ${onOther}`);
+  if (inLane) bad.push(`走行車線にかかる ${inLane}`); if (overlap) bad.push(`駐車どうしの重なり ${overlap}`); if (offCurb) bad.push(`縁石の外 ${offCurb}`);
+  const byType: Record<string, number> = {};
+  for (const c of list) byType[c.road.type] = (byType[c.road.type] ?? 0) + 1;
+  check('路上駐車: 交差点・ほかの道路・走行車線を避け、重ならない', list.length > 100 && bad.length === 0, bad.length ? bad.join(', ') : `${list.length} 台 (${Object.entries(byType).map(([k, v]) => `${k} ${v}`).join(' / ')}、14 車種のうち ${new Set(list.map((c) => c.kind)).size} 種)`);
 }
 
 // ---- 車種表 (ほかの車の寸法とシルエット) ----

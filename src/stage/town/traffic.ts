@@ -106,7 +106,7 @@ function idxAt(r: Road, s: number, hint = 0) {
   while (i < r.n - 2 && r.s[i + 1] < s) i++;
   return i;
 }
-function pointAt(r: Road, s: number, off: number, i0 = 0) {
+export function pointAt(r: Road, s: number, off: number, i0 = 0) {
   const i = idxAt(r, s, i0), j = i + 1, ds = r.s[j] - r.s[i] || 1, t = Math.min(1, Math.max(0, (s - r.s[i]) / ds));
   let tx = r.tx[i] + (r.tx[j] - r.tx[i]) * t, tz = r.tz[i] + (r.tz[j] - r.tz[i]) * t;
   const tl = Math.hypot(tx, tz) || 1; tx /= tl; tz /= tl;

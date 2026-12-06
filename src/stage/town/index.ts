@@ -9,6 +9,7 @@ import { padAt, padGround, planSites, type Sites } from './sites';
 import { furnishRoadside, type Roadside } from './roadside';
 import type { GroundInfo, Pose, Stage } from '../stage';
 import { KIND_SIZE, TrafficGraph, TrafficSim, townSignalized } from './traffic';
+import { buildParking, ParkedIndex } from './parking';
 
 const GROUND_MU: Record<number, [number, number]> = {
   [Ground.Grass]: [0.7, 2.5], [Ground.Sand]: [0.55, 4.5], [Ground.Lot]: [0.95, 0.3], [Ground.River]: [0.5, 6],
@@ -29,6 +30,8 @@ export class TownStage implements Stage {
   level: number | null = null;
   /** ほかの車 */
   readonly traffic: TrafficSim;
+  /** 路上駐車 (止まっている車) */
+  readonly parked: ParkedIndex;
   /** この相対速度 [m/s] を超えてぶつかった車 (game が音などに使う) */
   lastCarHit = 0;
 
@@ -42,7 +45,9 @@ export class TownStage implements Stage {
     this.town = furnish(this.layout, this.net, this.terrain);
     this.roadside = furnishRoadside(this.layout, this.net, this.terrain, this.sites, this.town);
     this.net.buildWalls((x, z) => this.terrain.hf.sample(x, z), [...this.town.walls, ...this.roadside.walls], (x, z) => padAt(this.sites, x, z) !== null);
-    this.traffic = new TrafficSim(new TrafficGraph(this.net, townSignalized), (Date.now() & 0xffff) + 1);
+    const graph = new TrafficGraph(this.net, townSignalized);
+    this.traffic = new TrafficSim(graph, (Date.now() & 0xffff) + 1);
+    this.parked = new ParkedIndex(buildParking(this.net, graph));
     this.buildMs = Date.now() - t0;
   }
 
@@ -102,6 +107,14 @@ export class TownStage implements Stage {
       const h = car.collideBox(a.x, a.z, fx, fz, L / 2, W / 2, fx * a.v, fz * a.v);
       if (h > 0) { hit = Math.max(hit, h); if (h > 1.2) this.traffic.bump(a); }
     }
+    // 路上駐車 (動かない箱)
+    this.parked.near(car.x, car.z, 8, (c) => {
+      if (y !== null && Math.abs(c.y - y) > 2.5) return;
+      const dx = c.x - car.x, dz = c.z - car.z;
+      if (dx * dx + dz * dz > 100) return;
+      const fx = -Math.sin(c.heading), fz = -Math.cos(c.heading), [L, W] = KIND_SIZE[c.kind];
+      hit = Math.max(hit, car.collideBox(c.x, c.z, fx, fz, L / 2, W / 2, 0, 0));
+    });
     return hit;
   }
 
