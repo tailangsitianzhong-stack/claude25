@@ -319,16 +319,17 @@ export function furnish(layout: TownLayout, net: RoadNetwork, terrain: Terrain):
           const inner = med + 0.1, outer = r.hw - r.sec.outerShoulder;
           quad(X - fx * sd + lx * (inner + outer) / 2, Z - fz * sd + lz * (inner + outer) / 2, fx, fz, SCALE.stopLine.width, outer - inner);
         }
-        // 踏切の板 (線路ごと、レールの外 40 cm まで)。歩道の上もつなぐ
-        const wid = (r.hw + r.sec.sidewalk + 0.3) / sinA, nx = -rz, nz = rx;
-        for (const t of [-SCALE.rail.trackSpacing / 2, SCALE.rail.trackSpacing / 2]) {
-          const q: PaintQuad = [];
-          for (const [a, b] of [[-1, -1], [-1, 1], [1, 1], [1, -1]]) {
-            const x = X + rx * a * wid + nx * (t + b * (SCALE.rail.gauge / 2 + 0.45)), z = Z + rz * a * wid + nz * (t + b * (SCALE.rail.gauge / 2 + 0.45));
-            q.push([x, surf(x, z) - 0.026, z]);
-          }
-          plates.push(q);
+        // 踏切の板 (複線をまとめて 1 枚、外側のレールの外 45 cm まで。歩道の上もつなぐ)。
+        // 高さは 交わる道路 (r) の路面から決める (線路の路面を引くと 8 mm 低く、アスファルトに隠れる)
+        const wid = (r.hw + r.sec.sidewalk + 0.3) / sinA, nx = -rz, nz = rx, ds = r.s[i + 1] - r.s[i] || 1;
+        const grade = (r.h[i + 1] - r.h[i]) / ds, tw = SCALE.rail.trackSpacing / 2 + SCALE.rail.gauge / 2 + 0.45;
+        const q: PaintQuad = [];
+        for (const [a, b] of [[-1, -1], [-1, 1], [1, 1], [1, -1]]) {
+          const x = X + rx * a * wid + nx * b * tw, z = Z + rz * a * wid + nz * b * tw;
+          const off = (x - X) * -tz + (z - Z) * tx, lon = (x - X) * tx + (z - Z) * tz;
+          q.push([x, r.surfaceH(i, t, off) + grade * lon + Math.max(r.rank, rail.rank) * 0.004 + 0.012, z]);
         }
+        plates.push(q);
         levels.push(lc);
       }
     }
