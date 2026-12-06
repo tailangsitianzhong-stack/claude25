@@ -12,6 +12,7 @@ import { maxGrade, minRadius, type P2 } from '../src/stage/geom';
 import type { Road } from '../src/stage/roads';
 import { TownStage } from '../src/stage/town/index';
 import { newGround } from '../src/stage/stage';
+import { StanceFollower, wheelGaps } from '../src/stage/stance';
 
 let failed = 0;
 function check(name: string, ok: boolean, detail: string) {
@@ -125,6 +126,8 @@ for (const r of net.roads) {
   const results: string[] = [];
   let total = 0, simT = 0;
   const tw = Date.now();
+  let gapMax = 0, gapAt = ''; const gapBad = new Set<string>(); const gapAll: number[] = [];
+  const stf = new StanceFollower();
   for (const r of net.roads) for (const dir of [1, -1]) {
     if (r.type === 'railway') continue;
     // 左側通行: 進行方向の左側の車線の中心を走る
@@ -154,7 +157,8 @@ for (const r of net.roads) {
 
     const c = new Car(); c.assist = 0.45;
     c.reset(px[0], pz[0], Math.atan2(-(px[1] - px[0]), -(pz[1] - pz[0])));
-    let k = 0, t = 0, hits = 0, hitPrev = false, spin = false, water = false, offT = 0, maxBeta = 0;
+    stf.snap(st, c.x, c.z, c.heading);
+    let stepN = 0, k = 0, t = 0, hits = 0, hitPrev = false, spin = false, water = false, offT = 0, maxBeta = 0;
     const limit = L / 4 + 40;
     while (t < limit) {
       // 最寄りの経路点を前方へ探す
@@ -178,6 +182,14 @@ for (const r of net.roads) {
         if (process.env.STAGE_DEBUG) { const q = net.query(c.x, c.z, 20); console.log('  接触', r.id, dir, c.x.toFixed(1), c.z.toFixed(1), 'off', q?.off.toFixed(2), 'hw', r.hw, 'v', (Math.hypot(c.vx, c.vz) * 3.6).toFixed(0), 'road', q?.road.id); }
       }
       hitPrev = hit;
+      if (++stepN % 4 === 0) {
+        stf.update(st, c.x, c.z, c.heading, DT * 4);
+        for (const gp of wheelGaps(st, c.x, c.z, c.heading, stf)) {
+          gapAll.push(Math.abs(gp));
+          if (Math.abs(gp) > 0.03) gapBad.add(r.id);
+          if (Math.abs(gp) > gapMax) { gapMax = Math.abs(gp); gapAt = `${r.id} (${c.x.toFixed(0)},${c.z.toFixed(0)}) 向き${(c.heading*57.3).toFixed(0)}° v${(Math.hypot(c.vx,c.vz)*3.6).toFixed(0)}`; }
+        }
+      }
       if (!g.onRoad) offT += DT;
       maxBeta = Math.max(maxBeta, Math.abs(c.beta));
       if (Math.abs(c.beta) > 1.2) spin = true;
@@ -190,6 +202,7 @@ for (const r of net.roads) {
     const ok = done && hits === 0 && !spin && !water && offT < 1;
     if (!ok) results.push(`${r.id}${dir > 0 ? '→' : '←'} ${done ? '完走' : `${ps[k].toFixed(0)}/${L.toFixed(0)}m で停止`} 接触${hits} 路外${offT.toFixed(1)}s β最大${(maxBeta * 57.3).toFixed(0)}°${spin ? ' スピン' : ''}${water ? ' 水没' : ''}`);
   }
+  check(`走行中のタイヤと路面の隙間 (4輪の接地点から当てはめた車体の面との差、全道路)`, gapAll.length > 0 && (gapAll.filter(v => v > 0.03).length / gapAll.length) < 0.002, `3cm超 ${(gapAll.filter(v => v > 0.03).length / gapAll.length * 100).toFixed(3)}% / p99 ${((gapAll.sort((a, b) => a - b)[Math.floor(gapAll.length * 0.99)] ?? 0) * 100).toFixed(1)}cm 最大 ${(gapMax * 100).toFixed(1)}cm (${gapAt}) 3cm超の道路: ${[...gapBad].join(',')}`);
   check(`全道路を自動操縦で両方向に走破 (${total}本)`, results.length === 0,
     results.length ? '\n    ' + results.join('\n    ') : `走行 ${(simT / 60).toFixed(0)}分ぶん (計算 ${((Date.now() - tw) / 1000).toFixed(1)}s)`);
 }

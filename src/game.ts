@@ -16,6 +16,7 @@ import { EngineAudio } from './audio';
 import { QualityManager, type Tier } from './quality';
 import { loadSettings, saveSettings, loadBest, saveBest, loadBestDrift, saveBestDrift, ASSIST_VALUE, DRIFT_ASSIST_VALUE, type Settings } from './settings';
 import { DriftScore } from './drift';
+import { StanceFollower } from './stage/stance';
 
 const $ = (id: string) => document.getElementById(id)!;
 const canvas = $('c') as HTMLCanvasElement;
@@ -43,6 +44,7 @@ const gnd = newGround();        // 物理ステップごとの路面
 const gndView = newGround();    // 描画用 (車の位置)
 const gndCam = newGround();     // 車外カメラの足元
 let carY = 0, groundPitch = 0, groundRoll = 0, waterT = 0;
+const stance = new StanceFollower();
 const camera = new THREE.PerspectiveCamera(65, 16 / 9, 0.08, 2600);
 camera.rotation.order = 'YXZ';
 const BASE_PITCH = -0.06;                        // 自然な視線はやや下向き
@@ -185,7 +187,8 @@ function resetCar() {
 /** 車を置き直したときに 高さ・傾きを即座に合わせる */
 function snapGround() {
   stage.ground(car.x, car.z, gndView);
-  carY = gndView.y; groundPitch = groundRoll = 0; waterT = 0;
+  stance.snap(stage, car.x, car.z, car.heading);
+  carY = stance.y; groundPitch = stance.pitch; groundRoll = stance.roll; waterT = 0;
 }
 function respawn() {
   const p = stage.respawn(car.x, car.z, car.heading);
@@ -363,15 +366,10 @@ function frame(now: number) {
 
   // 車の姿勢: 路面の高さと傾き (坂・バンク) に合わせる
   stage.ground(car.x, car.z, gndView);
-  carY = gndView.y;
-  {
-    const fxh = -Math.sin(car.heading), fzh = -Math.cos(car.heading);
-    const sF = gndView.gx * fxh + gndView.gz * fzh, sR = gndView.gx * -fzh + gndView.gz * fxh;
-    const k = Math.min(1, dt * 12);
-    groundPitch += (Math.atan(sF) - groundPitch) * k;
-    groundRoll += (Math.atan(sR) - groundRoll) * k;
-  }
+  stance.update(stage, car.x, car.z, car.heading, dt);
+  carY = stance.y; groundPitch = stance.pitch; groundRoll = stance.roll;
   carRoot.position.set(car.x, carY, car.z);
+  carRoot.rotation.order = 'YXZ';
   carRoot.rotation.set(groundPitch, car.heading, groundRoll);
 
   // 頭の動き (加速度で振られる) + 路面振動
