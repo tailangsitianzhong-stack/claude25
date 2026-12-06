@@ -8,12 +8,12 @@
  */
 import { Car } from '../src/car';
 import { SECTIONS, sectionWidth, SCALE, type RoadType } from '../src/stage/scale';
-import { maxGrade, minRadius, type P2 } from '../src/stage/geom';
+import { maxGrade, minRadius, segProject, type P2 } from '../src/stage/geom';
 import { LEVEL_SEP, type Road } from '../src/stage/roads';
 import { TownStage } from '../src/stage/town/index';
 import { newGround } from '../src/stage/stage';
 import { StanceFollower, wheelGaps } from '../src/stage/stance';
-import { padContains, padH } from '../src/stage/town/sites';
+import { padAt, padContains, padH } from '../src/stage/town/sites';
 import { KIND_SIZE, KIND_FRONT, KIND_BACK, TrafficSim, agentBoxes, laneCount, type Agent } from '../src/stage/town/traffic';
 import { TougeAttack, tougeCourses } from '../src/stage/town/touge';
 import { CrossingSystem, WARN_T, LOWER_T, RAISE_T } from '../src/stage/town/crossings';
@@ -24,6 +24,8 @@ import { railFrame, railHeadY } from '../src/stage/town/rail-profile';
 import { CAR_SPECS, validateCarSpecs } from '../src/stage/town/car-types';
 import { buildCarGeometry, buildTrailerGeometry, buildWheelGeometry } from '../src/stage/town/car-model';
 import { buildParking, ParkedIndex, type ParkedCar } from '../src/stage/town/parking';
+import { Forest, STRIDE, ROAD_CLEAR, RAIL_CLEAR, PORTAL_CLEAR, MAX_SLOPE, HAIRPIN_R, HAIRPIN_CLEAR, SOLID_EDGE, TRUNK_HALF } from '../src/stage/town/forest';
+import { Ground } from '../src/stage/terrain';
 
 let failed = 0;
 function check(name: string, ok: boolean, detail: string) {
@@ -45,6 +47,7 @@ function check(name: string, ok: boolean, detail: string) {
 
 const t0 = Date.now();
 const st = new TownStage();
+const forestAtStart = st.forest.built;
 const buildMs = Date.now() - t0;
 const net = st.net, hf = st.terrain.hf;
 check('ステージ生成時間', buildMs < 3000, `${buildMs}ms (地形 ${st.terrain.stats.ms.toFixed(0)}ms)`);
@@ -948,6 +951,132 @@ for (const LAT of [0.7, 0.9]) {
     check('電車の揺れ: 踏切で下がる前後の線路の勾配が 3.5% 以下 (台車 14 m の高さの差が 0.35 m 以下)', maxSlope <= 0.035 && maxPitch <= 0.35, `最大勾配 ${(maxSlope * 100).toFixed(1)}% (s = ${at.toFixed(0)} m)、14 m の高さの差 最大 ${maxPitch.toFixed(2)} m`);
   }
   void VMAX; void WIRE_H;
+}
+
+// ---- 山の木 (T1: 置き方) ----
+{
+  const F = st.forest, net = st.net, T = st.terrain, hf = T.hf;
+  const atStart = forestAtStart; void F;
+  const tc0 = performance.now(); const F2 = new Forest(net, T, st.sites); const ctorMs = performance.now() - tc0;
+  const tg0 = performance.now(); let nAll = 0; F2.forEachTree(() => { nAll++; }); const allMs = performance.now() - tg0;
+  check('山の木: 起動時に作らない (近づいた所から まとまりごとに作る)', atStart === 0 && ctorMs < 30,
+    `起動時に作った まとまり ${atStart}、準備 ${ctorMs.toFixed(1)} ms、地図全体 (${F2.built} まとまり・${nAll} 本) を作ると ${allMs.toFixed(0)} ms (1 まとまり ${(allMs / F2.built).toFixed(2)} ms)`);
+
+  // 同じ番号なら同じ木 (作る順番によらない)
+  const F3 = new Forest(net, T, st.sites);
+  const ids = [[20, 10], [5, 18], [45, 30], [33, 7]];
+  for (const [i, j] of [...ids].reverse()) F3.chunk(i, j);
+  const same = ids.every(([i, j]) => { const a = F2.chunk(i, j).data, b = F3.chunk(i, j).data; return a.length === b.length && a.every((v, k) => v === b[k]); });
+  check('山の木: 同じ まとまりは 作る順番によらず 必ず同じ木', same, same ? `${ids.length} まとまりで一致` : '違う');
+
+  // 立ててはいけない所 (別の計算で確かめる)
+  const river = st.layout.river;
+  const portals: [number, number][] = [];
+  for (const r of net.roads) for (let i = 1; i < r.n; i++) if ((r.struct[i - 1] === 1) !== (r.struct[i] === 1)) portals.push([r.x[i], r.z[i]]);
+  const bad: Record<string, string[]> = {};
+  const add = (k: string, s: string) => { (bad[k] ??= []).push(s); };
+  const g = newGround(), gr = { gx: 0, gz: 0 };
+  let n = 0, nk = [0, 0, 0], nSolid = 0, minSolidEdge = Infinity, maxSolidEdge = 0, maxSink = 0;
+  st.setLevel(null);
+  F2.forEachTree((d, o, solid) => {
+    const x = d[o], z = d[o + 2], at = `(${x.toFixed(0)},${z.toFixed(0)})`;
+    n++; nk[d[o + 7]]++;
+    const q = net.query(x, z, ROAD_CLEAR - 0.05);
+    if (q && !(q.road.struct[q.i] === 1 && q.road.struct[Math.min(q.i + 1, q.road.n - 1)] === 1)) add('道路の 7 m 以内', `${q.road.id} ${at}`);
+    const qr = net.query(x, z, RAIL_CLEAR - 0.05);
+    if (qr && qr.road.type === 'railway') add('線路の 10 m 以内', at);
+    st.ground(x, z, g);
+    const qt = net.query(x, z, 4);
+    const overTunnel = !!qt && qt.road.struct[qt.i] === 1;
+    if ((g.road !== '' && !overTunnel) || g.water) add('道路・広場・水の上', `${g.road} ${at}`);
+    if (padAt(st.sites, x, z)) add('PA・駐車場', at);
+    const k = Math.round((z - hf.z0) / hf.step) * hf.nx + Math.round((x - hf.x0) / hf.step);
+    if (T.kind[k] !== Ground.Grass) add('草地でない', `${T.kind[k]} ${at}`);
+    hf.gradient(x, z, gr); if (Math.hypot(gr.gx, gr.gz) > MAX_SLOPE + 1e-3) add('急斜面', at);
+    for (let s = 0; s < river.length - 1; s++) if (segProject(x, z, river[s][0], river[s][1], river[s + 1][0], river[s + 1][1]).d < 20) { add('川の 20 m 以内', at); break; }
+    for (const [px, pz] of portals) if (Math.hypot(px - x, pz - z) < PORTAL_CLEAR) { add('坑口の 30 m 以内', at); break; }
+    // 根元が 地面より上に出ない (斜面で浮かない) / 埋めすぎない
+    const lo = Math.min(...[[0.6, 0], [-0.6, 0], [0, 0.6], [0, -0.6]].map(([a, b]) => hf.sample(x + a, z + b)));
+    if (d[o + 1] > lo + 1e-3) add('根元が浮く', at);
+    maxSink = Math.max(maxSink, hf.sample(x, z) - d[o + 1]);
+    if (solid) {
+      nSolid++;
+      const e = F2.roadClearance(x, z).edge;
+      minSolidEdge = Math.min(minSolidEdge, e); maxSolidEdge = Math.max(maxSolidEdge, e);
+    }
+  });
+  // 急カーブ (R < 100 m) の内側: 頂点から 40 m 以内の内側の木は 舗装端から 12 m 以上
+  let hairN = 0;
+  for (const c of st.roadside.corners) {
+    if (c.R >= HAIRPIN_R) continue;
+    hairN++;
+    const r = c.road, i = c.apex;      // 右カーブ (dir 1) は右が内側
+    F2.chunksNear(r.x[i], r.z[i], 40, (ch) => {
+      for (let t = 0; t < ch.n; t++) {
+        const x = ch.data[t * STRIDE], z = ch.data[t * STRIDE + 2];
+        if ((x - r.x[i]) ** 2 + (z - r.z[i]) ** 2 > 1600) continue;
+        // いちばん近い区間が このカーブ (前後 24 m を含む) で、その内側にある木
+        let e = Infinity, kb = -1, sd = 0;
+        for (let k = Math.max(0, c.i0 - 60); k < Math.min(r.n - 1, c.i1 + 60); k++) {
+          const pr = segProject(x, z, r.x[k], r.z[k], r.x[k + 1], r.z[k + 1]);
+          if (pr.d - r.hw < e) { e = pr.d - r.hw; kb = k; sd = (x - r.x[k]) * -r.tz[k] + (z - r.z[k]) * r.tx[k]; }
+        }
+        if (kb < c.i0 - 10 || kb > c.i1 + 10 || sd * c.dir <= 0) continue;
+        if (e < HAIRPIN_CLEAR - 0.3) add('急カーブの内側 12 m 以内', `${r.id} R${c.R.toFixed(0)} (${x.toFixed(0)},${z.toFixed(0)}) ${e.toFixed(1)}m`);
+      }
+    });
+  }
+  const badKeys = Object.keys(bad);
+  check(`山の木: 立ててはいけない所に 1 本もない (地図全体 ${n} 本)`, badKeys.length === 0 && n > 20000,
+    badKeys.length ? badKeys.map((k) => `${k} ${bad[k].length} 本 例: ${bad[k].slice(0, 3).join(' ')}`).join(' / ')
+      : `道路 7 m・線路 10 m・急カーブ (${hairN} か所) の内側 12 m・坑口 30 m・川 20 m・PA・海・砂浜・街の区画・傾斜 ${MAX_SLOPE} 超 なし、根元は 地面の ${maxSink.toFixed(2)} m 下まで`);
+  const br = nk[1] / (nk[0] + nk[1]);
+  check('山の木: 針葉樹 7 : 広葉樹 3 (± 0.08)、低木は 稜線だけ', Math.abs(br - 0.3) <= 0.08 && nk[2] < n * 0.05,
+    `針葉樹 ${nk[0]}・広葉樹 ${nk[1]} (広葉樹 ${(br * 100).toFixed(0)}%)・低木 ${nk[2]}`);
+
+  // 幹の当たり判定: 道の端から 12 m 以内の木だけ。道を細くしない
+  check('山の木: 幹に当たる木は 舗装端から 7〜12 m (道を細くしない)', nSolid > 200 && minSolidEdge >= ROAD_CLEAR - 0.05 && maxSolidEdge <= SOLID_EDGE + 1e-6,
+    `${nSolid} 本、舗装端から ${minSolidEdge.toFixed(1)}〜${maxSolidEdge.toFixed(1)} m (幹の幅 ${TRUNK_HALF * 2} m)`);
+
+  // 自車: 幹へ 12 m/s で まっすぐ当たると止まる。幹に当たらない木は すり抜ける
+  let tree: number[] | null = null, ghost: number[] | null = null;
+  for (let j = 0; j < F2.ncj && !(tree && ghost); j++) for (let i = 0; i < F2.nci; i++) {
+    const c = st.forest.chunk(i, j);
+    if (!tree && c.solid.length) { const o = c.solid[0] * STRIDE; tree = Array.from(c.data.slice(o, o + STRIDE)); }
+    const s = new Set(c.solid);
+    for (let k = 0; k < c.n && !ghost; k++) if (!s.has(k) && st.forest.roadClearance(c.data[k * STRIDE], c.data[k * STRIDE + 2]).edge > 30) ghost = Array.from(c.data.slice(k * STRIDE, k * STRIDE + STRIDE));
+    if (tree && ghost) break;
+  }
+  const ram = (t: number[]) => {
+    const car = new Car(), ang = 0.7;
+    const ux = Math.cos(ang), uz = Math.sin(ang);
+    car.reset(t[0] - ux * 8, t[2] - uz * 8, Math.atan2(-ux, -uz));
+    car.vx = ux * 12; car.vz = uz * 12;
+    st.setLevel(t[1] + 1);
+    let hit = 0, through = false;
+    for (let k = 0; k < 150; k++) {
+      car.x += car.vx * 0.01; car.z += car.vz * 0.01;
+      hit = Math.max(hit, st.collide(car));
+      if ((car.x - t[0]) * ux + (car.z - t[2]) * uz > 1.5) through = true;
+    }
+    st.setLevel(null);
+    return { hit, through, v: car.vx * ux + car.vz * uz };
+  };
+  st.forest.solidOn = true;
+  const a = tree ? ram(tree) : null, b = ghost ? ram(ghost) : null;
+  st.forest.solidOn = false;
+  check('山の木: 自車が 道ばたの木の幹へ 12 m/s → 止められる。奥の木は 見た目だけ (すり抜ける)', !!a && !!b && a.hit > 5 && !a.through && a.v < 4 && b.hit === 0 && b.through,
+    a && b ? `道ばた: 当たり ${a.hit.toFixed(1)} m/s・残り ${a.v.toFixed(1)} m/s・抜けた ${a.through ? 'はい' : 'いいえ'} / 奥: 当たり ${b.hit.toFixed(1)}・抜けた ${b.through ? 'はい' : 'いいえ'}` : '木が見つからない');
+
+  // 峠の 3 か所で まわりの本数 (T2 の描画の上限の目安)
+  const rows: string[] = [];
+  for (const [id, s0] of [['wtouge', 2500], ['wtouge', 1200], ['etouge', 1800]] as const) {
+    const r = net.roads.find((q) => q.id === id)!;
+    let i = 0; while (i < r.n - 1 && r.s[i] < s0) i++;
+    const cnt = [60, 220, 700].map((R) => { let m = 0; F2.chunksNear(r.x[i], r.z[i], R, (c) => { for (let k = 0; k < c.n; k++) if ((c.data[k * STRIDE] - r.x[i]) ** 2 + (c.data[k * STRIDE + 2] - r.z[i]) ** 2 <= R * R) m++; }); return m; });
+    rows.push(`${id} s=${s0}: 60 m 以内 ${cnt[0]}・220 m ${cnt[1]}・700 m ${cnt[2]}`);
+  }
+  check('山の木: 峠で まわりに木がある (220 m 以内 100 本以上)', rows.every((s) => +s.split('220 m ')[1].split('・')[0] >= 100), rows.join(' / '));
 }
 
 console.log(failed ? `\n${failed} 件失敗` : '\nすべてOK');

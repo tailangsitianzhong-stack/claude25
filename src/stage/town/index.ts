@@ -15,6 +15,7 @@ import { railFrame } from './rail-profile';
 import { planRailSide, type RailSide } from './rail-side';
 import { KIND_SIZE, TrafficGraph, TrafficSim, agentBoxes, townSignalized } from './traffic';
 import { buildParking, ParkedIndex, planBusStops, type BusStop } from './parking';
+import { Forest, TRUNK_HALF } from './forest';
 
 const GROUND_MU: Record<number, [number, number]> = {
   [Ground.Grass]: [0.7, 2.5], [Ground.Sand]: [0.55, 4.5], [Ground.Lot]: [0.95, 0.3], [Ground.River]: [0.5, 6],
@@ -42,6 +43,8 @@ export class TownStage implements Stage {
   /** 踏切の動き */
   readonly crossings: CrossingSystem;
   readonly trains: TrainSystem;
+  /** 山の木 (近づいた所から作る)。道ばた 12 m 以内の木は 幹に当たる */
+  readonly forest: Forest;
   /** 線路ぎわ: 架線柱と潮見駅 */
   readonly railSide: RailSide | null;
   /** この相対速度 [m/s] を超えてぶつかった車 (game が音などに使う) */
@@ -62,6 +65,7 @@ export class TownStage implements Stage {
     this.roadside = furnishRoadside(this.layout, this.net, this.terrain, this.sites, this.town);
     const stn = this.layout.pois.find((p) => p.kind === 'station') ?? { x: 180, z: 300 };
     this.railSide = planRailSide(this.net, this.town.levels, stn);
+    this.forest = new Forest(this.net, this.terrain, this.sites);
     this.net.buildWalls((x, z) => this.terrain.hf.sample(x, z), [...this.town.walls, ...this.roadside.walls, ...(this.railSide?.walls ?? [])], (x, z) => padAt(this.sites, x, z) !== null);
     const graph = new TrafficGraph(this.net, townSignalized);
     this.traffic = new TrafficSim(graph, (Date.now() & 0xffff) + 1);
@@ -124,6 +128,11 @@ export class TownStage implements Stage {
     this.net.wallsAt(car.x, car.z, (w) => {
       if (y !== null && w.y0 !== undefined && (y < w.y0 || y > w.y1!)) return;      // 立体交差の上や下の壁
       hit = Math.max(hit, car.collideSegment(w.ax, w.az, w.bx, w.bz));
+    });
+    // 木の幹 (0.8 m 角の柱)
+    if (this.forest.solidOn) this.forest.solidNear(car.x, car.z, 6, (tx, ty, tz, th) => {
+      if (y !== null && (y < ty - 2 || y > ty + th)) return;
+      hit = Math.max(hit, car.collideBox(tx, tz, 1, 0, TRUNK_HALF, TRUNK_HALF, 0, 0));
     });
     // ほかの車 (動いている箱)
     for (const a of this.traffic.agents) {
