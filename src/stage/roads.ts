@@ -14,6 +14,8 @@ export class Road {
   /** 舗装の半幅 */
   readonly hw: number;
   readonly rank: number;
+  /** 順位 + 同順位のときは番号の若い方を上にする (交差点でどちらの路面にそろえるかを一意に決める) */
+  get pri() { return this.rank * 1e4 - this.index; }
   readonly n: number;
   readonly x: Float64Array; readonly z: Float64Array;
   readonly h: Float64Array;
@@ -184,7 +186,7 @@ export class RoadNetwork {
       const edge = pr.d - r.hw;
       if (edge > maxEdge) continue;
       // 舗装の上なら順位で、外なら端までの距離で選ぶ
-      const score = edge <= 0 ? -1000 - r.rank * 10 + pr.d / 100 : edge;
+      const score = edge <= 0 ? -1e9 - r.pri + pr.d / 100 : edge;
       if (score < bestScore) { bestScore = score; best = k; bestT = pr.t; bestD = pr.d; bestSide = pr.side; }
     }
     if (best < 0) return null;
@@ -220,18 +222,53 @@ export class RoadNetwork {
    * 交差点・合流点: 順位の低い道路は、高い道路の舗装の上ではその路面の高さに合わせ、
    * 手前 40 m で なめらかにすりつける
    */
+  /**
+   * 交差点で格上の道路の縦断を、交わる道路の舗装幅のぶんだけ平らにする。
+   * (格下の道路の路面は交点の高さに合わせられるが、舗装の端では格上の道路が坂のぶん
+   *  高く/低くなり、段差になるため)
+   */
+  private flattenCrossings() {
+    const RAMP = 20;
+    type X = { r: Road; sc: number; w: number; d: number };
+    const best = new Map<string, X>();
+    for (const o of this.roads) for (let i = 0; i < o.n; i++) {
+      this.forEachNear(o.x[i], o.z[i], this.maxHw + 1, (r, k, t, d) => {
+        if (r.pri <= o.pri || d > r.hw) return;
+        const j = Math.min(k + 1, r.n - 1);
+        let tx = r.tx[k] + (r.tx[j] - r.tx[k]) * t, tz = r.tz[k] + (r.tz[j] - r.tz[k]) * t;
+        const tl = Math.hypot(tx, tz) || 1; tx /= tl; tz /= tl;
+        const sin = Math.abs(tx * o.tz[i] - tz * o.tx[i]);   // 交わる角
+        const key = r.index + ':' + o.index;
+        const cur = best.get(key);
+        if (!cur || d < cur.d) best.set(key, { r, sc: r.s[k] + (r.s[j] - r.s[k]) * t, w: o.hw / Math.max(0.5, sin) + 1, d });
+      });
+    }
+    for (const { r, sc, w } of best.values()) {
+      let k = 0; while (k < r.n - 2 && r.s[k + 1] < sc) k++;
+      const j = Math.min(k + 1, r.n - 1), ds = r.s[j] - r.s[k] || 1;
+      const hc = r.h[k] + (r.h[j] - r.h[k]) * ((sc - r.s[k]) / ds);
+      for (let i = 0; i < r.n; i++) {
+        const e = Math.abs(r.s[i] - sc) - w;
+        if (e >= RAMP) continue;
+        const u = e <= 0 ? 0 : sstep(0, RAMP, e);
+        r.h[i] = hc * (1 - u) + r.h[i] * u;
+      }
+    }
+  }
+
   private conformJunctions() {
-    const order = [...this.roads].sort((a, b) => b.rank - a.rank);
+    this.flattenCrossings();
+    const order = [...this.roads].sort((a, b) => b.pri - a.pri);
     const BLEND = 40;
     for (const r of order) {
       const pin = new Float64Array(r.n).fill(NaN);
       let any = false;
       for (let i = 0; i < r.n; i++) {
         // 覆っている道路のうち順位が最も高いもの、同じ道路なら最も近い区間
-        let best = NaN, bestRank = r.rank, bestD = Infinity;
+        let best = NaN, bestPri = r.pri, bestD = Infinity;
         this.forEachNear(r.x[i], r.z[i], this.maxHw + 1, (o, k, t, d, side) => {
-          if (o.rank < bestRank || (o.rank === bestRank && (o === r || d >= bestD)) || o.rank === r.rank || d > o.hw + 0.5) return;
-          bestRank = o.rank; bestD = d; best = o.surfaceH(k, t, side * d);
+          if (o.pri <= r.pri || d > o.hw + 0.5 || (o.pri === bestPri && d >= bestD) || o.pri < bestPri) return;
+          bestPri = o.pri; bestD = d; best = o.surfaceH(k, t, side * d);
         });
         if (!Number.isNaN(best)) { pin[i] = best; any = true; }
       }

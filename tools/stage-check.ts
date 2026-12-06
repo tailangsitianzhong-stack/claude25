@@ -186,6 +186,7 @@ for (const r of net.roads) {
         stf.update(st, c.x, c.z, c.heading, DT * 4);
         for (const gp of wheelGaps(st, c.x, c.z, c.heading, stf)) {
           gapAll.push(Math.abs(gp));
+          if (process.env.GAP_DEBUG && Math.abs(gp) > 0.03) console.log('  gap', r.id, c.x.toFixed(1), c.z.toFixed(1), (gp * 100).toFixed(1), 'cm', st.net.query(c.x, c.z, 20)?.road.id);
           if (Math.abs(gp) > 0.03) gapBad.add(r.id);
           if (Math.abs(gp) > gapMax) { gapMax = Math.abs(gp); gapAt = `${r.id} (${c.x.toFixed(0)},${c.z.toFixed(0)}) 向き${(c.heading*57.3).toFixed(0)}° v${(Math.hypot(c.vx,c.vz)*3.6).toFixed(0)}`; }
         }
@@ -202,7 +203,7 @@ for (const r of net.roads) {
     const ok = done && hits === 0 && !spin && !water && offT < 1;
     if (!ok) results.push(`${r.id}${dir > 0 ? '→' : '←'} ${done ? '完走' : `${ps[k].toFixed(0)}/${L.toFixed(0)}m で停止`} 接触${hits} 路外${offT.toFixed(1)}s β最大${(maxBeta * 57.3).toFixed(0)}°${spin ? ' スピン' : ''}${water ? ' 水没' : ''}`);
   }
-  check(`走行中のタイヤと路面の隙間 (4輪の接地点から当てはめた車体の面との差、全道路)`, gapAll.length > 0 && (gapAll.filter(v => v > 0.03).length / gapAll.length) < 0.002, `3cm超 ${(gapAll.filter(v => v > 0.03).length / gapAll.length * 100).toFixed(3)}% / p99 ${((gapAll.sort((a, b) => a - b)[Math.floor(gapAll.length * 0.99)] ?? 0) * 100).toFixed(1)}cm 最大 ${(gapMax * 100).toFixed(1)}cm (${gapAt}) 3cm超の道路: ${[...gapBad].join(',')}`);
+  check(`走行中のタイヤと路面の隙間 (4輪の接地点から当てはめた車体の面との差、全道路)`, gapAll.length > 0 && (gapAll.filter(v => v > 0.03).length / gapAll.length) < 0.0005, `3cm超 ${(gapAll.filter(v => v > 0.03).length / gapAll.length * 100).toFixed(3)}% / p99 ${((gapAll.sort((a, b) => a - b)[Math.floor(gapAll.length * 0.99)] ?? 0) * 100).toFixed(1)}cm 最大 ${(gapMax * 100).toFixed(1)}cm (${gapAt}) 3cm超の道路: ${[...gapBad].join(',')}`);
   check(`全道路を自動操縦で両方向に走破 (${total}本)`, results.length === 0,
     results.length ? '\n    ' + results.join('\n    ') : `走行 ${(simT / 60).toFixed(0)}分ぶん (計算 ${((Date.now() - tw) / 1000).toFixed(1)}s)`);
 }

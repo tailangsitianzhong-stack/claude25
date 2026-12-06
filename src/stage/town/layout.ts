@@ -213,9 +213,19 @@ export function buildTownLayout(): TownLayout {
   // ---- 街 (120 m 格子) ----
   const town = { x0: -960, x1: 960, z0: -840, z1: 840, cell: 120, cbd: [60, -100] as P2 };
   const line = (id: string, name: string, type: RoadType, a: P2, b: P2) => {
-    // まっすぐな街路は 12 m 間隔で十分 (高さは地形どおり、街の地形はなめらか)
-    const L = Math.hypot(b[0] - a[0], b[1] - a[1]), n = Math.max(1, Math.round(L / 12)), pts: P2[] = [];
-    for (let k = 0; k <= n; k++) pts.push([a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n]);
+    // まっすぐな街路は 12 m 間隔。ただし交差点の舗装幅の中は 3 m 間隔にして、
+    // 交わる道路の路面にそろえられるようにする
+    const L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const ax = Math.abs(b[0] - a[0]) > Math.abs(b[1] - a[1]) ? 0 : 1;
+    const ts = new Set<number>();
+    const n = Math.max(1, Math.round(L / 12));
+    for (let k = 0; k <= n; k++) ts.add(+(L * k / n).toFixed(3));
+    for (let c = Math.ceil(Math.min(a[ax], b[ax]) / town.cell) * town.cell; c <= Math.max(a[ax], b[ax]); c += town.cell) {
+      const t = Math.abs(c - a[ax]);
+      for (const d of [-6, -3, 0, 3, 6]) if (t + d > 0 && t + d < L) ts.add(+(t + d).toFixed(3));
+    }
+    const tl = [...ts].sort((p, q) => p - q).filter((t, i, A) => i === 0 || t - A[i - 1] > 0.5);
+    const pts: P2[] = tl.map((t) => [a[0] + (b[0] - a[0]) * t / L, a[1] + (b[1] - a[1]) * t / L]);
     return add({ id, name, type, pts, hs: pts.map(([x, z]) => townGrade(x, z)) });
   };
   const coast = roads.find((r) => r.id === 'coast')!;
