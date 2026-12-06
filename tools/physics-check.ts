@@ -148,6 +148,26 @@ for (const assist of [1, 0.45]) {
   check('ドリフトの切り返し', newSide > 0.2 && sw.max < 75, `反対側へ最大 ${(newSide * 57.3).toFixed(0)}°, 全体の最大 ${sw.max.toFixed(0)}°`);
 }
 
+// ---- 横を向いた状態から舵を離すと、素早く・行き過ぎずに直進へ戻る ----
+{
+  const recover = (da: number, assist: number, v0: number) => {
+    const c = new Car(); c.assist = assist; c.driftAssist = da; c.reset(0, 0, 0); c.vz = -v0 / 3.6; c.gear = v0 <= 80 ? 2 : 3; c.rpm = 5000;
+    let t = 0, back = -1, over = 0, sgn = 0, rel = 0;
+    while (t < 6) {
+      const released = t >= 2.0;
+      c.update(DT, { throttle: released ? 0.8 : 0.9, brake: 0, steer: t < 0.5 ? 0.8 : released ? 0 : 0.25, handbrake: 0, kick: t >= 0.5 && t < 0.6 ? 1 : 0 }, ROAD); t += DT;
+      if (released) { if (!sgn) { sgn = Math.sign(c.beta) || 1; rel = Math.abs(c.beta); }
+        if (back < 0 && Math.abs(c.beta) < 0.1 && Math.abs(c.omega) < 0.15) back = t - 2.0;
+        over = Math.max(over, -sgn * c.beta); }
+    }
+    return { back, over: over * 57.3, rel: rel * 57.3 };
+  };
+  // ドリフトアシスト (キックで入って離す) と、アシスト強の軽い横滑り (サイドで少し滑らせて離す) を試す
+  const d = [60, 100].map((v) => recover(1, 0, v));
+  check('ドリフト中に舵を離すと直進へ戻る', d.every((r) => r.back > 0 && r.back < 1.6 && r.over < 8),
+    d.map((r, i) => `${[60, 100][i]}km/h β${r.rel.toFixed(0)}°→${r.back.toFixed(2)}s 行き過ぎ${r.over.toFixed(0)}°`).join(', '));
+}
+
 // ---- コースを自動操縦で2周 ----
 for (const assist of [1, 0.45, 0]) {
   const tr = new Track(); const c = new Car(); c.assist = assist;

@@ -310,8 +310,12 @@ export class Car {
     // ただし車体が大きく横を向いているとき (ドリフト中) は前への配分を絞る: 前輪が引っ張って車をまっすぐに戻してしまうため。
     // ドリフトアシストは角度が深すぎるとき (≈25°〜40°) だけ前を戻してスピンを防ぐ
     const aB = Math.abs(beta);
-    const slide = this.driftAssist * clamp((aB - 0.12) / 0.15, 0, 1) * (1 - clamp((aB - 0.45) / 0.25, 0, 1)) * (reverse ? 0 : 1);
+    const slide = this.driftAssist * clamp((aB - 0.12) / 0.15, 0, 1) * (1 - clamp((aB - 0.45) / 0.25, 0, 1)) * (reverse ? 0 : 1) * (0.1 + 0.9 * clamp(Math.abs(this.steer) / 0.2, 0, 1));
     const kapR = this.rearSlip / vref;
+    // 舵を離したら「まっすぐに戻したい」とみなす: ドリフト維持の駆動力は抜き、後輪のグリップを戻す。
+    // (離しても角度を保ち続けると「ボタンを離したのに勝手に曲がり続ける」ように感じる)
+    const hold = clamp(Math.abs(this.steer) / 0.2, 0, 1);
+    const relK = this.driftAssist > 0 ? (1 - hold) * clamp((aB - 0.1) / 0.15, 0, 1) : 0;
     if (slide > 0 && drive > 0.4) Fdrive = Math.max(Fdrive * (1 + 0.7 * slide * drive), Dr0 * 0.95 * slide * Math.min(1, drive * 1.25));
     let Fdf = 0;
     if (Fdrive !== 0) {
@@ -330,6 +334,7 @@ export class Car {
         Fdrive *= 1 - this.assist * clamp((Math.abs(kapR) - 0.05) / 0.08, 0, 1);
       }
     }
+    if (relK > 0 && kickK === 0) Fdrive = Math.sign(Fdrive) * Math.min(Math.abs(Fdrive), Dr0 * (1 - 0.5 * relK));   // 離したら駆動を絞って後輪を食い付かせる
     if (kickK > 0 && !reverse) Fdrive = Math.max(Fdrive, Dr0 * (0.6 + 0.25 * kickK));   // キック直後はつながったクラッチで押し続ける
 
     // ---------- 後輪: 空転/ロックを含む複合スリップ ----------
@@ -404,13 +409,21 @@ export class Car {
     if (this.assist > 0 && hb < 0.05 && vfN > 5 && kickK === 0) {
       // 目標ヨー = 舵角どおり、ただしグリップで出せる範囲 (0.9μg/v) まで
       const lim = (0.9 * mu * G) / vfN;
-      const omegaRef = clamp((vfN * Math.tan(delta)) / WHEELBASE, -lim, lim);
+      // 舵を離して滑っているときは「車体を進行方向へ向ける」ヨーを目標にする。
+      // 向きを固定したまま横滑りで軌跡だけが曲がっていく (勝手に曲がる) のではなく、軌跡を保ったまま車体が戻る
+      const relS = clamp(1 - Math.abs(this.steer) / 0.15, 0, 1) * clamp((Math.abs(beta) - 0.08) / 0.1, 0, 1);
+      const omegaRef = clamp((vfN * Math.tan(delta)) / WHEELBASE, -lim, lim) + relS * clamp(2.5 * beta, -0.9, 0.9);
       const excess = Math.abs(beta) - 0.08;
       const over = omegaN * omegaRef >= 0 ? Math.abs(omegaN) - Math.abs(omegaRef) * 1.1 : Math.abs(omegaN);
       if (excess > 0 || over > 0) {
         const gain = Math.max(excess * 30, over * 4);
         omegaN += (omegaRef - omegaN) * Math.min(1, this.assist * gain * dt);
       }
+    }
+
+    // ドリフトアシスト: 舵を離したら車体を進行方向へ向けて素早く戻す (カウンターステアだけだと戻りが遅い)
+    if (this.driftAssist > 0 && relK > 0 && hb < 0.05 && vfN > 5 && kickK === 0) {
+      omegaN += (clamp(2.5 * beta, -0.9, 0.9) - omegaN) * Math.min(1, relK * 6 * dt);
     }
 
     // 旧座標系で速度を組み立ててから回転
