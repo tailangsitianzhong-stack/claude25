@@ -235,6 +235,36 @@ export class TownScene implements Scenery {
       if (sec.median === 0 && sec.centerLine !== 'none') lines.push({ off: 0, solid: sec.centerLine === 'yellow', color: sec.centerLine === 'yellow' ? YELLOW : WHITE, ...gen });
 
       if (r.type === 'railway') { this.buildTrack(r, bucket); continue; }
+      // 区間 i の中を u (0..1) で補間した点
+      const Pu = (i: number, u: number, off: number, dy = 0) => {
+        const x = r.x[i] + (r.x[i + 1] - r.x[i]) * u, z = r.z[i] + (r.z[i + 1] - r.z[i]) * u;
+        const tx = r.tx[i] + (r.tx[i + 1] - r.tx[i]) * u, tz = r.tz[i] + (r.tz[i + 1] - r.tz[i]) * u, tl = Math.hypot(tx, tz) || 1;
+        return [x - (tz / tl) * off, r.surfaceH(i, u, off) + lift + dy, z + (tx / tl) * off];
+      };
+      // 区間 i で、横の位置 oA〜oB の帯がほかの道路の舗装にかからない u の範囲 (境目は二分法で詰める)
+      const clear = (i: number, oA: number, oB: number, margin: number): [number, number][] => {
+        const bad = (u: number) => {
+          for (const off of [oA, (oA + oB) / 2, oB]) { const q = Pu(i, u, off); if (net.onOtherRoad(r, q[0], q[2], margin)) return true; }
+          return false;
+        };
+        const n = Math.max(1, Math.ceil((r.s[i + 1] - r.s[i]) / 1.0));
+        const st: boolean[] = [];
+        for (let k = 0; k <= n; k++) st.push(bad(k / n));
+        if (!st.some((v) => v)) return [[0, 1]];
+        const edge = (ua: number, ub: number, badA: boolean) => {
+          for (let it = 0; it < 7; it++) { const um = (ua + ub) / 2; if (bad(um) === badA) ua = um; else ub = um; }
+          return badA ? ub : ua;
+        };
+        const out: [number, number][] = [];
+        let start = st[0] ? -1 : 0;
+        for (let k = 0; k < n; k++) {
+          if (st[k] === st[k + 1]) continue;
+          const u = edge(k / n, (k + 1) / n, st[k]);
+          if (st[k]) start = u; else if (start >= 0) { out.push([start, u]); start = -1; }
+        }
+        if (start >= 0 && !st[n]) out.push([start, 1]);
+        return out.filter(([a, c]) => c - a > 1e-3);
+      };
       const sw = sec.sidewalk, hc = SCALE.curb;
       for (let i = 0; i < r.n - 1; i++) {
         const mx = (r.x[i] + r.x[i + 1]) / 2, mz = (r.z[i] + r.z[i + 1]) / 2;
@@ -243,21 +273,23 @@ export class TownScene implements Scenery {
         // 舗装 (UV はメートル / 6)
         b.asphalt.quad(P(i, -hw), P(i, hw), P(i + 1, hw), P(i + 1, -hw), null, [-hw / 6, s0 / 6, hw / 6, s0 / 6, hw / 6, s1 / 6, -hw / 6, s1 / 6]);
         if (sw > 0) {
-          // 歩道 (縁石 15 cm)。交差する道路の上では切る
+          // 歩道 (縁石 15 cm)。交差する道路の舗装の上にかかる所は切る (区間の途中でも切る)
           for (const s of [-1, 1]) {
             const o0 = s * hw, o1 = s * (hw + sw);
-            const ex = mx - r.tz[i] * s * (hw + sw / 2), ez = mz + r.tx[i] * s * (hw + sw / 2);
-            if (net.onOtherRoad(r, ex, ez, 0.3)) continue;
             const [lo, hi] = s < 0 ? [o1, o0] : [o0, o1];
-            b.misc.quad(P(i, lo, hc), P(i, hi, hc), P(i + 1, hi, hc), P(i + 1, lo, hc), WALK);
-            if (s < 0) b.misc.quad(P(i + 1, o0, 0), P(i + 1, o0, hc), P(i, o0, hc), P(i, o0, 0), CURB);
-            else b.misc.quad(P(i, o0, 0), P(i, o0, hc), P(i + 1, o0, hc), P(i + 1, o0, 0), CURB);
+            for (const [u0, u1] of clear(i, o0 + s * 0.05, o1, 0.15)) {
+              b.misc.quad(Pu(i, u0, lo, hc), Pu(i, u0, hi, hc), Pu(i, u1, hi, hc), Pu(i, u1, lo, hc), WALK);
+              if (s < 0) b.misc.quad(Pu(i, u1, o0, 0), Pu(i, u1, o0, hc), Pu(i, u0, o0, hc), Pu(i, u0, o0, 0), CURB);
+              else b.misc.quad(Pu(i, u0, o0, 0), Pu(i, u0, o0, hc), Pu(i, u1, o0, hc), Pu(i, u1, o0, 0), CURB);
+            }
           }
         } else {
-          // 路肩の外の砂利帯 (近くだけ描く)。他の道路の舗装の上には描かない
-          const vo = hw + SCALE.verge / 2;
-          if (!net.onOtherRoad(r, mx + r.tz[i] * vo, mz - r.tx[i] * vo, 0)) b.line.quad(P(i, -hw - SCALE.verge, 0.02), P(i, -hw, 0.02), P(i + 1, -hw, 0.02), P(i + 1, -hw - SCALE.verge, 0.02), VERGE);
-          if (!net.onOtherRoad(r, mx - r.tz[i] * vo, mz + r.tx[i] * vo, 0)) b.line.quad(P(i, hw, 0.02), P(i, hw + SCALE.verge, 0.02), P(i + 1, hw + SCALE.verge, 0.02), P(i + 1, hw, 0.02), VERGE);
+          // 路肩の外の砂利帯。他の道路の舗装の上には描かない
+          for (const s of [-1, 1]) {
+            const o0 = s * hw, o1 = s * (hw + SCALE.verge);
+            const [lo, hi] = s < 0 ? [o1, o0] : [o0, o1];
+            for (const [u0, u1] of clear(i, o0 + s * 0.05, o1, 0)) b.line.quad(Pu(i, u0, lo, 0.02), Pu(i, u0, hi, 0.02), Pu(i, u1, hi, 0.02), Pu(i, u1, lo, 0.02), VERGE);
+          }
         }
         // 大通りの中央分離帯 (縁石で囲った帯。M1 で植栽)
         if (r.type === 'avenue') {

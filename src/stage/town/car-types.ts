@@ -275,7 +275,7 @@ CAR_SPECS.push(
     bed: { u0: 2.30, u1: 5.95, floor: 1.20, gate: 0, frameY: 0.60 },
     trailer: { len: 13.0, floor: 1.30, top: 3.80, kingU: 4.75, kingT: 1.30, axles: [9.0, 10.3, 11.6], tireR: 0.41, tireW: 0.245, paints: [[0xdfe1e2, 3], [WHITE, 2], [0xb6babf, 1.2]] },
     paints: [[WHITE, 3], [BLUE, 1], [RED, 0.8], [0x1f3d2a, 0.6], [SILVER, 0.6], [YELLOW, 0.3]],
-    accel: 0.75, vf: 0.86, mix: { exp: 0.8, town: 0, local: 0, rural: 0 },
+    accel: 0.75, vf: 0.86, mix: { exp: 0.8, town: 0.25, local: 0, rural: 0 },
     heavy: true, keepLeft: true,
   },
 );

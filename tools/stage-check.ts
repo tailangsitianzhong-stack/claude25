@@ -379,6 +379,11 @@ for (const LAT of [0.7, 0.9]) {
   const tr0 = Date.now();
   let overlaps = 0, stuckMax = 0, entered = 0, red = 0, vSum = 0, vN = 0, heavyFast = 0;
   let parkHit = 0, pulledOut = 0, pulledIn = 0, busStops = 0, busOff = 0, artMax = 0;
+  // 街のトレーラー: 交差点を曲がる間、車体の 4 隅と横の中ほどが舗装 (+30 cm) の上にあるか
+  let trTown = 0, trCurb = 0;
+  const trTurnSet = new Set<string>();
+  const trCurbAt: string[] = [];
+  const onPave = (x: number, z: number, y: number) => { let ok = false; net.forEachNear(x, z, 12, (o, i, t, d) => { if (o.type !== 'railway' && Math.abs(o.level(i, t) - y) < 3 && d <= o.hw + 0.3) ok = true; }); return ok; };
   const parkAt: string[] = [];
   const seen = new Set<number>(), kindN = CAR_SPECS.map(() => 0), kindV = CAR_SPECS.map(() => [0, 0]);
   const ovAt: string[] = [];
@@ -424,12 +429,56 @@ for (const LAT of [0.7, 0.9]) {
     entered += sim.stats.entered - s0.entered; red += sim.stats.redRun - s0.redRun;
     pulledOut += sim.stats.pulledOut; pulledIn += sim.stats.pulledIn; busStops += sim.stats.busStops;
   }
+  // 街のトレーラーを多めに出す場面 (大通りと幹線街路の交差点のまわり) × 3 分: 曲がる所の内輪差と重なり
+  {
+    const TI = CAR_SPECS.findIndex((c) => c.trailer), mix0 = CAR_SPECS[TI].mix.town;
+    CAR_SPECS[TI].mix.town = 20;
+    const av = net.roads.find((r) => r.type === 'avenue')!;
+    const pts = [[0, -120], [av.x[Math.floor(av.n * 0.3)], av.z[Math.floor(av.n * 0.3)]], [av.x[Math.floor(av.n * 0.6)], av.z[Math.floor(av.n * 0.6)]]];
+    for (let q = 0; q < pts.length; q++) {
+      const [px, pz] = pts[q], seed = 30 + q;
+      const sim = new TrafficSim(g, seed);
+      sim.maxAgents = 84;
+      sim.attachCurb(new ParkedIndex(buildParking(net, g, st.busStops)), st.busStops);
+      for (const n of g.nodes) n.occupants.clear();
+      const pl = { x: px, z: pz, y: (net.query(px, pz, 4.5)?.h ?? 0) + 30, vx: 0, vz: 0, heading: 0 };
+      let t = 1000;
+      for (let k = 0; k < 3600; k++) {
+        sim.update(0.05, t, pl, () => false); t += 0.05;
+        if (k % 4) continue;
+        const A = sim.agents;
+        for (let i = 0; i < A.length; i++) {
+          const a = A[i];
+          stuckMax = Math.max(stuckMax, a.stuckT);
+          if (a.kind === TI && a.road.type !== 'expressway') {
+            if (!seen.has(-(seed * 100000 + a.id))) { seen.add(-(seed * 100000 + a.id)); trTown++; }
+            if (a.turn) trTurnSet.add(`${seed}:${a.id}:${a.turn.move.from.road.id}`);
+            if (a.turn || a.through) agentBoxes(a, (x, z, h, hl, hw) => {
+              const fx = -Math.sin(h), fz = -Math.cos(h);
+              for (const [p, q2] of [[1, 1], [1, -1], [-1, 1], [-1, -1], [0, 1], [0, -1]]) if (!onPave(x + fx * p * hl - fz * q2 * hw, z + fz * p * hl + fx * q2 * hw, a.y)) { trCurb++; if (trCurbAt.length < 3) trCurbAt.push(`${a.road.id}@${x.toFixed(0)},${z.toFixed(0)}`); return; }
+            });
+            if (a.art) { let d = a.heading - a.art.heading; d = Math.abs(Math.atan2(Math.sin(d), Math.cos(d))); artMax = Math.max(artMax, d); }
+          }
+          for (let j = i + 1; j < A.length; j++) {
+            const b = A[j];
+            if (Math.abs(a.y - b.y) > 3 || Math.hypot(a.x - b.x, a.z - b.z) > 30 || !obb(a, b)) continue;
+            overlaps++; if (ovAt.length < 4) ovAt.push(`${a.road.id}/${b.road.id}`);
+          }
+        }
+      }
+      entered += sim.stats.entered; red += sim.stats.redRun;
+    }
+    CAR_SPECS[TI].mix.town = mix0;
+  }
   for (const n of g.nodes) n.occupants.clear();
   check(`交通: 車種が ${CAR_SPECS.length} 車種とも出る、大型寄りは追い越し車線に入らない、バスは幹線だけ`, kindN.every((n) => n >= 3) && heavyFast === 0 && busOff === 0,
     `出た台数 ${CAR_SPECS.map((c, i) => `${c.name} ${kindN[i]}`).join(' / ')}、大型寄りが追い越し車線にいた回数 ${heavyFast}、幹線の外のバス ${busOff}`);
   check('交通: 路上駐車の発進・空いた枠への駐車・バス停、走る車と駐車の重なりなし', parkHit === 0 && pulledOut > 20 && pulledIn > 10 && busStops >= 5 && artMax < 0.9,
     `発進 ${pulledOut} 回、駐車 ${pulledIn} 回、バス停に停車 ${busStops} 回、走る車と駐車の重なり ${parkHit}${parkAt.length ? ' (' + parkAt.join(' ') + ')' : ''}、トレーラーの折れ角 最大 ${(artMax * 57.3).toFixed(0)}°`);
-  check('交通: 街・IC の 12 場面 × 3 分の模擬 (84 台)', overlaps === 0 && red === 0 && stuckMax < 90 && entered > 500,
+  const trTurns = trTurnSet.size;
+  check('交通: 街のトレーラーが交差点を曲がる (内輪差で縁石に乗らない)', trTown >= 3 && trTurns >= 2 && trCurb === 0,
+    `街を走ったトレーラー ${trTown} 台、曲がった ${trTurns} 回、舗装の外へ出た ${trCurb}${trCurbAt.length ? ' (' + trCurbAt.join(' ') + ')' : ''}`);
+  check('交通: 街・IC の 12 場面 + トレーラー多めの 3 場面 × 3 分の模擬 (84 台)', overlaps === 0 && red === 0 && stuckMax < 90 && entered > 500,
     `交差点の通過 ${entered} 回、車どうしの重なり ${overlaps}${ovAt.length ? ' (' + ovAt.join(' ') + ')' : ''}、赤信号で進入 ${red}、最長の停止 ${stuckMax.toFixed(0)}s、平均 ${(vSum / Math.max(1, vN) * 3.6).toFixed(0)}km/h (計算 ${((Date.now() - tr0) / 1000).toFixed(1)}s)`);
 }
 
