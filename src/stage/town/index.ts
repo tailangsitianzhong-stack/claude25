@@ -10,6 +10,7 @@ import { furnishRoadside, type Roadside } from './roadside';
 import type { GroundInfo, Pose, Stage } from '../stage';
 import { CrossingSystem } from './crossings';
 import { TrainSystem } from './trains';
+import { planRailSide, type RailSide } from './rail-side';
 import { KIND_SIZE, TrafficGraph, TrafficSim, agentBoxes, townSignalized } from './traffic';
 import { buildParking, ParkedIndex, planBusStops, type BusStop } from './parking';
 
@@ -39,6 +40,8 @@ export class TownStage implements Stage {
   /** 踏切の動き */
   readonly crossings: CrossingSystem;
   readonly trains: TrainSystem;
+  /** 線路ぎわ: 架線柱と潮見駅 */
+  readonly railSide: RailSide | null;
   /** この相対速度 [m/s] を超えてぶつかった車 (game が音などに使う) */
   lastCarHit = 0;
 
@@ -51,7 +54,9 @@ export class TownStage implements Stage {
     this.terrain = buildTerrain(this.layout, this.net, this.sites);
     this.town = furnish(this.layout, this.net, this.terrain);
     this.roadside = furnishRoadside(this.layout, this.net, this.terrain, this.sites, this.town);
-    this.net.buildWalls((x, z) => this.terrain.hf.sample(x, z), [...this.town.walls, ...this.roadside.walls], (x, z) => padAt(this.sites, x, z) !== null);
+    const stn = this.layout.pois.find((p) => p.kind === 'station') ?? { x: 180, z: 300 };
+    this.railSide = planRailSide(this.net, this.town.levels, stn);
+    this.net.buildWalls((x, z) => this.terrain.hf.sample(x, z), [...this.town.walls, ...this.roadside.walls, ...(this.railSide?.walls ?? [])], (x, z) => padAt(this.sites, x, z) !== null);
     const graph = new TrafficGraph(this.net, townSignalized);
     this.traffic = new TrafficSim(graph, (Date.now() & 0xffff) + 1);
     // バス停の標柱は 街灯・電柱・信号から 1.5 m 離す
@@ -61,7 +66,7 @@ export class TownStage implements Stage {
     this.traffic.attachCurb(this.parked, this.busStops);
     this.crossings = new CrossingSystem(this.town.levels);
     const rail = this.net.roads.find((r) => r.type === 'railway');
-    this.trains = new TrainSystem(rail ? rail.s[rail.n - 1] : 0);
+    this.trains = new TrainSystem(rail ? rail.s[rail.n - 1] : 0, this.railSide?.stationS);
     this.buildMs = Date.now() - t0;
   }
 

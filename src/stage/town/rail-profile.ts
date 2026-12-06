@@ -26,3 +26,18 @@ export function railHeadY(r: Road, cross: [number, number][], s: number) {
   const f = railLevel(cross, s);
   return r.surfaceH(i, u, 0) + r.rank * 0.004 + 0.07 + f * (BALLAST_TOP + 0.04 + SCALE.rail.railHeight - 0.07);
 }
+
+/** バラストの上の (踏切で下がらない) レールの頭の高さ。架線・ホームの基準 */
+export function railNominalY(r: Road, s: number) {
+  const f = railFrame(r, s);
+  return r.surfaceH(f.i, f.u, 0) + r.rank * 0.004 + BALLAST_TOP + 0.04 + SCALE.rail.railHeight;
+}
+
+/** 線路の距離 s の所の 位置・向き (+s)。区間 i と区間内の割合 u つき。端の外は端の区間の延長 */
+export function railFrame(r: Road, s: number) {
+  let lo = 0, hi = r.n - 1;
+  if (s <= 0) lo = 0; else if (s >= r.s[r.n - 1]) lo = r.n - 2;
+  else while (hi - lo > 1) { const m = (lo + hi) >> 1; if (r.s[m] <= s) lo = m; else hi = m; }
+  const L = (r.s[lo + 1] - r.s[lo]) || 1, u = (s - r.s[lo]) / L;
+  return { i: lo, u: Math.max(0, Math.min(1, u)), x: r.x[lo] + (r.x[lo + 1] - r.x[lo]) * u, z: r.z[lo] + (r.z[lo + 1] - r.z[lo]) * u, tx: r.tx[lo], tz: r.tz[lo] };
+}

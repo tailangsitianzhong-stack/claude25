@@ -9,10 +9,14 @@ import type { LevelCrossing } from './blocks';
 
 export type GateState = 'open' | 'warn' | 'lowering' | 'closed' | 'raising';
 export const WARN_T = 5, LOWER_T = 6, RAISE_T = 4, LEAD_T = 25;
+/** 止まっている電車が発車して踏切に着くまでの時間が これより短くなったら 警報を始める (警報 5 + 降下 6 + 余裕 3) */
+export const ETA_T = 14, START_ACC = 1.0;
 
 export interface TrainSpan {
   /** 先頭と最後尾の線路上の位置 (railS)、進む向き (railS が増える = +1)、速さ [m/s] */
   head: number; tail: number; dir: 1 | -1; v: number;
+  /** 駅などで止まる予定なら 止まった時の先頭の s と、停車の残り時間 (止まる所より先の踏切は、発車の少し前まで閉じない) */
+  stopS?: number; hold?: number;
 }
 
 export interface GateRun {
@@ -67,7 +71,16 @@ export class CrossingSystem {
       const lead = Math.max(250, tr.v * LEAD_T);
       const ahead = (s - tr.head) * tr.dir;            // 先頭から踏切まで (前が +)
       const past = (tr.tail - s) * tr.dir;             // 最後尾が踏切を過ぎた距離
-      if (ahead < lead && past < pad) f = f === 0 || f === tr.dir ? tr.dir : 2;
+      let want = ahead < lead && past < pad;
+      if (tr.stopS !== undefined) {
+        const dStop = (tr.stopS - tr.head) * tr.dir;                 // 先頭から 止まる所まで
+        if (ahead > dStop + 0.5) {                                    // 踏切は 止まる所より先: 発車の見込み時刻で決める
+          const tStop = tr.v > 0.3 ? (2 * Math.max(0, dStop)) / tr.v : 0;
+          const eta = tStop + (tr.hold ?? 0) + Math.sqrt((2 * (ahead - Math.max(0, dStop))) / START_ACC);
+          want = eta < ETA_T;
+        }
+      }
+      if (want) f = f === 0 || f === tr.dir ? tr.dir : 2;
     }
     if (g.testUntil > this.time) f = f === 0 || f === g.testFrom ? g.testFrom : 2;
     return f as 0 | 1 | -1 | 2;

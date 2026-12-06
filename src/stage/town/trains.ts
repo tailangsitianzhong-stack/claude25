@@ -1,13 +1,18 @@
 /**
  * 電車の運行 (three.js 非依存)。電車は「線路の上の距離 s」と向き・速さだけで決まる。
  * 複線の左側通行: 進む向きが +s の電車は線路の北側 (中心線から −方向)、−s の電車は南側 (+方向) の線路を通る。
- * R2 では 試験運転 (test) だけ。ダイヤ・駅は R3。
+ * ダイヤ: 方向ごとに 一定の間隔 (多め 100 s / ふつう 150 s / 少なめ 240 s) で、反対側のトンネルの奥から 70 km/h で出てきて、
+ * 潮見駅の手前で 0.9 m/s² で止まり 20 秒停車、1.0 m/s² で発車して反対のトンネルへ抜ける。
  */
 import { CAR } from './train-model';
 import { SCALE } from '../scale';
 import type { TrainSpan } from './crossings';
 
 export const TRAIN_LEN = CAR.pitch * CAR.consists;       // 80 m (先頭の車の先端から 最後尾の車の端)
+export const VMAX = 70 / 3.6, DWELL = 20, ACC = 1.0, DEC = 0.9;
+export type Frequency = 'many' | 'normal' | 'few' | 'off';
+export const HEADWAY: Record<Exclude<Frequency, 'off'>, number> = { many: 100, normal: 150, few: 240 };
+export type Phase = 'cruise' | 'brake' | 'dwell' | 'depart';
 
 export interface Train {
   id: number;
@@ -17,6 +22,11 @@ export interface Train {
   v: number;
   /** 車輪の回転の元になる走った距離 [m] */
   odo: number;
+  phase: Phase;
+  /** 駅で止まる時の 先頭の s (止まらない試験運転は undefined) */
+  stopHead?: number;
+  /** 停車の残り時間 [s] */
+  dwell: number;
 }
 
 /** 進む向き dir の電車が走る線路の、線路の中心線からの横位置 */
@@ -24,18 +34,55 @@ export const trackOffset = (dir: 1 | -1) => -dir * SCALE.rail.trackSpacing / 2;
 
 export class TrainSystem {
   readonly trains: Train[] = [];
+  freq: Frequency = 'normal';
+  clock = 0;
   private nextId = 1;
-  constructor(private railLength: number) {}
+  private next: Record<string, number> = { '1': 4, '-1': 40 };
+  constructor(private railLength: number, private stationS = railLength / 2) {}
 
-  /** 試験運転: 反対側のトンネルの奥から出て、もう一方の端まで一定の速さで走る */
-  test(dir: 1 | -1, v = 20) {
+  private spawn(dir: 1 | -1, stop: boolean) {
     const L = this.railLength;
-    // 全体がトンネルの中 (ポータルから 300 m 奥 (先頭が着くまでに 踏切が閉じきる)) から始める
-    this.trains.push({ id: this.nextId++, dir, head: dir > 0 ? -300 : L + 300, v, odo: 0 });
+    this.trains.push({
+      id: this.nextId++, dir, head: dir > 0 ? -480 : L + 480, v: VMAX, odo: 0, phase: 'cruise', dwell: 0,
+      stopHead: stop ? this.stationS + dir * TRAIN_LEN / 2 : undefined,
+    });
+  }
+
+  /** 試験運転: 駅に止まらず 反対側まで走る (先頭がトンネルから 300 m 奥から) */
+  test(dir: 1 | -1, v = 20) {
+    this.trains.push({ id: this.nextId++, dir, head: dir > 0 ? -300 : this.railLength + 300, v, odo: 0, phase: 'cruise', dwell: 0 });
   }
 
   update(dt: number) {
-    for (const t of this.trains) { t.head += t.dir * t.v * dt; t.odo += t.v * dt; }
+    this.clock += dt;
+    if (this.freq !== 'off') {
+      const H = HEADWAY[this.freq];
+      for (const d of [1, -1] as const) {
+        if (this.clock >= this.next[d]) { this.spawn(d, true); this.next[d] = this.clock + H; }
+        // 間隔を縮めた時は、次の出発を新しい間隔に合わせる
+        else if (this.next[d] - this.clock > H) this.next[d] = this.clock + H;
+      }
+    }
+    for (const t of this.trains) {
+      if (t.stopHead === undefined || t.phase === 'depart') {
+        if (t.phase === 'depart') t.v = Math.min(VMAX, t.v + ACC * dt);
+      } else if (t.phase === 'cruise') {
+        const rem = (t.stopHead - t.head) * t.dir;
+        if (rem <= (t.v * t.v) / (2 * DEC) + 0.5) t.phase = 'brake';
+      }
+      if (t.phase === 'brake') {
+        const rem = Math.max(0.01, (t.stopHead! - t.head) * t.dir);
+        const a = Math.min(2.0, Math.max(0.2, (t.v * t.v) / (2 * rem)));
+        t.v = Math.max(0, t.v - a * dt);
+      }
+      if (t.phase === 'dwell') {
+        t.dwell -= dt;
+        if (t.dwell <= 0) t.phase = 'depart';
+        continue;
+      }
+      t.head += t.dir * t.v * dt; t.odo += t.v * dt;
+      if (t.phase === 'brake' && (((t.stopHead! - t.head) * t.dir) < 0.15 || t.v < 0.05)) { t.head = t.stopHead!; t.v = 0; t.phase = 'dwell'; t.dwell = DWELL; }
+    }
     // 出口の奥へ全部抜けたら消す
     for (let i = this.trains.length - 1; i >= 0; i--) {
       const t = this.trains[i], tail = t.head - t.dir * TRAIN_LEN;
@@ -44,6 +91,10 @@ export class TrainSystem {
   }
 
   spans(): TrainSpan[] {
-    return this.trains.map((t) => ({ head: t.head, tail: t.head - t.dir * TRAIN_LEN, dir: t.dir, v: t.v }));
+    return this.trains.map((t) => ({
+      head: t.head, tail: t.head - t.dir * TRAIN_LEN, dir: t.dir, v: t.v,
+      stopS: t.stopHead !== undefined && t.phase !== 'depart' ? t.stopHead : undefined,
+      hold: t.phase === 'dwell' ? t.dwell : DWELL,
+    }));
   }
 }

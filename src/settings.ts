@@ -6,6 +6,7 @@ export type Assist = 'high' | 'low' | 'off' | 'drift';
 export type SteerUI = 'wheel' | 'button';
 export type StageKey = 'circuit' | 'town';
 export type TrafficKey = 'normal' | 'few' | 'off';
+export type TrainsKey = 'many' | 'normal' | 'few' | 'off';
 export type CourseKey = 'w-up' | 'w-down' | 'e-up' | 'e-down';
 export const ASSIST_VALUE: Record<Assist, number> = { high: 1, low: 0.45, off: 0, drift: 0 };
 /** ドリフトアシスト (カウンターステア自動 + 駆動維持) は「ドリフト」設定のときだけ */
@@ -19,13 +20,14 @@ export interface Settings {
   steerUI: SteerUI;     // タッチのハンドル: 円形ハンドル / ◀▶ボタン
   stage: StageKey;      // サーキット / 潮見 (街)
   traffic: TrafficKey;  // 潮見: ほかの車の多さ
+  trains: TrainsKey;    // 潮見: 電車の本数
   course: CourseKey;    // 潮見: 峠アタックのコース
 }
 
 const KEY = 'cockpit-drive-settings-v1';
 
 export function loadSettings(): Settings {
-  const d: Settings = { quality: 'auto', tod: 'day', mode: 'free', assist: 'high', steerUI: 'wheel', stage: 'town', traffic: 'normal', course: 'w-up' };
+  const d: Settings = { quality: 'auto', tod: 'day', mode: 'free', assist: 'high', steerUI: 'wheel', stage: 'town', traffic: 'normal', trains: 'normal', course: 'w-up' };
   try {
     const s = JSON.parse(localStorage.getItem(KEY) || '{}');
     const m = { ...d, ...s } as Settings;
@@ -35,6 +37,7 @@ export function loadSettings(): Settings {
     if (m.mode !== 'free' && m.mode !== 'attack' && m.mode !== 'drift') m.mode = d.mode;
     if (m.stage !== 'circuit' && m.stage !== 'town') m.stage = d.stage;
     if (!['normal', 'few', 'off'].includes(m.traffic)) m.traffic = d.traffic;
+    if (!['many', 'normal', 'few', 'off'].includes(m.trains)) m.trains = d.trains;
     if (!['w-up', 'w-down', 'e-up', 'e-down'].includes(m.course)) m.course = d.course;
     return m;
   } catch {

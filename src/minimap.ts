@@ -4,6 +4,8 @@
  */
 import type { TownStage } from './stage/town/index';
 import { Ground } from './stage/terrain';
+import { TRAIN_LEN, trackOffset, type Train } from './stage/town/trains';
+import { railFrame } from './stage/town/rail-profile';
 
 const MPP = 3;   // 下絵の 1 px = 3 m
 
@@ -17,10 +19,14 @@ export class Minimap {
   private ctx: CanvasRenderingContext2D;
   private size = 0;
   private x0: number; private z0: number;
+  private rail: import('./stage/roads').Road | null;
+  private station: { x: number; z: number } | null;
 
   constructor(private canvas: HTMLCanvasElement, stage: TownStage) {
     const hf = stage.terrain.hf, kind = stage.terrain.kind;
     this.x0 = hf.x0; this.z0 = hf.z0;
+    this.rail = stage.railSide?.rail ?? null;
+    this.station = stage.railSide ? { x: stage.railSide.stationX, z: stage.railSide.stationZ } : null;
     const W = Math.ceil(((hf.nx - 1) * hf.step) / MPP), H = Math.ceil(((hf.nz - 1) * hf.step) / MPP);
     this.base = document.createElement('canvas');
     this.base.width = W; this.base.height = H;
@@ -69,12 +75,14 @@ export class Minimap {
       g.stroke();
     }
     g.setLineDash([]);
+    // 駅
+    if (stage.railSide) { const st = stage.railSide; g.fillStyle = '#fff'; g.strokeStyle = '#1f5fa8'; g.lineWidth = 2; g.beginPath(); g.rect((st.stationX - hf.x0) / MPP - 4, (st.stationZ - hf.z0) / MPP - 4, 8, 8); g.fill(); g.stroke(); }
     // 灯台
     { const L = stage.roadside.lighthouse; g.fillStyle = '#fff'; g.beginPath(); g.arc((L.x - hf.x0) / MPP, (L.z - hf.z0) / MPP, 4, 0, Math.PI * 2); g.fill(); }
     this.ctx = canvas.getContext('2d')!;
   }
 
-  draw(x: number, z: number, heading: number, speed: number) {
+  draw(x: number, z: number, heading: number, speed: number, trains: Train[] = []) {
     const c = this.canvas, dpr = Math.min(2, devicePixelRatio || 1), css = c.clientWidth;
     if (!css) return;
     const px = Math.round(css * dpr);
@@ -93,6 +101,17 @@ export class Minimap {
     g.translate(-(x - this.x0) / MPP, -(z - this.z0) / MPP);
     g.imageSmoothingEnabled = true;
     g.drawImage(this.base, 0, 0);
+    // 電車: 線路の上の車体の長さぶん (橙の太い線)
+    if (this.rail && trains.length) {
+      g.lineCap = 'butt'; g.strokeStyle = '#ffb02e'; g.lineWidth = 3.2 * dpr / s;
+      for (const t of trains) {
+        const off = trackOffset(t.dir), a = railFrame(this.rail, t.head), b = railFrame(this.rail, t.head - t.dir * TRAIN_LEN);
+        g.beginPath();
+        g.moveTo((a.x - a.tz * off - this.x0) / MPP, (a.z + a.tx * off - this.z0) / MPP);
+        g.lineTo((b.x - b.tz * off - this.x0) / MPP, (b.z + b.tx * off - this.z0) / MPP);
+        g.stroke();
+      }
+    }
     g.restore();
     // 自車
     g.fillStyle = '#fff'; g.strokeStyle = 'rgba(0,0,0,.6)'; g.lineWidth = 1.5 * dpr;

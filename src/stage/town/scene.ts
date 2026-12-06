@@ -9,6 +9,7 @@ import { Ground } from '../terrain';
 import { naturalHeight } from './layout';
 import { CrossingScene } from './crossing-scene';
 import { TrainScene } from './train-scene';
+import { RailSideScene } from './rail-side-scene';
 import { BALLAST_TOP, TAPER, railLevel } from './rail-profile';
 import { BBuf, TownProps, addBuilding, buildingMaterial, wireSegments } from './townscape';
 import { Buf } from './buf';
@@ -56,6 +57,7 @@ export class TownScene implements Scenery {
   private props: TownProps;
   private crossingScene: CrossingScene;
   private trainScene: TrainScene | null = null;
+  private railSideScene: RailSideScene | null = null;
   /** 線路の上の 踏切の区間 [s0, s1] (電車の車輪の高さに使う) */
   railCross: [number, number][] = [];
   private roadside: RoadsideScene;
@@ -107,6 +109,7 @@ export class TownScene implements Scenery {
     this.group.add(this.crossingScene.group);
     const railRoad = stage.net.roads.find((r) => r.type === 'railway');
     if (railRoad) { this.trainScene = new TrainScene(railRoad, this.railCross); this.group.add(this.trainScene.group); }
+    if (stage.railSide) { this.railSideScene = new RailSideScene(stage.railSide, (x, z) => stage.terrain.hf.sample(x, z)); this.group.add(this.railSideScene.group); }
     this.buildSea();
     this.buildOuter();
   }
@@ -607,6 +610,7 @@ export class TownScene implements Scenery {
     this.props.setNight(lamps);
     this.crossingScene.setNight(lamps);
     this.trainScene?.setNight(lamps);
+    this.railSideScene?.setNight(lamps);
     this.roadside.applyTod(lamps);
   }
   /** トンネルの中の暗さ (world が日差しと空の明るさを落とす) */

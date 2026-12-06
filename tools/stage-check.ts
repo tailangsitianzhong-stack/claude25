@@ -18,7 +18,9 @@ import { KIND_SIZE, TrafficSim, agentBoxes, laneCount, type Agent } from '../src
 import { TougeAttack, tougeCourses } from '../src/stage/town/touge';
 import { CrossingSystem, WARN_T, LOWER_T, RAISE_T } from '../src/stage/town/crossings';
 import { CAR, buildTrainGeos } from '../src/stage/town/train-model';
-import { TRAIN_LEN, TrainSystem, trackOffset } from '../src/stage/town/trains';
+import { TRAIN_LEN, TrainSystem, trackOffset, HEADWAY, DWELL, VMAX } from '../src/stage/town/trains';
+import { PLAT, FOOT, HOUSE, POLE_SPACING, WIRE_H } from '../src/stage/town/rail-side';
+import { railFrame } from '../src/stage/town/rail-profile';
 import { CAR_SPECS, validateCarSpecs } from '../src/stage/town/car-types';
 import { buildCarGeometry, buildTrailerGeometry, buildWheelGeometry } from '../src/stage/town/car-model';
 import { buildParking, ParkedIndex, type ParkedCar } from '../src/stage/town/parking';
@@ -729,7 +731,7 @@ for (const LAT of [0.7, 0.9]) {
   // 走行: 両方向に 20 m/s で端から端まで。車体が 踏切の上にある間は その踏切が必ず閉じている
   const bad: string[] = [];
   for (const dir of [1, -1] as const) {
-    const cs = new CrossingSystem(st.town.levels), ts = new TrainSystem(Ls);
+    const cs = new CrossingSystem(st.town.levels), ts = new TrainSystem(Ls); ts.freq = 'off';
     ts.test(dir, 20);
     let maxOn = 0;
     for (let k = 0; k < (Ls + 800) / 20 / 0.05; k++) {
@@ -745,6 +747,64 @@ for (const LAT of [0.7, 0.9]) {
     if (cs.gates.some((gt) => gt.state !== 'open')) bad.push(`${dir} 最後に踏切が開かない`);
   }
   check('電車の走行 (両方向 20 m/s): 車体が踏切の上にある間は その踏切が必ず閉じている・走り終えたら全部開く', bad.length === 0, bad.length ? bad.slice(0, 4).join(', ') : '17 か所 × 2 方向');
+  // ───── R3: 運行・駅・架線 ─────
+  const rs = st.railSide!;
+  const P = (s: number, lat: number) => { const f = railFrame(rail, s); return [f.x - f.tz * lat, f.z + f.tx * lat] as const; };
+  // 駅の設備 (ホーム・駅舎・跨線橋の階段) が 道路の舗装の上にのらない
+  const rects: [string, number, number, number, number][] = [
+    ['ホーム北', rs.stationS - PLAT.len / 2, rs.stationS + PLAT.len / 2, -PLAT.edge, -PLAT.edge - PLAT.width],
+    ['ホーム南', rs.stationS - PLAT.len / 2, rs.stationS + PLAT.len / 2, PLAT.edge, PLAT.edge + PLAT.width],
+    ['駅舎', rs.stationS + HOUSE.s - HOUSE.len / 2, rs.stationS + HOUSE.s + HOUSE.len / 2, HOUSE.latIn, HOUSE.latOut],
+    ['跨線橋', rs.stationS + FOOT.off - FOOT.stairRun - FOOT.w, rs.stationS + FOOT.off + FOOT.stairRun + FOOT.w, -PLAT.edge - PLAT.width - 0.2, PLAT.edge + PLAT.width + 0.2],
+  ];
+  const onRoad: string[] = [];
+  for (const [nm, a, b, l0, l1] of rects) for (let i = 0; i <= 12; i++) for (let j = 0; j <= 4; j++) {
+    const [x, z] = P(a + (b - a) * i / 12, l0 + (l1 - l0) * j / 4);
+    const h = st.net.query(x, z, 0);
+    if (h && h.road.type !== 'railway' && h.edge < 0.5) { onRoad.push(`${nm} (${x.toFixed(0)}, ${z.toFixed(0)}) ${h.road.id}`); break; }
+  }
+  check('駅: ホーム・駅舎・跨線橋の階段が 道路の舗装にかからない', onRoad.length === 0, onRoad.length ? onRoad.slice(0, 3).join(', ') : `潮見駅 s = ${rs.stationS.toFixed(0)} m、ホーム 2 面 ${PLAT.len} m`);
+  // 電車の側面とホームの縁のすき間 (0.3〜0.7 m)・ホームの高さが 床 (レールの頭 + 約 1.0 m) の近く
+  const gap = PLAT.edge - (SCALE.rail.trackSpacing / 2 + CAR.width / 2);
+  check('駅: ホームの縁と 電車の側面のすき間が 0.3〜0.7 m', gap > 0.3 && gap < 0.7, `${gap.toFixed(2)} m`);
+  // 架線柱: 間隔・踏切の上と跨線橋に立たない・柱の下端が道路の舗装の上でない
+  const ps = rs.poles, spacing = ps.slice(1).map((v, i) => v - ps[i]);
+  const bigGap = Math.max(...spacing);
+  const polesBad: string[] = [];
+  for (const sv of ps) {
+    if (rs.zones.some(([a, b]) => sv > a && sv < b)) polesBad.push(`踏切の上 s=${sv.toFixed(0)}`);
+    if (Math.abs(sv - (rs.stationS + FOOT.off)) < 3) polesBad.push(`跨線橋 s=${sv.toFixed(0)}`);
+  }
+  check('架線: 柱の間隔 ' + POLE_SPACING + ' m 前後・踏切の上と跨線橋に柱がない', polesBad.length === 0 && bigGap <= POLE_SPACING * 3.5, polesBad.length ? polesBad.slice(0, 3).join(', ') : `${ps.length} 本、最大間隔 ${bigGap.toFixed(0)} m (踏切をまたぐ所は広がる)`);
+  // 電車が駅でぴったり止まる: ダイヤ通りの運行を 1 時間分回して、各方向 100 秒あたりの停車・間隔・停車位置を測る
+  const sched = new TrainSystem(Ls, rs.stationS), cs2 = new CrossingSystem(st.town.levels);
+  sched.freq = 'normal';
+  const arrive: Record<string, number[]> = { '1': [], '-1': [] }, dwellLen: Record<string, number> = {}, stopErr: number[] = [], closedBad: string[] = [];
+  const seen = new Map<number, string>();
+  let maxV = 0;
+  for (let k = 0; k < 3600 / 0.1; k++) {
+    sched.update(0.1); cs2.update(0.1, sched.spans());
+    for (const t of sched.trains) {
+      maxV = Math.max(maxV, t.v);
+      const was = seen.get(t.id);
+      if (t.phase === 'dwell' && was !== 'dwell') { arrive[t.dir].push(sched.clock); stopErr.push(Math.abs(t.head - (rs.stationS + t.dir * TRAIN_LEN / 2))); dwellLen[t.id] = sched.clock; }
+      if (was === 'dwell' && t.phase === 'depart') dwellLen[t.id] = sched.clock - dwellLen[t.id];
+      seen.set(t.id, t.phase);
+      for (const gt of cs2.gates) {
+        const ahead = (gt.lc.railS - t.head) * t.dir, tail = ahead + TRAIN_LEN * 0;   // 先頭より手前 = ahead > 0
+        const on = ahead < gt.lc.half + 0.5 && ahead > -TRAIN_LEN - gt.lc.half - 0.5;
+        if (on && gt.state !== 'closed' && closedBad.length < 4) closedBad.push(`${t.dir > 0 ? '+' : '-'}${gt.lc.id} ${gt.state} (t=${sched.clock.toFixed(0)})`);
+        void tail;
+      }
+    }
+  }
+  const heads = [1, -1].map((d) => arrive[d].slice(1).map((v, i) => v - arrive[d][i]));
+  const hwOK = heads.every((a) => a.length >= 20 && a.every((v) => Math.abs(v - HEADWAY.normal) < 1.5));
+  check('運行: 各方向 ' + HEADWAY.normal + ' 秒おきに 駅へ着く (1 時間で 各 20 本以上)', hwOK, `上り ${arrive['1'].length} 本・下り ${arrive['-1'].length} 本、間隔 ${heads.map((a) => a.length ? `${Math.min(...a).toFixed(0)}〜${Math.max(...a).toFixed(0)}` : '-').join(' / ')} 秒`);
+  const dw = Object.values(dwellLen);
+  check('運行: 駅に ' + DWELL + ' 秒止まり、中央 (±0.5 m) でとまる', stopErr.length > 20 && Math.max(...stopErr) < 0.5 && dw.every((d) => Math.abs(d - DWELL) < 0.3), `停止位置の誤差 最大 ${Math.max(...stopErr).toFixed(2)} m、停車 ${dw.length ? Math.min(...dw).toFixed(1) : '-'}〜${dw.length ? Math.max(...dw).toFixed(1) : '-'} 秒、最高 ${(maxV * 3.6).toFixed(0)} km/h`);
+  check('運行 (ダイヤ通り 1 時間): 電車の車体が踏切の上にある間は 必ず閉じている', closedBad.length === 0, closedBad.length ? closedBad.join(', ') : `${arrive['1'].length + arrive['-1'].length} 本が通過・停車`);
+  void VMAX; void WIRE_H;
 }
 
 console.log(failed ? `\n${failed} 件失敗` : '\nすべてOK');

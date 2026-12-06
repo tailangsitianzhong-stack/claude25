@@ -123,7 +123,7 @@ const quality = new QualityManager((t) => {
   mirrorRT.setSize(t.mirrorW, h);
   world.applyQuality(t);
   updatePixelRatio();
-  if (town) town.traffic.maxAgents = trafficCount();
+  if (town) { town.traffic.maxAgents = trafficCount(); town.trains.freq = settings.trains; }
   if (trafficScene) trafficScene.parkDist = t.drawDist <= 750 ? 150 : t.drawDist <= 1100 ? 210 : 260;
 }, isTouch);
 
@@ -265,6 +265,7 @@ document.querySelectorAll<HTMLElement>('.seg').forEach((seg) => {
     saveSettings(settings);
     if (key === 'mode' || key === 'course') needsReset = true;
     if (key === 'traffic' && town) town.traffic.maxAgents = trafficCount();
+    if (key === 'trains' && town) town.trains.freq = settings.trains;
     if (key === 'stage') {
       // ステージは作り直しが重いので、読み込み直す
       $('loading').style.display = 'flex';
@@ -546,7 +547,7 @@ function frame(now: number) {
   camera.updateMatrixWorld(true);
   camera.getWorldPosition(camWorld);
   world.update(carRoot.position, fx, fz, camWorld);
-  if (minimap && frameCounter % 2 === 0) minimap.draw(car.x, car.z, car.heading, car.speed);
+  if (minimap && frameCounter % 2 === 0) minimap.draw(car.x, car.z, car.heading, car.speed, town?.trains.trains);
   if (tier.shadows) renderer.shadowMap.needsUpdate = true;
 
   // ミラー: 視界に入っている時だけ、ティアの間隔で描く
