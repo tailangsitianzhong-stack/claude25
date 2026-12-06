@@ -14,11 +14,11 @@ import { TownStage } from '../src/stage/town/index';
 import { newGround } from '../src/stage/stage';
 import { StanceFollower, wheelGaps } from '../src/stage/stance';
 import { padContains, padH } from '../src/stage/town/sites';
-import { KIND_SIZE, TrafficSim, laneCount, type Agent } from '../src/stage/town/traffic';
+import { KIND_SIZE, TrafficSim, agentBoxes, laneCount, type Agent } from '../src/stage/town/traffic';
 import { TougeAttack, tougeCourses } from '../src/stage/town/touge';
 import { CAR_SPECS, validateCarSpecs } from '../src/stage/town/car-types';
-import { buildCarGeometry, buildWheelGeometry } from '../src/stage/town/car-model';
-import { type ParkedCar } from '../src/stage/town/parking';
+import { buildCarGeometry, buildTrailerGeometry, buildWheelGeometry } from '../src/stage/town/car-model';
+import { buildParking, ParkedIndex, type ParkedCar } from '../src/stage/town/parking';
 
 let failed = 0;
 function check(name: string, ok: boolean, detail: string) {
@@ -362,9 +362,12 @@ for (const LAT of [0.7, 0.9]) {
   }
   check('交通: IC のランプが道路網につながっている', icMoves.length === 0, icMoves.length ? icMoves.join(', ') : `${st.layout.interchanges.length} か所 × 4 本`);
   // 自車のいない街で 4 か所 × 3 分ずつ動かす: 重なり・信号無視・動けない車
-  const obb = (a: Agent, b: Agent) => {
-    const box = (c: Agent) => { const L = KIND_SIZE[c.kind][0] / 2 * 0.85, W = KIND_SIZE[c.kind][1] / 2 * 0.85, fx = -Math.sin(c.heading), fz = -Math.cos(c.heading); return { L, W, ax: [[fx, fz], [-fz, fx]] }; };
-    const A = box(a), B = box(b), dx = b.x - a.x, dz = b.z - a.z;
+  // 当たりの箱 (中心・向き・半分の長さと幅) どうしの重なり。箱は 85 % に縮めて見る
+  type Box = { x: number; z: number; L: number; W: number; ax: number[][] };
+  const mk = (x: number, z: number, h: number, hl: number, hw: number, k = 0.85): Box => { const fx = -Math.sin(h), fz = -Math.cos(h); return { x, z, L: hl * k, W: hw * k, ax: [[fx, fz], [-fz, fx]] }; };
+  const boxes = (c: Agent) => { const out: Box[] = []; agentBoxes(c, (x, z, h, hl, hw) => out.push(mk(x, z, h, hl, hw))); return out; };
+  const sat = (A: Box, B: Box) => {
+    const dx = B.x - A.x, dz = B.z - A.z;
     for (const [ux, uz] of [...A.ax, ...B.ax]) {
       const ra = A.L * Math.abs(A.ax[0][0] * ux + A.ax[0][1] * uz) + A.W * Math.abs(A.ax[1][0] * ux + A.ax[1][1] * uz);
       const rb = B.L * Math.abs(B.ax[0][0] * ux + B.ax[0][1] * uz) + B.W * Math.abs(B.ax[1][0] * ux + B.ax[1][1] * uz);
@@ -372,15 +375,23 @@ for (const LAT of [0.7, 0.9]) {
     }
     return true;
   };
+  const obb = (a: Agent, b: Agent) => { const A = boxes(a), B = boxes(b); return A.some((p) => B.some((q) => sat(p, q))); };
   const tr0 = Date.now();
   let overlaps = 0, stuckMax = 0, entered = 0, red = 0, vSum = 0, vN = 0, heavyFast = 0;
+  let parkHit = 0, pulledOut = 0, pulledIn = 0, busStops = 0, busOff = 0, artMax = 0;
+  const parkAt: string[] = [];
   const seen = new Set<number>(), kindN = CAR_SPECS.map(() => 0), kindV = CAR_SPECS.map(() => [0, 0]);
   const ovAt: string[] = [];
-  for (const [px, pz, seed] of [[0, 400, 1], [0, 1300, 2], [-1250, 1500, 3], [400, -700, 4], [0, 400, 5], [0, 1300, 6], [-1250, 1500, 7], [1300, 1400, 8]]) {
+  // 8 場面 + 街なか (バス停のそば) 4 場面
+  const cityAt = [0, 1, 2, 3].map((i) => { const b = st.busStops[Math.floor((i + 0.5) * st.busStops.length / 4)]; return [b.x, b.z, 9 + i]; });
+  for (const [px, pz, seed] of [[0, 400, 1], [0, 1300, 2], [-1250, 1500, 3], [400, -700, 4], [0, 400, 5], [0, 1300, 6], [-1250, 1500, 7], [1300, 1400, 8], ...cityAt]) {
     const sim = new TrafficSim(g, seed);
     sim.maxAgents = 84;
+    // 路上駐車 (発進・駐車) とバス停
+    const parked = new ParkedIndex(buildParking(net, g, st.busStops));
+    sim.attachCurb(parked, st.busStops);
     for (const n of g.nodes) n.occupants.clear();
-    const y = (net.query(px, pz, 4.5)?.h ?? 0) + 60;      // 自車は道路の上にいない扱い
+    const y = (net.query(px, pz, 4.5)?.h ?? 0) + 30;      // 自車は道路の上にいない扱い
     const pl = { x: px, z: pz, y, vx: 0, vz: 0, heading: 0 };
     const s0 = { ...sim.stats };
     let t = 1000;
@@ -393,19 +404,32 @@ for (const LAT of [0.7, 0.9]) {
         if (!seen.has(seed * 100000 + A[i].id)) { seen.add(seed * 100000 + A[i].id); kindN[A[i].kind]++; }
         if (A[i].road.type === 'expressway' && A[i].v > 5) { kindV[A[i].kind][0] += A[i].v; kindV[A[i].kind][1]++; }
         if (CAR_SPECS[A[i].kind].heavy && A[i].road.type === 'expressway' && !A[i].turn && laneCount(A[i].road) >= 3 && A[i].lane >= laneCount(A[i].road) - 1) heavyFast++;
+        const sp = CAR_SPECS[A[i].kind];
+        if (sp.bus && !A[i].turn && !['avenue', 'arterial', 'collector'].includes(A[i].road.type) && Math.hypot(A[i].x - px, A[i].z - pz) > 80) busOff++;
+        if (A[i].art) { let d = A[i].heading - A[i].art!.heading; d = Math.abs(Math.atan2(Math.sin(d), Math.cos(d))); artMax = Math.max(artMax, d); }
+        // 走っている車と路上駐車の重なり
+        const bi = boxes(A[i]);
+        parked.near(A[i].x, A[i].z, 20, (c) => {
+          if (Math.abs(c.y - A[i].y) > 3 || Math.hypot(c.x - A[i].x, c.z - A[i].z) > 20) return;
+          const pb = mk(c.x, c.z, c.heading, KIND_SIZE[c.kind][0] / 2, KIND_SIZE[c.kind][1] / 2);
+          if (bi.some((q) => sat(q, pb))) { parkHit++; if (parkAt.length < 4) parkAt.push(`${CAR_SPECS[A[i].kind].id}${A[i].curb ? '/' + A[i].curb!.phase : ''}@${A[i].road.id}`); }
+        });
         for (let j = i + 1; j < A.length; j++) {
           const a = A[i], b = A[j];
-          if (Math.abs(a.y - b.y) > 3 || Math.hypot(a.x - b.x, a.z - b.z) > 12 || !obb(a, b)) continue;
+          if (Math.abs(a.y - b.y) > 3 || Math.hypot(a.x - b.x, a.z - b.z) > 30 || !obb(a, b)) continue;
           overlaps++; if (ovAt.length < 4) ovAt.push(`${a.road.id}/${b.road.id}`);
         }
       }
     }
     entered += sim.stats.entered - s0.entered; red += sim.stats.redRun - s0.redRun;
+    pulledOut += sim.stats.pulledOut; pulledIn += sim.stats.pulledIn; busStops += sim.stats.busStops;
   }
   for (const n of g.nodes) n.occupants.clear();
-  check('交通: 車種が 14 車種とも出る、大型寄りは追い越し車線に入らない', kindN.every((n) => n >= 3) && heavyFast === 0,
-    `出た台数 ${CAR_SPECS.map((c, i) => `${c.name} ${kindN[i]}`).join(' / ')}、大型寄りが追い越し車線にいた回数 ${heavyFast}`);
-  check('交通: 街・IC の 8 場面 × 3 分の模擬 (84 台)', overlaps === 0 && red === 0 && stuckMax < 90 && entered > 500,
+  check(`交通: 車種が ${CAR_SPECS.length} 車種とも出る、大型寄りは追い越し車線に入らない、バスは幹線だけ`, kindN.every((n) => n >= 3) && heavyFast === 0 && busOff === 0,
+    `出た台数 ${CAR_SPECS.map((c, i) => `${c.name} ${kindN[i]}`).join(' / ')}、大型寄りが追い越し車線にいた回数 ${heavyFast}、幹線の外のバス ${busOff}`);
+  check('交通: 路上駐車の発進・空いた枠への駐車・バス停、走る車と駐車の重なりなし', parkHit === 0 && pulledOut > 20 && pulledIn > 10 && busStops >= 5 && artMax < 0.9,
+    `発進 ${pulledOut} 回、駐車 ${pulledIn} 回、バス停に停車 ${busStops} 回、走る車と駐車の重なり ${parkHit}${parkAt.length ? ' (' + parkAt.join(' ') + ')' : ''}、トレーラーの折れ角 最大 ${(artMax * 57.3).toFixed(0)}°`);
+  check('交通: 街・IC の 12 場面 × 3 分の模擬 (84 台)', overlaps === 0 && red === 0 && stuckMax < 90 && entered > 500,
     `交差点の通過 ${entered} 回、車どうしの重なり ${overlaps}${ovAt.length ? ' (' + ovAt.join(' ') + ')' : ''}、赤信号で進入 ${red}、最長の停止 ${stuckMax.toFixed(0)}s、平均 ${(vSum / Math.max(1, vN) * 3.6).toFixed(0)}km/h (計算 ${((Date.now() - tr0) / 1000).toFixed(1)}s)`);
 }
 
@@ -446,6 +470,23 @@ for (const LAT of [0.7, 0.9]) {
   check('路上駐車: 交差点・ほかの道路・走行車線を避け、重ならない', list.length > 100 && bad.length === 0, bad.length ? bad.join(', ') : `${list.length} 台 (${Object.entries(byType).map(([k, v]) => `${k} ${v}`).join(' / ')}、14 車種のうち ${new Set(list.map((c) => c.kind)).size} 種)`);
 }
 
+// ---- バス停 ----
+{
+  const g = st.traffic.g, bad: string[] = [];
+  for (const b of st.busStops) {
+    const r = b.road;
+    for (const n of g.nodes) if (Math.hypot(n.x - b.x, n.z - b.z) < n.r + 15) { bad.push(`交差点の近く ${r.id}`); break; }
+    // 標柱は舗装の外 (歩道)、バスの止まる位置は走行車線の外へ寄っている
+    const e = net.nearest(b.x, b.z, b.y);
+    if (e.r === r && e.d < r.hw + 0.2) bad.push(`標柱が車道 ${r.id}`);
+    const sec = r.sec, inner = sec.median / 2 + sec.innerShoulder + sec.lanesPerSide * sec.laneWidth;
+    if (Math.abs(b.lat) - 2.485 / 2 < inner - 0.5 || Math.abs(b.lat) + 2.485 / 2 > r.hw) bad.push(`バスの止まる位置 ${r.id}`);
+    // 止まる所の前後に路上駐車がない
+    for (const c of st.parked.list) if (c.road === r && Math.sign(c.off) === Math.sign(b.lat) && Math.abs(c.s - b.s) < 10.43 / 2 + KIND_SIZE[c.kind][0] / 2 + 8) { bad.push(`駐車と重なる ${r.id}`); break; }
+  }
+  check('バス停: 交差点から離れ、標柱は歩道、止まる所に駐車がない', st.busStops.length >= 12 && bad.length === 0, bad.length ? bad.slice(0, 6).join(', ') : `${st.busStops.length} か所 (待合所つき ${st.busStops.filter((b) => b.shelter).length})`);
+}
+
 // ---- 車種表 (ほかの車の寸法とシルエット) ----
 {
   const bad = validateCarSpecs();
@@ -473,8 +514,13 @@ for (const LAT of [0.7, 0.9]) {
       if (lod === 0) info.push(`${c.name} ${(p.length / 9).toFixed(0)}`);
     }
   }
+  for (const c of CAR_SPECS) if (c.trailer) for (const lod of [0, 1, 2] as const) {
+    const g = buildTrailerGeometry(c, lod); g.computeBoundingBox();
+    const b = g.boundingBox!, L = b.max.z - b.min.z, W = b.max.x - b.min.x, t = c.trailer;
+    if (Math.abs(L - t.len) > 0.06 || Math.abs(b.max.y - t.top) > 0.03 || W > c.W + 0.08 || b.min.y < -0.005) bad.push(`${c.id} トレーラー LOD${lod}: ${L.toFixed(2)}×${W.toFixed(2)}×${b.max.y.toFixed(2)}`);
+  }
   const w0 = buildWheelGeometry(0).getAttribute('position').count / 3;
-  check('車体: 生成した形が車種表の全長・全高・全幅と一致 (ルーフレール・行灯は +17cm まで)、地面の下に出ない', bad.length === 0, bad.length ? bad.slice(0, 8).join(', ') : `14 車種 × 3 段階 / 近くの三角形 最大 ${triMax} (タイヤ 1 本 ${w0})`);
+  check('車体: 生成した形が車種表の全長・全高・全幅と一致 (ルーフレール・行灯は +17cm まで)、地面の下に出ない', bad.length === 0, bad.length ? bad.slice(0, 8).join(', ') : `${CAR_SPECS.length} 車種 × 3 段階 + トレーラー / 近くの三角形 最大 ${triMax} (タイヤ 1 本 ${w0})`);
 }
 
 // ---- 峠アタック (M3) ----

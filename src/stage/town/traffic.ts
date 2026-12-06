@@ -18,13 +18,24 @@
  *  - 自車 (プレイヤー) も「前の車」と「交差点の中の車」として見る。ぶつけられた車はしばらく止まる。
  *
  * ■ 出し入れ
- *  - 自車のまわり 180〜550 m の道路に、見えない所から湧かせ、650 m より遠くなったら消す (台数は画質で決める)。
+ *  - 自車のまわり 55〜450 m の道路に、見えない所から湧かせ、520 m より遠くなったら消す (台数は画質で決める)。
  *  - 行き止まり (地図の端のトンネルの奥) に着いた車と、長く動けない遠くの車は消す。
+ *
+ * ■ 路肩 (curb): 路上駐車の発進・空いた所への駐車・バス停
+ *  - 発進: 自車の近くの路上駐車を ときどき走る車に変える。右のウインカーを出し、後ろから来る車が途切れるまで待ってから、
+ *    切れ角をつけて (速さに比例した横の動き) 走行車線へ出る。前に 5.5 m 以上あいている車だけ。
+ *  - 駐車: 走行車線の車が、前方の空いた枠 (後ろが 5.5 m 以上あいている) へ 左のウインカーで寄って止まり、路上駐車に戻る。
+ *  - バス: 幹線の路肩のバス停の 25〜80 m 手前で寄せ、8〜16 秒止まり、発進は同じく後ろを待つ。
+ *  - 路肩で止まっている車は、後ろの車の「前の車」にならない (横の位置で見る)。
+ *
+ * ■ 大型トレーラー: 走る点はトラクタ (前の車) の中心。トレーラーはキングピンに引かれて ついて行く
+ *    (後ろの車軸は横へ滑らない = 曲がる時は内側を通る)。前の車・後ろの車との距離は 連結した全体の前端・後端で見る。
  */
 import { LEVEL_SEP, type Road, type RoadNetwork } from '../roads';
 import { segProject } from '../geom';
 import { signalPhase } from './signals';
-import { CAR_SPECS, type CarSpec } from './car-types';
+import { CAR_SPECS, comboSize, type CarSpec } from './car-types';
+import type { BusStop, ParkedCar, ParkedIndex } from './parking';
 
 export type Turn = 'S' | 'L' | 'R';
 
@@ -44,8 +55,13 @@ export interface TNode {
 
 /** 車種 = CAR_SPECS の番号 */
 export type CarKind = number;
-/** 車種ごとの 全長・全幅・全高 */
-export const KIND_SIZE: [number, number, number][] = CAR_SPECS.map((c) => [c.L, c.W, c.H]);
+/** 車種ごとの 全長・全幅・全高 (トレーラーは連結した全体) */
+export const KIND_SIZE: [number, number, number][] = CAR_SPECS.map((c) => { const k = comboSize(c); return [k.L, c.W, k.H]; });
+/** 走る点 (車の中心、トレーラーはトラクタの中心) から 前端・後端まで */
+export const KIND_FRONT = CAR_SPECS.map((c) => c.L / 2);
+export const KIND_BACK = CAR_SPECS.map((c) => comboSize(c).L - c.L / 2);
+/** バスが走る道路 */
+const BUS_ROADS = new Set(['avenue', 'arterial', 'collector']);
 /** 走らせる車種 (すべて) */
 export const ENABLED_KINDS = CAR_SPECS.map((_, i) => i);
 /** 道路の種類 → 車種表の出やすさの区分 */
@@ -82,6 +98,21 @@ export interface Agent {
   crashT: number; stuckT: number; laneT: number;
   x: number; y: number; z: number; heading: number; pitch: number; roll: number;
   dead: boolean;
+  /** 横へ動く速さ [m/s] (車線変更・路肩への出入り。向きを少し傾ける) */
+  slip: number;
+  /** 路肩への出入り */
+  curb: Curb | null;
+  /** トレーラー: 後ろの車軸の点 (ax, az) と トレーラーの姿勢 */
+  art: { ax: number; az: number; x: number; y: number; z: number; heading: number; pitch: number; roll: number } | null;
+}
+/** 路肩: in = 寄せる (s, lat へ) / stop = バス停で止まる / wait = 発進の前に後ろを待つ / out = 走行車線へ出る */
+export interface Curb { phase: 'in' | 'stop' | 'wait' | 'out'; s: number; lat: number; t: number; waitT: number; slot: ParkedCar | null; stop: BusStop | null }
+
+/** 当たり判定の箱 (普通の車は1つ、トレーラーは トラクタとトレーラーの2つ)。中心・向き・半分の長さ・半分の幅 */
+export function agentBoxes(a: Agent, cb: (x: number, z: number, heading: number, hl: number, hw: number) => void) {
+  const c = CAR_SPECS[a.kind];
+  cb(a.x, a.z, a.heading, c.L / 2, c.W / 2);
+  if (c.trailer && a.art) cb(a.art.x, a.art.z, a.art.heading, c.trailer.len / 2, c.W / 2);
 }
 
 export interface PlayerState { x: number; z: number; y: number; vx: number; vz: number; heading: number }
@@ -294,9 +325,20 @@ export class TrafficSim {
   maxAgents = 36;
   /** 交通を止める道路 (峠アタックの区間など) */
   closed = new Set<Road>();
-  stats = { spawned: 0, despawned: 0, entered: 0, redRun: 0 };
+  stats = { spawned: 0, despawned: 0, entered: 0, redRun: 0, pulledOut: 0, pulledIn: 0, busStops: 0 };
   private slotGrid = new Map<string, number[]>();
   private t = 0;
+  /** 路上駐車とバス停 (attachCurb で渡す。なければ路肩の出入りはしない) */
+  private parked: ParkedIndex | null = null;
+  private stopsByRoad = new Map<Road, BusStop[]>();
+  private stopBusy = new Map<BusStop, Agent>();
+  private claimed = new Set<ParkedCar>();
+  private curbT = 0;
+
+  attachCurb(parked: ParkedIndex | null, stops: BusStop[]) {
+    this.parked = parked; this.stopsByRoad.clear(); this.stopBusy.clear(); this.claimed.clear();
+    for (const st of stops) { const l = this.stopsByRoad.get(st.road) ?? []; l.push(st); this.stopsByRoad.set(st.road, l); }
+  }
 
   constructor(readonly g: TrafficGraph, seed = 12345) {
     let a = seed;
@@ -312,22 +354,28 @@ export class TrafficSim {
       for (const a of this.agents) this.step(a, h, t, player);
     }
     this.agents = this.agents.filter((a) => !a.dead);
-    if (player) this.manage(player, visible);
+    if (player) this.manage(player, visible, dt);
   }
 
   // ------------------------------------------------------------------ 出し入れ
-  private manage(p: PlayerState, visible: (x: number, y: number, z: number) => boolean) {
+  private manage(p: PlayerState, visible: (x: number, y: number, z: number) => boolean, dt: number) {
     for (const a of this.agents) {
       const d = Math.hypot(a.x - p.x, a.z - p.z);
       if (d > 520 || (a.stuckT > 25 && d > 120 && !visible(a.x, a.y + 1, a.z)) || this.closed.has(a.road)) this.kill(a);
+      // 幹線から出てしまったバス (行き止まりの先など) は 見えない所で消す
+      else if (!a.turn && CAR_SPECS[a.kind].bus && !BUS_ROADS.has(a.road.type) && d > 80 && !visible(a.x, a.y + 1, a.z)) this.kill(a);
     }
     this.agents = this.agents.filter((a) => !a.dead);
     for (let tries = 0; tries < 12 && this.agents.length < this.maxAgents; tries++) this.trySpawn(p, visible);
+    if (this.parked) this.curbManage(p, visible, dt);
   }
 
-  private kill(a: Agent) {
-    a.dead = true; this.stats.despawned++;
+  private kill(a: Agent, quiet = false) {
+    a.dead = true; if (!quiet) this.stats.despawned++;
     for (const n of this.g.nodes) n.occupants.delete(a);
+    const cb = a.curb;
+    if (cb?.stop && this.stopBusy.get(cb.stop) === a) this.stopBusy.delete(cb.stop);
+    if (cb?.slot) this.claimed.delete(cb.slot);
   }
 
   private trySpawn(p: PlayerState, visible: (x: number, y: number, z: number) => boolean) {
@@ -348,20 +396,25 @@ export class TrafficSim {
     const s = sl.s + (this.rnd() - 0.5) * 30;
     const dir: 1 | -1 = r.sec.oneWay ? 1 : this.rnd() < 0.5 ? 1 : -1;
     const cls = mixClass(r.type), kind: CarKind = pickW(this.kinds, (k) => CAR_SPECS[k].mix[cls], this.rnd()), spec = CAR_SPECS[kind];
+    if (spec.bus && !BUS_ROADS.has(r.type)) return;
+    if (spec.trailer && r.type !== 'expressway') return;
     const nL = laneCount(r), lane = Math.min(Math.floor(this.rnd() * nL), spec.heavy && r.type === 'expressway' ? Math.max(0, nL - 2) : nL - 1);
     const off = laneOffset(r, dir, lane), q = pointAt(r, s, off);
     if (Math.abs(q.y - p.y) < 30 && visible(q.x, q.y + 1, q.z) && d < 380) return;
     // 交差点の中や近くの車のそばには置かない
     for (const n of this.g.nodes) if (Math.hypot(n.x - q.x, n.z - q.z) < n.r + 8 && Math.abs(n.y - q.y) < LEVEL_SEP) return;
     for (const ap of this.g.approachesAhead(r, dir)) if ((s - ap.stopS) * dir > -10 && (s - ap.s) * dir < 10) return;
-    for (const o of this.agents) if (Math.hypot(o.x - q.x, o.z - q.z) < 30 && Math.abs(o.y - q.y) < LEVEL_SEP) return;
+    for (const o of this.agents) {
+      if (Math.abs(o.y - q.y) > LEVEL_SEP) continue;
+      if (Math.hypot(o.x - q.x, o.z - q.z) < 30 + (spec.trailer ? 14 : 0) || (o.art && Math.hypot(o.art.x - q.x, o.art.z - q.z) < 26)) return;
+    }
     const vf = spec.vf * (0.93 + this.rnd() * 0.14), v0 = roadV(r) * vf;
     const color = pickW(spec.paints, (p) => p[1], this.rnd())[0];
     const a: Agent = {
       id: this.nextId++, kind, color, odo: 0,
       road: r, dir, lane, s, v: Math.min(v0, this.g.vmax.get(r)![q.i]) * 0.85, off, i: q.i,
       turn: null, through: null, next: null, stopped: false, v0, vf, accel: 0, brake: 0, crashT: 0, stuckT: 0, laneT: this.rnd() * 4,
-      x: q.x, y: q.y, z: q.z, heading: 0, pitch: 0, roll: 0, dead: false,
+      x: q.x, y: q.y, z: q.z, heading: 0, pitch: 0, roll: 0, dead: false, slip: 0, curb: null, art: null,
     };
     this.pose(a);
     this.agents.push(a); this.stats.spawned++;
@@ -371,7 +424,10 @@ export class TrafficSim {
   private step(a: Agent, dt: number, t: number, p: PlayerState | null) {
     if (a.dead) return;
     if (a.crashT > 0) { a.crashT -= dt; a.v = Math.max(0, a.v - 9 * dt); a.brake = 1; this.advance(a, dt); return; }
+    const cb = a.curb;
+    if (cb && (cb.phase === 'stop' || cb.phase === 'wait')) { this.curbHold(a, cb, dt, p); return; }
     if (!a.turn) this.plan(a);
+    if (!a.turn && !cb && CAR_SPECS[a.kind].bus && a.lane === 0) this.busStopAhead(a);
     // 望む速度: 人ごとの速度、カーブの手前の減速
     let vWant = a.v0;
     if (a.road.type === 'expressway') vWant *= [1, 1.07, 1.14][Math.min(2, a.lane)] ?? 1;
@@ -393,7 +449,9 @@ export class TrafficSim {
     // 前の障害物 (車・止まる位置) までの距離と、その速度
     let gap = Infinity, vLead = 0;
     const lead = (g: number, v: number) => { if (g < gap) { gap = g; vLead = v; } };
-    const half = KIND_SIZE[a.kind][0] / 2;
+    const half = KIND_FRONT[a.kind];
+    // 路肩へ寄せる車: 止まる位置を前の障害物として見る (IDM の最小車間 s0 の分だけ先に置く)
+    if (a.curb?.phase === 'in') { const d = (a.curb.s - a.s) * a.dir; lead(Math.max(0.05, d + 2.2), 0); vWant = Math.min(vWant, 9); }
     if (!a.turn) {
       // 止まる位置 (信号・一時停止・合流待ち)
       if (a.next && !this.canEnter(a, a.next.move, t, p, false)) lead((a.next.app.stopS - a.s) * a.dir - half, 0);
@@ -403,7 +461,7 @@ export class TrafficSim {
     for (const o of this.agents) {
       if (o === a || o.dead) continue;
       if (Math.abs(o.y - a.y) > LEVEL_SEP) continue;
-      const oh = KIND_SIZE[o.kind][0] / 2;
+      const oh = KIND_BACK[o.kind];
       // 合流してくる車: 外側車線の車は、合流の後半に入った車を前の車として見る (横に並んでいれば強く減速)
       const om = o.turn?.move;
       if (!a.turn && om && om.kind !== 'normal' && om.to.road === a.road && om.to.dir === a.dir && a.lane === o.turn!.laneOut) {
@@ -416,12 +474,14 @@ export class TrafficSim {
         const sEst = am.to.startS - o.dir * (a.turn!.len - a.turn!.u), dso = (o.s - sEst) * o.dir;
         if (dso > 0 && dso < 60) { lead(dso - half - oh, o.v); continue; }
       }
-      if (!a.turn && !o.turn && o.road === a.road && o.dir === a.dir && (o.lane === a.lane || Math.abs(o.off - laneOffset(a.road, a.dir, a.lane)) < 1.6)) {
+      // 同じ車線の前の車 (路肩に寄った車は横の位置で見る)
+      if (!a.turn && !o.turn && o.road === a.road && o.dir === a.dir && ((o.lane === a.lane && !o.curb) || Math.abs(o.off - laneOffset(a.road, a.dir, a.lane)) < 1.6)) {
         const ds = (o.s - a.s) * a.dir;
         if (ds > 0 && ds < 120) lead(ds - half - oh, o.v);
         continue;
       }
-      this.fan(a, o.x, o.z, o.heading, oh, o.v, lead);
+      this.fan(a, o.x, o.z, o.heading, KIND_FRONT[o.kind], o.v, lead, undefined, KIND_SIZE[o.kind][1] / 2);
+      if (o.art) this.fan(a, o.art.x, o.art.z, o.art.heading, CAR_SPECS[o.kind].trailer!.len / 2, o.v, lead, undefined, KIND_SIZE[o.kind][1] / 2);
     }
     if (p) this.fan(a, p.x, p.z, p.heading, 2.3, Math.hypot(p.vx, p.vz), lead, p.y);
     // IDM
@@ -452,17 +512,32 @@ export class TrafficSim {
   }
 
   /** 前方の扇形 (曲がる途中の車・自車・合流してくる車) */
-  private fan(a: Agent, x: number, z: number, heading: number, oh: number, ov: number, lead: (g: number, v: number) => void, y?: number) {
+  private fan(a: Agent, x: number, z: number, heading: number, oh: number, ov: number, lead: (g: number, v: number) => void, y?: number, ow = 1.0) {
     if (y !== undefined && Math.abs(y - a.y) > LEVEL_SEP) return;
-    const fx = -Math.sin(a.heading), fz = -Math.cos(a.heading);
+    const hd = a.turn ? a.heading : a.heading + Math.max(-0.6, Math.min(0.6, Math.atan2(a.slip * a.dir, Math.max(1, a.v))));          // 横の動きで傾けた分は戻す (道路の向き)
+    const fx = -Math.sin(hd), fz = -Math.cos(hd);
     const dx = x - a.x, dz = z - a.z, f = dx * fx + dz * fz;
     if (f <= 0 || f > LOOK_FAN) return;
     const l = Math.abs(dx * fz - dz * fx);
-    const w = KIND_SIZE[a.kind][1] / 2 + 1.1 + (a.turn ? 0.4 : 0);
-    if (l > w) return;
     const ofx = -Math.sin(heading), ofz = -Math.cos(heading), cos = fx * ofx + fz * ofz;
+    // 横の幅: 同じ向きの車は余裕をみて広く。向かい合う車は 両方の半分の幅 + 30 cm (曲がり終わりに 対向車線で止まっている車を前の車と見ない)
+    const w = cos < -0.5 ? KIND_SIZE[a.kind][1] / 2 + ow + 0.3 : KIND_SIZE[a.kind][1] / 2 + 1.1 + (a.turn ? 0.4 : 0);
+    if (l > w) return;
+    // 曲がっている途中: 向きの先ではなく、これから通る経路 (と出た先の車線) からの距離で見る
+    if (a.turn && this.turnPathDist(a, x, z) > KIND_SIZE[a.kind][1] / 2 + ow + 0.25) return;
     if (cos < -0.2 && f > 12) return;      // 遠くの対向車
-    lead(f - KIND_SIZE[a.kind][0] / 2 - oh * Math.max(0.5, Math.abs(cos)), Math.max(0, ov * cos));
+    lead(f - KIND_FRONT[a.kind] - oh * Math.max(0.5, Math.abs(cos)), Math.max(0, ov * cos));
+  }
+
+  /** 曲がる経路の残り (+ 出た先へ 25 m) から点までの距離 */
+  private turnPathDist(a: Agent, x: number, z: number) {
+    const tr = a.turn!, P = tr.pts, N = tr.cum.length - 1;
+    let q = 0; while (q < N - 1 && tr.cum[q + 1] < tr.u) q++;
+    let best = Infinity;
+    for (let k = q; k < N; k++) best = Math.min(best, segProject(x, z, P[k * 2], P[k * 2 + 1], P[k * 2 + 2], P[k * 2 + 3]).d);
+    const ex = P[N * 2] - P[N * 2 - 2], ez = P[N * 2 + 1] - P[N * 2 - 1], el = Math.hypot(ex, ez) || 1;
+    best = Math.min(best, segProject(x, z, P[N * 2], P[N * 2 + 1], P[N * 2] + (ex / el) * 25, P[N * 2 + 1] + (ez / el) * 25).d);
+    return best;
   }
 
   /** 次の交差点の動きを決める (まだ決めていなければ) */
@@ -472,8 +547,12 @@ export class TrafficSim {
     const list = this.g.approachesAhead(a.road, a.dir);
     for (const app of list) {
       if ((app.stopS - a.s) * a.dir < -0.5) continue;
-      const moves = (app.node.moves.get(app) ?? []).filter((m) => !this.closed.has(m.to.road));
+      let moves = (app.node.moves.get(app) ?? []).filter((m) => !this.closed.has(m.to.road));
       if (!moves.length) return;
+      const sp = CAR_SPECS[a.kind];
+      // バスは幹線だけ、トレーラーは本線をそのまま (分流しない)
+      if (sp.bus) { const b = moves.filter((m) => BUS_ROADS.has(m.to.road.type)); if (b.length) moves = b; }
+      if (sp.trailer) { const b = moves.filter((m) => m.through); const c = moves.filter((m) => m.kind !== 'diverge'); moves = b.length ? b : c.length ? c : moves; }
       // 直進 (同じ道路) を優先。高速の分流は 2 割、街の右左折は 3 割ほど
       const thr = moves.find((m) => m.through);
       let pick: Move;
@@ -497,7 +576,7 @@ export class TrafficSim {
       // 本線の外側車線のすき間: 合流の間 (いま → 合流点に着く時刻) に、本線の車と横に並ぶ瞬間があれば待つ
       const e = m.to, lane = 0, Lm = Math.max(0, dist) + (m.from.s - m.from.stopS) + 3, ac = CAR_SPECS[a.kind].accel * 1.5, T = (-a.v + Math.sqrt(a.v * a.v + 2 * ac * Lm)) / ac;       // 加速しながら合流点へ
       for (const o of this.agents) {
-        if (o === a || o.road !== e.road || o.dir !== e.dir || o.turn || (o.lane !== lane && Math.abs(o.off - laneOffset(e.road, e.dir, lane)) > 1.8)) continue;
+        if (o === a || o.road !== e.road || o.dir !== e.dir || o.turn || ((o.lane !== lane || o.curb) && Math.abs(o.off - laneOffset(e.road, e.dir, lane)) > 1.8)) continue;
         const dNow = (o.s - e.startS) * e.dir;
         const r0 = dNow + Lm, rT = dNow + o.v * T;          // 自分から見た相手の前後位置 (いま・合流点で)
         // 長く待った車は、少し狭いすき間でも入る (本線の後ろの車がブレーキで合わせる)
@@ -527,7 +606,7 @@ export class TrafficSim {
       for (const o of this.agents) {
         if (o === a || o.turn || o.road !== m.to.road || o.dir !== m.to.dir) continue;
         const ds = (o.s - m.to.startS) * m.to.dir;
-        if (ds > -3 && ds < KIND_SIZE[o.kind][0] / 2 + 4) return false;
+        if (ds > -3 && ds < KIND_BACK[o.kind] + 4) return false;
       }
       return true;
     }
@@ -537,17 +616,18 @@ export class TrafficSim {
       if ((p.x - a.x) * fx + (p.z - a.z) * fz > 0) return false;
     }
     // 出た先が詰まっていれば入らない (交差点の中で止まらない)
-    const half = KIND_SIZE[a.kind][0] / 2;
+    const half = KIND_FRONT[a.kind];
     if (!m.through || m.kind === 'normal') for (const o of this.agents) {
       if (o === a || o.turn || o.road !== m.to.road || o.dir !== m.to.dir) continue;
+      if (o.curb && Math.abs(o.off - laneOffset(o.road, o.dir, 0)) > 1.6) continue;
       const ds = (o.s - m.to.startS) * m.to.dir;
-      if (ds > -2 && ds < KIND_SIZE[o.kind][0] / 2 + half + 2.5 && o.v < 3) return false;
+      if (ds > -2 && ds < KIND_BACK[o.kind] + half + 2.5 && o.v < 3) return false;
     }
     // 交差点の中の他の車
     for (const o of n.occupants) {
       if (o === a || o.dead) continue;
       // 同じ流入から先に入った車がまだ近い
-      if (Math.hypot(o.x - a.x, o.z - a.z) < half + KIND_SIZE[o.kind][0] / 2 + 3 && o.v < 4) return false;
+      if (Math.hypot(o.x - a.x, o.z - a.z) < half + KIND_BACK[o.kind] + 3 && o.v < 4) return false;
       const om = o.turn?.move ?? (o.through ? null : null);
       const sameApp = om ? om.from === m.from : o.road === a.road && o.dir === a.dir;
       if (sameApp) continue;
@@ -574,7 +654,7 @@ export class TrafficSim {
     }
     // 信号なし: 格下の道路は一時停止、格上の道路の車が 4 秒以内に来るなら待つ
     const minor = m.from.road.rank < n.rankMax && !m.from.road.sec.oneWay;
-    if (minor && !a.stopped) { if (a.v < 0.6 && dist < KIND_SIZE[a.kind][0] / 2 + 4.5) a.stopped = true; else return false; }
+    if (minor && !a.stopped) { if (a.v < 0.6 && dist < KIND_FRONT[a.kind] + 4.5) a.stopped = true; else return false; }
     if (minor || (m.turn === 'R' && !m.through)) {
       for (const o of this.agents) {
         if (o === a || o.turn) continue;
@@ -604,8 +684,11 @@ export class TrafficSim {
 
   /** 車線変更 (高速の追い越し・右左折に備えた車線) */
   private laneChange(a: Agent, dt: number, t: number) {
+    const off0 = a.off;
+    if (a.curb && !a.turn) { this.curbLateral(a, a.curb, dt); a.slip = (a.off - off0) / dt; return; }
     const want = a.turn ? null : laneOffset(a.road, a.dir, a.lane);
     if (want !== null) { const d = want - a.off; a.off += Math.sign(d) * Math.min(Math.abs(d), 1.1 * dt); }
+    a.slip = a.turn ? 0 : (a.off - off0) / dt;
     a.laneT -= dt;
     if (a.turn || a.laneT > 0 || laneCount(a.road) < 2) return;
     a.laneT = 1 + this.rnd() * 2;
@@ -638,8 +721,10 @@ export class TrafficSim {
       const om = o.turn?.move;
       const os = om && om.kind !== 'normal' && om.to.road === a.road && om.to.dir === a.dir && o.turn!.laneOut === target ? om.to.startS - a.dir * (o.turn!.len - o.turn!.u) : null;
       if (os === null && (o.turn || o.road !== a.road || o.dir !== a.dir || o.lane !== target)) continue;
+      if (os === null && o.curb && Math.abs(o.off - laneOffset(a.road, a.dir, target)) > 1.8) continue;
       const ds = ((os ?? o.s) - a.s) * a.dir;
-      if (ds > -(12 + Math.max(0, o.v - a.v) * 2.5) && ds < 10 + Math.max(0, a.v - o.v) * 1.5) return;
+      // 前後の車の 端から端まで (普通の車どうしで 後ろ 7.5 m・前 5.5 m)
+      if (ds > -(KIND_BACK[a.kind] + KIND_FRONT[o.kind] + 7.5 + Math.max(0, o.v - a.v) * 2.5) && ds < KIND_FRONT[a.kind] + KIND_BACK[o.kind] + 5.5 + Math.max(0, a.v - o.v) * 1.5) return;
     }
     void t;
     a.lane = target;
@@ -654,10 +739,13 @@ export class TrafficSim {
       tr.u += d;
       if (tr.u >= tr.len) {
         const m = tr.move;
-        m.from.node.occupants.delete(a);
         a.road = m.to.road; a.dir = m.to.dir; a.lane = tr.laneOut; a.s = m.to.startS + a.dir * (tr.u - tr.len);
         a.off = laneOffset(a.road, a.dir, a.lane); a.i = idxAt(a.road, a.s, 0);
         a.turn = null; a.next = null; a.v0 = roadV(a.road) * a.vf;
+        // トレーラーは 後ろが交差点を出るまで 交差点にいることにする
+        const tail = KIND_BACK[a.kind] - KIND_FRONT[a.kind];
+        if (tail > 0.5) a.through = { node: m.from.node, untilS: m.to.startS + a.dir * (tail + 2) };
+        else m.from.node.occupants.delete(a);
         this.stats.entered++;
       }
       return;
@@ -675,7 +763,7 @@ export class TrafficSim {
       if (a.through) { a.through.node.occupants.delete(a); a.through = null; }
       m.from.node.occupants.add(a);
       if (m.through) {
-        a.through = { node: m.from.node, untilS: m.to.startS };
+        a.through = { node: m.from.node, untilS: m.to.startS + a.dir * Math.max(0, KIND_BACK[a.kind] - KIND_FRONT[a.kind]) };
         a.s = s1; a.next = null;
       } else this.startTurn(a, m, (s1 - a.next.app.stopS) * a.dir);
       return;
@@ -717,17 +805,201 @@ export class TrafficSim {
       a.y = tr.y0 + (tr.y1 - tr.y0) * k;
       a.heading = Math.atan2(-(x1 - x0), -(z1 - z0));
       a.pitch = 0; a.roll = 0;
-      return;
+    } else {
+      const p = pointAt(a.road, a.s, a.off, a.i);
+      a.x = p.x; a.z = p.z; a.y = p.y;
+      // 横へ動く分だけ向きを傾ける (右 = heading が減る)
+      a.heading = Math.atan2(-p.tx * a.dir, -p.tz * a.dir) - Math.max(-0.6, Math.min(0.6, Math.atan2(a.slip * a.dir, Math.max(1, a.v))));
+      a.pitch = Math.atan(p.grade * a.dir);
+      a.roll = -Math.atan(p.bank) * a.dir;
     }
-    const p = pointAt(a.road, a.s, a.off, a.i);
-    a.x = p.x; a.z = p.z; a.y = p.y;
-    a.heading = Math.atan2(-p.tx * a.dir, -p.tz * a.dir);
-    a.pitch = Math.atan(p.grade * a.dir);
-    a.roll = -Math.atan(p.bank) * a.dir;
+    if (CAR_SPECS[a.kind].trailer) this.trailerPose(a);
+  }
+
+  /** トレーラー: キングピンに引かれ、後ろの車軸の点は キングピンへ向かってだけ動く (横へ滑らない) */
+  private trailerPose(a: Agent) {
+    const c = CAR_SPECS[a.kind], tr = c.trailer!;
+    const axle = (tr.axles[0] + tr.axles[tr.axles.length - 1]) / 2, Dk = axle - tr.kingT;
+    const kb = tr.kingU - c.L / 2, sh = Math.sin(a.heading), ch = Math.cos(a.heading);
+    const kx = a.x + sh * kb, kz = a.z + ch * kb;
+    if (!a.art || Math.hypot(kx - a.art.ax, kz - a.art.az) > Dk * 1.5) {
+      a.art = { ax: kx + sh * Dk, az: kz + ch * Dk, x: 0, y: 0, z: 0, heading: a.heading, pitch: 0, roll: 0 };
+    }
+    const A = a.art;
+    let dx = kx - A.ax, dz = kz - A.az;
+    const l = Math.hypot(dx, dz) || 1; dx /= l; dz /= l;
+    A.ax = kx - dx * Dk; A.az = kz - dz * Dk;
+    A.heading = Math.atan2(-dx, -dz);
+    const back = tr.len / 2 - tr.kingT;           // キングピン → トレーラーの中心
+    A.x = kx - dx * back; A.z = kz - dz * back;
+    // 高さ: キングピンの所 (トラクタ) と 後ろの車軸の所の路面
+    const yk = a.y - Math.sin(a.pitch) * kb;
+    let ya = yk;
+    if (!a.turn) {
+      const sb = a.s - a.dir * (kb + Dk);
+      if (sb > 0 && sb < a.road.length) ya = pointAt(a.road, sb, a.off, a.i).y;
+    }
+    A.pitch = Math.atan((yk - ya) / Dk);
+    A.y = yk + (ya - yk) * (back / Dk);
+    A.roll = a.roll;
   }
 
   /** 自車がぶつかった: 相手は止まる */
   bump(a: Agent) { a.crashT = 5; }
+
+  // ------------------------------------------------------------------ 路肩 (路上駐車の発進・駐車・バス停)
+  /** 路肩の車の横の動き: 寄せる / 出る。横の速さは前へ進む速さに比例 (切れ角 約 31°) */
+  private curbLateral(a: Agent, cb: Curb, dt: number) {
+    const lane0 = laneOffset(a.road, a.dir, 0);
+    if (cb.phase === 'in') {
+      const d = (cb.s - a.s) * a.dir, rest = cb.lat - a.off;
+      // 寄せ始め: 残りの横の距離を 31° で寄せられる所から
+      if (d < Math.abs(rest) * 1.7 + 1.5) a.off += Math.sign(rest) * Math.min(Math.abs(rest), Math.min(1.4, Math.max(0.35, a.v * 0.6)) * dt);
+      const done = Math.abs(cb.lat - a.off) < 0.02;
+      if ((done && d < 0.5 && a.v < 0.6) || d < -2.5) this.curbArrive(a, cb);
+    } else if (cb.phase === 'out') {
+      const rest = lane0 - a.off;
+      if (a.v > 0.2) a.off += Math.sign(rest) * Math.min(Math.abs(rest), Math.min(1.4, a.v * 0.6) * dt);
+      if (Math.abs(lane0 - a.off) < 0.02) { a.off = lane0; a.lane = 0; a.curb = null; }
+    }
+  }
+
+  /** 止まっている (バス停・発進待ち) */
+  private curbHold(a: Agent, cb: Curb, dt: number, p: PlayerState | null) {
+    a.v = 0; a.accel = 0; a.brake = 1; a.slip = 0; a.stuckT = 0;
+    cb.t -= dt;
+    if (cb.phase === 'stop') { if (cb.t <= 0) { cb.phase = 'wait'; cb.t = 1.5 + this.rnd(); cb.waitT = 0; } }
+    else {
+      cb.waitT += dt;
+      if (cb.t <= 0 && this.curbClear(a, p)) {
+        cb.phase = 'out';
+        if (cb.stop && this.stopBusy.get(cb.stop) === a) this.stopBusy.delete(cb.stop);
+        if (cb.slot) { this.claimed.delete(cb.slot); cb.slot = null; }          // 枠は空いた (ほかの車が止められる)
+      } else if (cb.waitT > 40 && cb.slot && !cb.stop) this.curbArrive(a, cb);      // あきらめて止めたまま
+    }
+    this.pose(a);
+  }
+
+  /** 発進してよいか: 走行車線の後ろから来る車・前の車・曲がって入ってくる車・自車 */
+  private curbClear(a: Agent, p: PlayerState | null) {
+    const lane0 = laneOffset(a.road, a.dir, 0);
+    for (const o of this.agents) {
+      if (o === a || o.dead) continue;
+      if (o.turn) {
+        const m = o.turn.move;
+        if (m.to.road !== a.road || m.to.dir !== a.dir) continue;
+        const ds = (m.to.startS - a.dir * (o.turn.len - o.turn.u) - a.s) * a.dir;
+        if (ds < 4 && ds > -(KIND_BACK[a.kind] + 10 + o.v * 2.5)) return false;
+        continue;
+      }
+      if (o.road !== a.road || o.dir !== a.dir || Math.abs(o.off - lane0) > 1.9) continue;
+      const ds = (o.s - a.s) * a.dir;
+      if (ds < 0 ? -ds - KIND_BACK[a.kind] - KIND_FRONT[o.kind] < 8 + o.v * 2.5 : ds - KIND_FRONT[a.kind] - KIND_BACK[o.kind] < 3) return false;
+    }
+    if (p && Math.abs(p.y - a.y) < 4) {
+      const ps = this.projectS(a.road, p.x, p.z);
+      if (ps !== null) {
+        const ds = (ps - a.s) * a.dir, pv = Math.hypot(p.vx, p.vz);
+        if (ds < 0 ? -ds < KIND_BACK[a.kind] + 12 + pv * 2.5 : ds < KIND_FRONT[a.kind] + 6) return false;
+      }
+    }
+    return true;
+  }
+
+  /** 寄せ終わった: バスは止まる、ほかの車は路上駐車に戻る */
+  private curbArrive(a: Agent, cb: Curb) {
+    if (cb.stop) { a.curb = { ...cb, phase: 'stop', t: 8 + this.rnd() * 8 }; a.v = 0; a.off = cb.lat; this.stats.busStops++; this.pose(a); return; }
+    const c = cb.slot!, P = this.parked!;
+    const fwd = c.side < 0 ? 1 : -1, p = pointAt(c.road, c.s, cb.lat);
+    c.kind = a.kind; c.color = a.color; c.odo = a.odo; c.off = cb.lat;
+    c.x = p.x; c.y = p.y; c.z = p.z;
+    c.heading = Math.atan2(-p.tx * fwd, -p.tz * fwd); c.pitch = Math.atan(p.grade * fwd); c.roll = -Math.atan(p.bank) * fwd;
+    P.add(c);
+    if (cb.phase === 'in') this.stats.pulledIn++;
+    this.kill(a, true);
+  }
+
+  /** バス: 前のバス停に寄せるか */
+  private busStopAhead(a: Agent) {
+    for (const st of this.stopsByRoad.get(a.road) ?? []) {
+      if (st.dir !== a.dir || this.stopBusy.has(st)) continue;
+      const d = (st.s - a.s) * a.dir;
+      if (d < 25 || d > 80) continue;
+      if (a.next && (a.next.app.stopS - st.s) * a.dir < 0) continue;
+      this.stopBusy.set(st, a);
+      a.curb = { phase: 'in', s: st.s, lat: st.lat, t: 0, waitT: 0, slot: null, stop: st };
+      return;
+    }
+  }
+
+  /** 路上駐車の発進と、空いた枠への駐車 (1 秒ごと) */
+  private curbManage(p: PlayerState, visible: (x: number, y: number, z: number) => boolean, dt: number) {
+    this.curbT -= dt;
+    if (this.curbT > 0) return;
+    this.curbT = 1;
+    const P = this.parked!;
+    // 空いた枠: 遠くで しばらく経ったら元に戻す
+    for (const c of [...P.free]) {
+      if (this.claimed.has(c) || this.t - c.freeT < 40 || Math.hypot(c.x - p.x, c.z - p.z) < 300) continue;
+      if (this.agents.some((o) => !o.dead && Math.hypot(o.x - c.x, o.z - c.z) < 12)) continue;
+      P.add(c);
+    }
+    let busy = 0;
+    for (const a of this.agents) if (a.curb && !a.curb.stop) busy++;
+    if (busy >= 3) return;
+    // 発進 (まわりの枠が 3 割以上空いていれば しない: 駐車と釣り合わせる)
+    let freeNear = 0, parkedNear = 0;
+    for (const c of P.free) if (Math.hypot(c.x - p.x, c.z - p.z) < 170) freeNear++;
+    P.near(p.x, p.z, 170, (c) => { if (Math.hypot(c.x - p.x, c.z - p.z) < 170) parkedNear++; });
+    if (this.rnd() < 0.35 && freeNear < 0.3 * (freeNear + parkedNear) && this.agents.length < this.maxAgents + 3) {
+      const cand: ParkedCar[] = [], seen: ParkedCar[] = [];
+      P.near(p.x, p.z, 170, (c) => {
+        const d = Math.hypot(c.x - p.x, c.z - p.z);
+        if (d < 35 || d > 170 || Math.abs(c.y - p.y) > 40 || this.closed.has(c.road)) return;
+        if (P.room(c, 1) < 5.5) return;
+        cand.push(c); if (visible(c.x, c.y + 1, c.z)) seen.push(c);
+      });
+      const pool = seen.length ? seen : cand;
+      if (pool.length) this.pullOut(pool[Math.floor(this.rnd() * pool.length)]);
+    }
+    // 駐車
+    if (this.rnd() < 0.8 && P.free.size) {
+      for (const a of this.agents) {
+        if (a.dead || a.curb || a.turn || a.lane !== 0 || a.v > 16 || a.crashT > 0) continue;
+        const sp = CAR_SPECS[a.kind];
+        if (sp.bus || sp.trailer || Math.hypot(a.x - p.x, a.z - p.z) > 220) continue;
+        for (const c of P.free) {
+          if (c.road !== a.road || (c.side < 0 ? 1 : -1) !== a.dir || this.claimed.has(c)) continue;
+          if (sp.L > CAR_SPECS[c.kind0].L + 0.2) continue;
+          const d = (c.s - a.s) * a.dir;
+          if (d < 30 || d > 90 || (a.next && (a.next.app.stopS - c.s) * a.dir < 0)) continue;
+          if (P.room(c, -1) < 5.5 || this.agents.some((o) => o !== a && !o.dead && Math.hypot(o.x - c.x, o.z - c.z) < 7 && Math.abs(o.off - laneOffset(a.road, a.dir, 0)) > 1.6)) continue;
+          // 縁石の位置は同じ。車の幅で横の位置を変える
+          const edge = Math.abs(c.off) + CAR_SPECS[c.kind].W / 2, lat = Math.sign(c.off) * (edge - sp.W / 2);
+          this.claimed.add(c);
+          a.curb = { phase: 'in', s: c.s, lat, t: 0, waitT: 0, slot: c, stop: null };
+          return;
+        }
+      }
+    }
+  }
+
+  /** 路上駐車を 走る車に変える (発進待ち) */
+  private pullOut(c: ParkedCar) {
+    const r = c.road, dir: 1 | -1 = c.side < 0 ? 1 : -1, spec = CAR_SPECS[c.kind];
+    const vf = spec.vf * (0.93 + this.rnd() * 0.14), i = idxAt(r, c.s, 0);
+    this.parked!.remove(c, this.t);
+    const a: Agent = {
+      id: this.nextId++, kind: c.kind, color: c.color, odo: c.odo,
+      road: r, dir, lane: 0, s: c.s, v: 0, off: c.off, i,
+      turn: null, through: null, next: null, stopped: false, v0: roadV(r) * vf, vf, accel: 0, brake: 1, crashT: 0, stuckT: 0, laneT: 4,
+      x: c.x, y: c.y, z: c.z, heading: c.heading, pitch: c.pitch, roll: c.roll, dead: false, slip: 0,
+      curb: { phase: 'wait', s: c.s, lat: c.off, t: 1.5 + this.rnd() * 2.5, waitT: 0, slot: c, stop: null }, art: null,
+    };
+    this.claimed.add(c);
+    this.pose(a);
+    this.agents.push(a); this.stats.pulledOut++;
+  }
 }
 
 /** 街の信号のある交差点: 中央大通り・南北の街路 (sx*) と 東西の街路 (sz*) が、どちらも補助幹線以上 */

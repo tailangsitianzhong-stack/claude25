@@ -8,8 +8,8 @@ import { furnish, planLots, type TownData } from './blocks';
 import { padAt, padGround, planSites, type Sites } from './sites';
 import { furnishRoadside, type Roadside } from './roadside';
 import type { GroundInfo, Pose, Stage } from '../stage';
-import { KIND_SIZE, TrafficGraph, TrafficSim, townSignalized } from './traffic';
-import { buildParking, ParkedIndex } from './parking';
+import { KIND_SIZE, TrafficGraph, TrafficSim, agentBoxes, townSignalized } from './traffic';
+import { buildParking, ParkedIndex, planBusStops, type BusStop } from './parking';
 
 const GROUND_MU: Record<number, [number, number]> = {
   [Ground.Grass]: [0.7, 2.5], [Ground.Sand]: [0.55, 4.5], [Ground.Lot]: [0.95, 0.3], [Ground.River]: [0.5, 6],
@@ -32,6 +32,8 @@ export class TownStage implements Stage {
   readonly traffic: TrafficSim;
   /** 路上駐車 (止まっている車) */
   readonly parked: ParkedIndex;
+  /** バス停 */
+  readonly busStops: BusStop[];
   /** この相対速度 [m/s] を超えてぶつかった車 (game が音などに使う) */
   lastCarHit = 0;
 
@@ -47,7 +49,11 @@ export class TownStage implements Stage {
     this.net.buildWalls((x, z) => this.terrain.hf.sample(x, z), [...this.town.walls, ...this.roadside.walls], (x, z) => padAt(this.sites, x, z) !== null);
     const graph = new TrafficGraph(this.net, townSignalized);
     this.traffic = new TrafficSim(graph, (Date.now() & 0xffff) + 1);
-    this.parked = new ParkedIndex(buildParking(this.net, graph));
+    // バス停の標柱は 街灯・電柱・信号から 1.5 m 離す
+    const props = [...this.town.lamps, ...this.town.poles, ...this.town.signals];
+    this.busStops = planBusStops(this.net, graph, (x, z) => props.some((q) => Math.abs(q.x - x) < 1.5 && Math.abs(q.z - z) < 1.5));
+    this.parked = new ParkedIndex(buildParking(this.net, graph, this.busStops));
+    this.traffic.attachCurb(this.parked, this.busStops);
     this.buildMs = Date.now() - t0;
   }
 
@@ -102,10 +108,13 @@ export class TownStage implements Stage {
     // ほかの車 (動いている箱)
     for (const a of this.traffic.agents) {
       const dx = a.x - car.x, dz = a.z - car.z;
-      if (dx * dx + dz * dz > 100 || (y !== null && Math.abs(a.y - y) > 2.5)) continue;
-      const fx = -Math.sin(a.heading), fz = -Math.cos(a.heading), [L, W] = KIND_SIZE[a.kind];
-      const h = car.collideBox(a.x, a.z, fx, fz, L / 2, W / 2, fx * a.v, fz * a.v);
-      if (h > 0) { hit = Math.max(hit, h); if (h > 1.2) this.traffic.bump(a); }
+      if (dx * dx + dz * dz > 576 || (y !== null && Math.abs(a.y - y) > 2.5)) continue;
+      agentBoxes(a, (bx, bz, hd, hl, hw) => {
+        if ((bx - car.x) ** 2 + (bz - car.z) ** 2 > (hl + 5) ** 2) return;
+        const fx = -Math.sin(hd), fz = -Math.cos(hd);
+        const h = car.collideBox(bx, bz, fx, fz, hl, hw, fx * a.v, fz * a.v);
+        if (h > 0) { hit = Math.max(hit, h); if (h > 1.2) this.traffic.bump(a); }
+      });
     }
     // 路上駐車 (動かない箱)
     this.parked.near(car.x, car.z, 8, (c) => {

@@ -27,6 +27,15 @@ export interface Bed {
   /** はしご形フレームの下面の高さ */
   frameY: number;
 }
+export interface Trailer {
+  /** トレーラーの全長・荷台の箱の床と天井の高さ */
+  len: number; floor: number; top: number;
+  /** キングピン (連結の点): トラクタの前からの u、トレーラーの前からの距離 */
+  kingU: number; kingT: number;
+  /** 車軸の位置 (トレーラーの前から)、タイヤ (ダブル) */
+  axles: number[]; tireR: number; tireW: number;
+  paints: [number, number][];
+}
 export interface CarSpec {
   id: string;
   /** ゲーム内の一般名 */
@@ -47,8 +56,14 @@ export interface CarSpec {
   pillars: [number, number][];
   head: Lamp; tail: Lamp;
   bed?: Bed;
-  /** 屋根の上の物: タクシーの行灯 / ルーフレール */
-  roofItem?: 'andon' | 'rails';
+  /** 屋根の上の物: タクシーの行灯 / ルーフレール / バスの冷房装置 */
+  roofItem?: 'andon' | 'rails' | 'ac';
+  /** 横の窓の上端の高さ (バス: 窓の上に車体の帯がある)。ないと窓はルーフの近くまで */
+  winTop?: number;
+  /** 路線バス (左側の扉・行先表示・バス停に止まる) */
+  bus?: boolean;
+  /** セミトレーラーを引くトラクタ (車種表の寸法はトラクタだけ。トレーラーは trailer) */
+  trailer?: Trailer;
   /** 色と重み */
   paints: [number, number][];
   /** 交通: 加速 [m/s²]、速度の係数、道路ごとの出やすさ (高速 / 街の幹線 / 生活道路 / 海岸・峠) */
@@ -232,6 +247,46 @@ export const CAR_SPECS: CarSpec[] = [
   },
 ];
 
+// 大型車 (路線バス・トレーラー): 交通の決まりが ほかの車種と違う (traffic.ts)
+CAR_SPECS.push(
+  {
+    id: 'bus', name: '路線バス', ref: 'いすゞ エルガ・日野 ブルーリボン (ノンステップ 都市型) 系',
+    L: 10.43, W: 2.485, H: 3.045, wb: 5.30, ovF: 2.38, tread: 2.08, tireR: 0.478, tireW: 0.275, dualRear: true,
+    top: [[0, 0.42, 'bumper'], [0.02, 0.90, 'face'], [0.05, 1.02, 'glassF'], [0.13, 2.60], [0.20, 2.86], [0.36, 3.00, 'roof'], [1.20, 3.045], [9.90, 3.045], [10.20, 2.98, 'glassR'], [10.38, 2.25, 'tail'], [10.43, 1.60], [10.42, 0.55]],
+    bottom: [[0, 0.42], [0.25, 0.30], [1.50, 0.25], [8.60, 0.25], [10.20, 0.42], [10.42, 0.55]],
+    plan: [[0, 0.95], [0.12, 1], [10.35, 1], [10.43, 0.97]], roofW: 0.97,
+    belt: [[0.05, 1.02], [0.45, 1.10], [1.55, 1.38], [10.20, 1.38]],
+    pillars: [[1.55, 0.12], [2.75, 0.10], [3.85, 0.10], [4.85, 0.12], [6.05, 0.12], [7.20, 0.10], [8.35, 0.10], [9.50, 0.10]],
+    winTop: 2.55,
+    head: { y: 0.78, h: 0.20, w: 0.32, shape: 'h' }, tail: { y: 1.05, h: 0.55, w: 0.20, shape: 'v' },
+    roofItem: 'ac', bus: true,
+    paints: [[WHITE, 3], [0xe8e0c8, 1.5], [0x2f6b4f, 1], [BLUE, 1], [0xd9a020, 0.4]],
+    accel: 1.0, vf: 0.84, mix: { exp: 0, town: 1.0, local: 0, rural: 0 },
+    heavy: true, keepLeft: true,
+  },
+  {
+    id: 'trailer', name: '大型トレーラー', ref: 'いすゞ ギガ・日野 プロフィア トラクタ + 3軸 バン型セミトレーラー',
+    L: 5.95, W: 2.49, H: 3.05, wb: 3.55, ovF: 1.42, tread: 2.08, tireR: 0.52, tireW: 0.295, dualRear: true,
+    top: [[0, 0.55, 'bumper'], [0.02, 1.15, 'face'], [0.05, 1.55], [0.07, 1.62, 'glassF'], [0.22, 2.60], [0.42, 2.95, 'roof'], [1.90, 3.05], [2.20, 3.00, 'back'], [2.24, 1.25]],
+    bottom: [[0, 0.55], [0.15, 0.45], [2.24, 0.95]],
+    plan: [[0, 0.94], [0.05, 0.99], [0.15, 1], [5.95, 1]], roofW: 0.95,
+    belt: [[0.07, 1.62], [2.10, 1.70]], pillars: [],
+    head: { y: 0.72, h: 0.18, w: 0.34, shape: 'h' }, tail: { y: 0.92, h: 0.14, w: 0.30, shape: 'h' },
+    bed: { u0: 2.30, u1: 5.95, floor: 1.20, gate: 0, frameY: 0.60 },
+    trailer: { len: 13.0, floor: 1.30, top: 3.80, kingU: 4.75, kingT: 1.30, axles: [9.0, 10.3, 11.6], tireR: 0.41, tireW: 0.245, paints: [[0xdfe1e2, 3], [WHITE, 2], [0xb6babf, 1.2]] },
+    paints: [[WHITE, 3], [BLUE, 1], [RED, 0.8], [0x1f3d2a, 0.6], [SILVER, 0.6], [YELLOW, 0.3]],
+    accel: 0.75, vf: 0.86, mix: { exp: 0.8, town: 0, local: 0, rural: 0 },
+    heavy: true, keepLeft: true,
+  },
+);
+
+/** 連結した全体の全長・全高 (トレーラーなら トラクタ + トレーラー) */
+export function comboSize(c: CarSpec): { L: number; H: number } {
+  if (!c.trailer) return { L: c.L, H: c.H };
+  const t = c.trailer;
+  return { L: t.kingU - t.kingT + t.len, H: Math.max(c.H, t.top) };
+}
+
 export const CAR_BY_ID = new Map(CAR_SPECS.map((c) => [c.id, c]));
 
 /** 車種表の食い違いを探す (検査用)。問題の一覧を返す */
@@ -240,7 +295,7 @@ export function validateCarSpecs(specs = CAR_SPECS): string[] {
   for (const c of specs) {
     const e = (m: string) => bad.push(`${c.id}: ${m}`);
     const ovR = c.L - c.ovF - c.wb;
-    if (ovR < 0.3 || ovR > 1.6) e(`後ろのオーバーハング ${ovR.toFixed(2)}m`);
+    if (ovR < 0.3 || ovR > Math.max(1.6, 0.3 * c.L)) e(`後ろのオーバーハング ${ovR.toFixed(2)}m`);
     const ys = c.top.map((p) => p[1]), us = c.top.map((p) => p[0]);
     const H = Math.max(...ys, c.bed?.box ?? 0), Lt = Math.max(...us, c.bed?.u1 ?? 0);
     if (Math.abs(H - c.H) > 0.012) e(`全高 ${c.H} と輪郭の最高点 ${H.toFixed(3)} が違う`);
@@ -269,6 +324,16 @@ export function validateCarSpecs(specs = CAR_SPECS): string[] {
       if (yt !== null && yt < yb + 0.08) e(`上下の輪郭が近い (u ${u.toFixed(2)})`);
     }
     if (c.bed && (c.bed.u1 > c.L + 0.01 || c.bed.u0 < (c.top[c.top.length - 1][0]))) e('荷台の位置');
+    if (c.winTop !== undefined && (c.winTop < Math.max(...c.belt.map((b) => b[1])) + 0.4 || c.winTop > c.H - 0.3)) e('窓の上端');
+    if (c.trailer) {
+      const t = c.trailer;
+      if (t.kingU < c.ovF + c.wb - 0.6 || t.kingU > c.ovF + c.wb + 0.1) e('キングピンが後輪の上にない');
+      if (t.kingU - t.kingT < (c.top[c.top.length - 1][0]) + 0.6) e('トレーラーとキャブの間が狭い');
+      if (t.floor < (c.bed?.floor ?? 0) + 0.05) e('トレーラーの床がトラクタの台より低い');
+      if (t.axles[t.axles.length - 1] + t.tireR > t.len - 0.3) e('トレーラーの車軸が後ろすぎる');
+      // 曲がる時: トレーラーの前の角 (キングピンを中心に回る) がキャブの後ろに当たらない
+      if (Math.hypot(t.kingT, c.W / 2) > t.kingU - c.top[c.top.length - 1][0] - 0.1) e('曲がる時にキャブとトレーラーが当たる');
+    }
     const pw = c.paints.reduce((p, q) => p + q[1], 0);
     if (!(pw > 0)) e('色がない');
   }

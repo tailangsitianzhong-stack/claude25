@@ -7,6 +7,8 @@
  * 灯火: 車体の表面に沿わせた小さな板 (灯火の番号 1 前照灯 / 2 尾灯 / 3 左ウインカー / 4 右ウインカー)。
  * 細部 (近くだけ): グリル・ナンバー・ミラー・ルーフレール・行灯・ドアの線。
  * 荷台のある車: 車体はキャブだけ。フレーム・荷台・あおり (または箱)・後ろのバー と尾灯を足す。
+ *   トラクタ (あおりも箱もない): 連結器 (第五輪) と後輪の泥よけ。トレーラーは buildTrailerGeometry (別の InstancedMesh)。
+ * バス: 窓の上に車体の帯 (winTop)、左側の扉 2 か所、行先表示、前へ張り出したミラー、屋根の冷房装置。
  * 詳細度: 0 近く (細かい輪切り + 細部) / 1 中 / 2 遠く (粗い断面、タイヤを車体に焼き込む)。
  *
  * 座標: x 右、y 上、前が −z、原点は車の真ん中の地面。z = u − L/2。
@@ -36,6 +38,9 @@ const AMB_L = mat(0xe0820f, 0.2, 0.1, 3), AMB_R = mat(0xe0820f, 0.2, 0.1, 4);
 const ANDON = mat(0xf2e6c8, 0.4, 0, 1);
 const CARGO = mat(0xdcdedf, 0.5, 0.15);
 const ALU = mat(0xb6babf, 0.35, 0.7);
+const DEST = mat(0xe08a20, 0.4, 0, 1);
+const ROOFBOX = mat(0xc9cccf, 0.5, 0.2);
+const MARKER = mat(0xd9780f, 0.3, 0.1);
 const FLOOR = mat(0x34312d, 0.85);
 const TIRE = mat(0x0f0f0f, 0.9);
 const RIM = mat(0xb8bcc2, 0.3, 0.8), RIM_DARK = mat(0x1a1b1d, 0.6, 0.2);
@@ -185,6 +190,10 @@ export class Shape {
       [0, yb], [wall, yb], [wall, yA], [hw - 0.02, yA], [hw - 0.008, yA + 0.04], [hw, (yA + yS) / 2], [hw - 0.006, yS - 0.04], [hw - 0.022, yS],
       [gx, yR], [gx - 0.06, yR + 0.65 * (yt - yR)], [gx * 0.5, yR + 0.95 * (yt - yR)], [0, yt],
     ];
+    // 窓の上に車体の帯 (バス): 窓は winTop まで、その上は ほぼ垂直な側面と 丸いルーフの角
+    if (c.winTop !== undefined && this.zone(u) === 'cabin' && u >= this.uRoof - 0.02 && u <= (this.uGR ?? this.uRear) && yR > c.winTop + 0.12) {
+      r[8] = [gx, c.winTop]; r[9] = [hw - 0.015, yt - 0.12]; r[10] = [hw - 0.12, yt - 0.01];
+    }
     for (let i = 3; i < r.length; i++) r[i][1] = clamp(r[i][1], r[i - 1][1], yt);
     return r;
   }
@@ -213,6 +222,15 @@ function topAt(r: Ring, x: number) {
 }
 
 export interface WheelSlot { x: number; u: number; r: number; w: number; steer: boolean }
+
+/** トレーラーのタイヤ (u はトレーラーの前から、すべてダブル) */
+export function trailerWheelSlots(c: CarSpec): WheelSlot[] {
+  const t = c.trailer, out: WheelSlot[] = [];
+  if (!t) return out;
+  const xc = c.W / 2 - 1.05 * t.tireW - 0.02;
+  for (const u of t.axles) for (const s of [-1, 1]) for (const k of [-1, 1]) out.push({ x: s * (xc + k * 0.53 * t.tireW), u, r: t.tireR, w: t.tireW, steer: false });
+  return out;
+}
 
 /** タイヤの位置 (後輪がダブルなら 片側 2 本) */
 export function wheelSlots(c: CarSpec): WheelSlot[] {
@@ -382,13 +400,21 @@ export function buildCarGeometry(c: CarSpec, lod: Lod): THREE.BufferGeometry {
     const zf = zc(cabEnd - 0.25), zr = zc(L - 0.12);
     for (const s of [-1, 1]) B.box(s < 0 ? -0.44 : 0.33, s < 0 ? -0.33 : 0.44, bd.frameY, bd.frameY + 0.17, zf, zr, UNDER);
     const sub0 = bd.frameY + 0.17, sub1 = bd.floor - 0.07;
-    if (sub1 - sub0 > 0.02) B.box(-0.46, 0.46, sub0, sub1, zc(bd.u0 + 0.05), zc(bd.u1 - 0.05), UNDER);
+    if (sub1 - sub0 > 0.02 && bd.gate > 0 || bd.box) B.box(-0.46, 0.46, sub0, sub1, zc(bd.u0 + 0.05), zc(bd.u1 - 0.05), UNDER);
     if (bd.box) {
       B.box(-hw, hw, bd.floor - 0.07, bd.box, zc(bd.u0), zc(bd.u1), CARGO);
       if (near) {
         B.box(-hw - 0.006, hw + 0.006, bd.floor - 0.08, bd.floor + 0.05, zc(bd.u0 + 0.01), zc(bd.u1 + 0.004), ALU);
         flat(0, (bd.floor + bd.box) / 2, 0.025, bd.box - bd.floor - 0.1, L / 2 + 0.006, 1, TRIM);
       }
+    } else if (bd.gate <= 0) {
+      // トラクタ: 連結器 (第五輪) とその台、後輪の泥よけ
+      const ku = c.trailer?.kingU ?? (bd.u0 + bd.u1) / 2;
+      B.box(-0.62, 0.62, bd.floor - 0.12, bd.floor, zc(ku - 0.6), zc(ku + 0.5), TRIM);
+      B.box(-0.45, 0.45, sub0, bd.floor - 0.12, zc(ku - 0.55), zc(ku + 0.45), UNDER);
+      B.box(-0.5, 0.5, sub0 - 0.02, sub0 + 0.04, zc(bd.u0), zc(bd.u0 + 0.7), TRIM);
+      const ua = c.ovF + c.wb, xc = W2 - 1.05 * c.tireW - 0.02, yf = c.tireR * 2 + 0.06;
+      for (const s of [-1, 1]) B.box(s < 0 ? -xc - c.tireW * 1.2 : xc - c.tireW * 1.2, s < 0 ? -xc + c.tireW * 1.2 : xc + c.tireW * 1.2, yf, yf + 0.04, zc(ua - c.tireR - 0.1), zc(ua + c.tireR + 0.1), UNDER);
     } else {
       B.box(-hw, hw, bd.floor - 0.07, bd.floor, zc(bd.u0), zc(bd.u1), FLOOR);
       const g1 = bd.floor + bd.gate, t = 0.035;
@@ -422,7 +448,7 @@ export function buildCarGeometry(c: CarSpec, lod: Lod): THREE.BufferGeometry {
     const inner = hx - hd.w / 2 - 0.04;
     if (faceCar) {
       B.box(-W2 - 0.01, W2 + 0.01, b0 - 0.07, b0 + 0.13, zc(-0.01), zc(0.09), TRIM);
-      patch(0, hd.y + hd.h / 2 + 0.14, c.W * 0.55, 0.2, true, GRILLE, false, 0.008);
+      if (!c.bus) patch(0, hd.y + hd.h / 2 + 0.14, c.W * 0.55, 0.2, true, GRILLE, false, 0.008);
     } else {
       if (inner > 0.12) patch(0, hd.y, inner * 2, hd.h * 0.8, true, GRILLE, false, 0.008);
       patch(0, b0 + 0.13, c.W * 0.55, 0.15, true, GRILLE, false, 0.008, 0.2);
@@ -434,7 +460,12 @@ export function buildCarGeometry(c: CarSpec, lod: Lod): THREE.BufferGeometry {
     }
     // ミラー
     for (const s of [-1, 1]) {
-      if (faceCar) {
+      if (c.bus) {
+        // 前へ張り出したミラー (腕と鏡)
+        const xo = W2 + 0.02;
+        B.box(s < 0 ? -xo - 0.1 : W2 - 0.06, s < 0 ? -W2 + 0.06 : xo + 0.1, 2.38, 2.43, zc(-0.03), zc(0.3), TRIM);
+        B.box(s < 0 ? -xo - 0.12 : xo, s < 0 ? -xo : xo + 0.12, 1.95, 2.38, zc(-0.05), zc(0.03), TRIM);
+      } else if (faceCar) {
         const x0 = W2 + 0.08, y0 = interp(c.belt, 0.3) + 0.12;
         B.box(s < 0 ? -x0 - 0.06 : x0, s < 0 ? -x0 : x0 + 0.06, y0, y0 + 0.32, zc(0.22), zc(0.3), TRIM);
         B.box(s < 0 ? -x0 : W2 - 0.02, s < 0 ? -W2 + 0.02 : x0, y0 + 0.14, y0 + 0.17, zc(0.24), zc(0.28), TRIM);
@@ -465,12 +496,126 @@ export function buildCarGeometry(c: CarSpec, lod: Lod): THREE.BufferGeometry {
     B.box(-0.2, 0.2, yRoof - 0.02, yRoof + 0.15, zc(u0), zc(u0 + 0.12), ANDON);
   }
 
+  // ---- バス: 左側の扉・行先表示・冷房装置 ----
+  if (c.bus) {
+    if (lod < 2) {
+      for (const [u0, u1] of [[0.45, 1.45], [4.9, 6.0]]) {
+        B.box(-W2 - 0.012, -W2 + 0.03, 0.34, c.winTop! - 0.02, zc(u0), zc(u1), GLASS);
+        const um = (u0 + u1) / 2;
+        B.box(-W2 - 0.018, -W2, 0.34, c.winTop! - 0.02, zc(um - 0.015), zc(um + 0.015), TRIM);
+        for (const ue of [u0, u1]) B.box(-W2 - 0.016, -W2, 0.34, c.winTop!, zc(ue - 0.03), zc(ue + 0.03), TRIM);
+      }
+      patch(0, 2.73, 1.55, 0.25, true, GRILLE, false, 0.012);
+      patch(0, 2.73, 1.15, 0.11, true, DEST, false, 0.02);
+    }
+    const ru = 3.2, rl = 2.6;
+    B.box(-0.85, 0.85, c.H - 0.02, c.H + 0.12, zc(ru), zc(ru + rl), ROOFBOX);
+  }
+
   // ---- 遠く: タイヤを焼き込む ----
   if (lod === 2) {
     for (const w of wheelSlots(c)) {
       const x0 = Math.abs(w.x) - w.w / 2, s = Math.sign(w.x);
       B.box(s < 0 ? -x0 - w.w : x0, s < 0 ? -x0 : x0 + w.w, 0, w.r * 2, zc(w.u) - w.r * 0.85, zc(w.u) + w.r * 0.85, TIRE);
     }
+  }
+  return B.build();
+}
+
+/**
+ * セミトレーラー (バン型・3 軸)。原点はトレーラーの真ん中の地面、前が −z。
+ * 箱は塗装 (インスタンスの色)、角の柱・上下の縁はアルミ。下にフレーム・支え脚・横の巻き込み防止・泥よけ・後ろのバンパーと尾灯。
+ */
+export function buildTrailerGeometry(c: CarSpec, lod: Lod): THREE.BufferGeometry {
+  const t = c.trailer!, B = new Builder(), len = t.len, W2 = c.W / 2, zt = (u: number) => u - len / 2;
+  const fl = t.floor, top = t.top, near = lod === 0;
+  // 箱
+  B.box(-W2, W2, fl, top, zt(0), zt(len), PAINT);
+  if (lod < 2) {
+    const e = 0.012;
+    for (const s of [-1, 1]) {
+      const x0 = s < 0 ? -W2 - e : W2 - 0.04, x1 = s < 0 ? -W2 + 0.04 : W2 + e;
+      for (const [u0, u1] of [[0, 0.07], [len - 0.07, len]]) B.box(x0, x1, fl, top, zt(u0) - (u0 === 0 ? e : 0), zt(u1) + (u1 === len ? e : 0), ALU);
+      B.box(x0, x1, top - 0.07, top + e, zt(0), zt(len), ALU);
+      B.box(x0, x1, fl - 0.03, fl + 0.13, zt(0), zt(len), ALU);
+    }
+    // 後ろの扉: 合わせ目と 錠の棒
+    const zb = len / 2 + e;
+    B.box(-0.012, 0.012, fl + 0.05, top - 0.08, zb - 0.004, zb + 0.004, TRIM);
+    if (near) for (const x of [-0.85, -0.3, 0.3, 0.85]) B.box(x - 0.015, x + 0.015, fl + 0.1, top - 0.12, zb, zb + 0.03, ALU);
+  }
+  // フレーム・車軸の台
+  for (const s of [-1, 1]) B.box(s < 0 ? -0.56 : 0.4, s < 0 ? -0.4 : 0.56, fl - 0.34, fl, zt(0.5), zt(len - 0.2), UNDER);
+  const a0 = t.axles[0], a1 = t.axles[t.axles.length - 1];
+  B.box(-0.62, 0.62, t.tireR, fl - 0.3, zt(a0 - 0.35), zt(a1 + 0.35), UNDER);
+  // 支え脚 (上げた状態)
+  for (const s of [-1, 1]) {
+    B.box(s * 0.85 - 0.05, s * 0.85 + 0.05, 0.32, fl - 0.3, zt(3.15), zt(3.25), TRIM);
+    B.box(s * 0.85 - 0.12, s * 0.85 + 0.12, 0.28, 0.32, zt(3.08), zt(3.32), TRIM);
+  }
+  // 後ろのバンパー (突入防止) と 尾灯の台
+  B.box(-W2 + 0.15, W2 - 0.15, 0.42, 0.58, zt(len - 0.16), zt(len - 0.04), TRIM);
+  B.box(-W2 + 0.05, W2 - 0.05, fl - 0.44, fl - 0.16, zt(len - 0.12), zt(len), TRIM);
+  const zl = len / 2 + 0.003, ly = fl - 0.3;
+  const flat = (cx: number, cy: number, w: number, h: number, m: Mat) => {
+    const a = B.v(cx - w / 2, cy - h / 2, zl), b = B.v(cx + w / 2, cy - h / 2, zl), d = B.v(cx + w / 2, cy + h / 2, zl), e = B.v(cx - w / 2, cy + h / 2, zl);
+    B.quad(a, b, d, e, m, [0, 0, 1]);
+  };
+  for (const s of [-1, 1]) {
+    flat(s * (W2 - 0.25), ly, 0.3, 0.14, TAIL);
+    flat(s * (W2 - 0.5), ly, 0.14, 0.14, s < 0 ? AMB_L : AMB_R);
+  }
+  if (lod < 2) {
+    // 横の巻き込み防止の棒・泥よけ
+    const xg = W2 - 0.1, ug0 = 4.0, ug1 = a0 - t.tireR - 0.35;
+    for (const s of [-1, 1]) {
+      for (const y of [0.45, 0.72]) B.box(s < 0 ? -xg - 0.03 : xg, s < 0 ? -xg : xg + 0.03, y, y + 0.07, zt(ug0), zt(ug1), ALU);
+      const xc = W2 - 1.05 * t.tireW - 0.02, yf = t.tireR * 2 + 0.05;
+      B.box(s < 0 ? -xc - t.tireW * 1.15 : xc - t.tireW * 1.15, s < 0 ? -xc + t.tireW * 1.15 : xc + t.tireW * 1.15, yf, yf + 0.04, zt(a0 - t.tireR - 0.08), zt(a1 + t.tireR + 0.08), UNDER);
+      B.box(s < 0 ? -xc - t.tireW * 1.1 : xc - t.tireW * 1.1, s < 0 ? -xc + t.tireW * 1.1 : xc + t.tireW * 1.1, 0.2, yf, zt(a1 + t.tireR + 0.1), zt(a1 + t.tireR + 0.13), TRIM);
+    }
+  }
+  if (near) {
+    flat(0, ly, 0.33, 0.165, PLATE_W);
+    // 横の車幅灯 (橙)
+    for (let u = 1.0; u < len - 0.5; u += 2.4) for (const s of [-1, 1]) B.box(s < 0 ? -W2 - 0.025 : W2 + 0.005, s < 0 ? -W2 - 0.005 : W2 + 0.025, fl - 0.02, fl + 0.03, zt(u), zt(u + 0.07), MARKER);
+  }
+  if (lod === 2) for (const w of trailerWheelSlots(c)) {
+    const x0 = Math.abs(w.x) - w.w / 2, s = Math.sign(w.x);
+    B.box(s < 0 ? -x0 - w.w : x0, s < 0 ? -x0 : x0 + w.w, 0, w.r * 2, zt(w.u) - w.r * 0.85, zt(w.u) + w.r * 0.85, TIRE);
+  }
+  return B.build();
+}
+
+/**
+ * バス停 (標柱 + 時刻表。shelter = 屋根つきの待合所とベンチ)。原点は標柱の根元 (歩道の上)、前 (−z) がバスの進む向き、
+ * 車道は +x の側。
+ */
+export function buildBusStopGeometry(shelter: boolean): THREE.BufferGeometry {
+  const B = new Builder();
+  const POLE = mat(0x8a8f96, 0.4, 0.6), RING = mat(0x1f5fa8, 0.5), WHITE = mat(0xf0f0ea, 0.6), BASE = mat(0x9a9a94, 0.9);
+  const ROOF = mat(0x6d7378, 0.5, 0.4), BENCH = mat(0x7a5a3c, 0.7), FRAME = mat(0x3a3d40, 0.5, 0.4);
+  B.box(-0.25, 0.25, 0, 0.14, -0.25, 0.25, BASE);
+  B.box(-0.03, 0.03, 0.14, 2.45, -0.03, 0.03, POLE);
+  // 丸い板 (両面)
+  const disc = (r: number, y: number, z: number, m: Mat, nz: number) => {
+    const n = 18, ctr = B.v(0, y, z);
+    for (let k = 0; k < n; k++) {
+      const a0 = (2 * Math.PI * k) / n, a1 = (2 * Math.PI * (k + 1)) / n;
+      B.tri(ctr, B.v(r * Math.cos(a0), y + r * Math.sin(a0), z), B.v(r * Math.cos(a1), y + r * Math.sin(a1), z), m, [0, 0, nz]);
+    }
+  };
+  for (const nz of [-1, 1]) { disc(0.27, 2.2, nz * 0.035, RING, nz); disc(0.2, 2.2, nz * 0.04, WHITE, nz); }
+  B.box(-0.2, 0.2, 1.25, 1.8, 0.03, 0.09, WHITE);
+  B.box(-0.22, 0.22, 1.23, 1.82, 0.025, 0.035, FRAME);
+  if (shelter) {
+    // 待合所: 標柱の後ろ (バスの扉のあたり)、車道から離れた側
+    const x0 = -1.9, x1 = -0.55, z0 = 0.6, z1 = 3.8;
+    B.box(x0, x1 + 0.15, 2.35, 2.45, z0 - 0.1, z1 + 0.1, ROOF);
+    for (const z of [z0, z1]) B.box(x0, x0 + 0.08, 0, 2.35, z - 0.04, z + 0.04, FRAME);
+    B.box(x0 + 0.02, x0 + 0.05, 0.3, 2.2, z0, z1, GLASS);
+    B.box(x0 + 0.1, x0 + 0.5, 0.42, 0.47, z0 + 0.3, z1 - 0.3, BENCH);
+    for (const z of [z0 + 0.5, z1 - 0.5]) B.box(x0 + 0.25, x0 + 0.33, 0, 0.42, z - 0.04, z + 0.04, FRAME);
   }
   return B.build();
 }

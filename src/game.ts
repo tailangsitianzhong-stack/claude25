@@ -46,7 +46,7 @@ const mode = () => settings.mode;
 const town = stage instanceof TownStage ? stage : null;
 // ほかの車 (潮見)
 const trafficScene = town ? new TrafficScene() : null;
-if (trafficScene) world.scene.add(trafficScene.group);
+if (trafficScene && town) { world.scene.add(trafficScene.group); trafficScene.setBusStops(town.busStops); }
 // 峠アタック (潮見のタイムアタック)
 const courses = town ? tougeCourses(town.net) : [];
 let touge: TougeAttack | null = null;
