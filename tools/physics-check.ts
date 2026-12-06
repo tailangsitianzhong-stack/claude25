@@ -98,6 +98,25 @@ for (const assist of [1, 0.45]) {
   check('壁で跳ね返り、めり込まない', hit > 0 && maxX < 5 - 0.85 && kmh(c) > 30, `残速 ${kmh(c).toFixed(0)}km/h, 中心x最大 ${maxX.toFixed(2)}`);
 }
 
+// ---- 舵をちょん押しして離すと、余韻で曲がり続けない ----
+{
+  const worst: string[] = []; let ok = true;
+  for (const kmh of [30, 60, 100, 150]) {
+    const c = new Car(); c.assist = 1; c.reset(0, 0, 0); c.vz = -kmh / 3.6; c.gear = kmh < 50 ? 2 : kmh < 80 ? 3 : kmh < 130 ? 4 : 5; c.rpm = 3500;
+    let t = 0, hRel = 0, steer = 0;
+    while (t < 2.5) {
+      steer = t < 0.3 ? Math.min(1, steer + 2 * DT * (1.8 - kmh / 100)) : Math.max(0, steer - 10 * DT);   // 離したら 0.1 秒で戻る手つき
+      c.update(DT, { ...none, throttle: 0.3, steer }, ROAD); t += DT;
+      if (Math.abs(t - 0.3) < DT / 2) hRel = Math.abs(c.heading);
+    }
+    const after = Math.abs(c.heading) - hRel, yaw = Math.abs(c.omega) * 57.3;
+    // 離したあとに増える向きの変化が、離すまでに曲がった量の2倍以内、2.5秒後にはヨーが収まっている
+    const pass = after < Math.max(hRel * 2, 0.01) && yaw < 1;
+    ok = ok && pass; worst.push(`${kmh}km/h ${(hRel * 57.3).toFixed(1)}°→+${(after * 57.3).toFixed(1)}°`);
+  }
+  check('ちょん押しの余韻 (離した後に増える向き)', ok, worst.join(', '));
+}
+
 // ---- 横向きに滑っても速度が突然消えない (すべり摩擦ぶんだけ減速) ----
 {
   const c = new Car(); c.assist = 0; c.reset(0, 0, 0); c.vx = 80 / 3.6; c.vz = 0; c.gear = 3;   // 進行方向に対して真横 (β=90°)

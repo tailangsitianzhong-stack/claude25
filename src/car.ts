@@ -182,7 +182,7 @@ export class Car {
 
     // ---------- ステアリング ----------
     const target = inp.steer;
-    const rate = (Math.abs(target) > Math.abs(this.steer) && Math.sign(target) === Math.sign(this.steer || target) ? 4.0 : 6.0) * dt;
+    const rate = (Math.abs(target) > Math.abs(this.steer) && Math.sign(target) === Math.sign(this.steer || target) ? 4.0 : 14.0) * dt;   // 戻し/切り返しは速く
     this.steer += clamp(target - this.steer, -rate, rate);
     const spd0 = Math.hypot(vf, vl);
     // 横向きに滑っているときも β を正しく (バックギアで後退中は 0 とみなす)
@@ -390,6 +390,14 @@ export class Car {
       const omegaKin = (vfN * Math.tan(delta)) / WHEELBASE;
       omegaN = omegaN * k + omegaKin * (1 - k);
       vlN *= k;
+    }
+
+    // 舵を離したときのヨーの減衰 (セルフアライニング/ヨーダンピング):
+    // 手を離したハンドルは直進へ戻り、車体の回転もすぐ収まる。グリップ走行中だけ働かせ、
+    // ドリフト・キック・サイドブレーキ中、舵を入れているときには効かない
+    if (vfN > 3 && hb < 0.05 && kickK === 0 && Math.abs(beta) < 0.1 && Math.abs(this.rearSlip) < 0.12 * vref) {
+      const released = clamp(1 - Math.abs(this.steer) / 0.1, 0, 1);
+      if (released > 0) omegaN *= Math.exp(-(7 + 6 * this.assist) * released * clamp((vfN - 3) / 4, 0, 1) * dt);
     }
 
     // スタビリティアシスト: 大きく滑ったら舵角どおりのヨーへ引き戻す (サイドブレーキ中は効かせない)

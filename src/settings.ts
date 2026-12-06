@@ -22,7 +22,12 @@ export function loadSettings(): Settings {
   const d: Settings = { quality: 'auto', tod: 'day', mode: 'free', assist: 'high', steerUI: 'wheel' };
   try {
     const s = JSON.parse(localStorage.getItem(KEY) || '{}');
-    return { ...d, ...s };
+    const m = { ...d, ...s } as Settings;
+    // 古い/壊れた保存値は既定値へ (未知のアシスト名などで物理が NaN になるのを防ぐ)
+    if (!(m.assist in ASSIST_VALUE)) m.assist = d.assist;
+    if (m.steerUI !== 'wheel' && m.steerUI !== 'button') m.steerUI = d.steerUI;
+    if (m.mode !== 'free' && m.mode !== 'attack' && m.mode !== 'drift') m.mode = d.mode;
+    return m;
   } catch {
     return d;
   }

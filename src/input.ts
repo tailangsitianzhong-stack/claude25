@@ -114,13 +114,15 @@ export class Input {
     // タップなら小舵角、押し続ければフルロックまで。逆方向へは一気に切り返せる
     const dir = (k('KeyD') || k('ArrowRight') || this.padR ? 1 : 0) - (k('KeyA') || k('ArrowLeft') || this.padL ? 1 : 0);
     const build = lerp(2.6, 0.9, spd ** 0.6);            // 切り足し速度 [/s]
-    const back = lerp(3.4, 6.0, spd);                    // 戻り速度 [/s]
+    // 戻り速度 [/s]: 離したらすぐ直進に戻す。遅いと「離したあともしばらく曲がり続ける」ので、
+    // ちょん押しで余計に曲がってしまう (舵角の積分ぶんだけ向きが変わる)。小舵角ほど素早く戻す
+    const back = lerp(8, 11, spd) * (1 + 1.2 * (1 - Math.min(1, Math.abs(this.kbSteer) * 1.6)));
     if (dir === 0) this.kbSteer = this.approach(this.kbSteer, 0, dt * back);
     else if (this.kbSteer * dir < 0) this.kbSteer = this.approach(this.kbSteer, 0, dt * (back + build) * 1.4);   // 切り返し
     else this.kbSteer = this.approach(this.kbSteer, dir, dt * build);
 
     // ---- タッチのハンドル: 指を離すとまっすぐに戻る (速いほど勢いよく) ----
-    if (!this.wheelActive) this.wheelRot = this.approach(this.wheelRot, 0, dt * lerp(2.6, 6.0, spd));
+    if (!this.wheelActive) this.wheelRot = this.approach(this.wheelRot, 0, dt * lerp(5.5, 9.0, spd));
     this.wheelEl.style.transform = `rotate(${this.wheelRot}rad)`;
     const touchSteer = expo(this.wheelRot / this.wheelMax, 1.35);
 
