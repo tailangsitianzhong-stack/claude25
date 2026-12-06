@@ -67,7 +67,7 @@ function setupTouge() {
 }
 function trafficCount() {
   if (!town || !tier) return 0;
-  const base = tier.drawDist <= 750 ? 20 : tier.drawDist <= 1100 ? 36 : 56;
+  const base = tier.drawDist <= 750 ? 32 : tier.drawDist <= 1100 ? 56 : 84;
   return settings.traffic === 'off' ? 0 : settings.traffic === 'few' ? Math.round(base * 0.5) : base;
 }
 const gnd = newGround();        // 物理ステップごとの路面

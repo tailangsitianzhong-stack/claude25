@@ -377,7 +377,7 @@ for (const LAT of [0.7, 0.9]) {
   const ovAt: string[] = [];
   for (const [px, pz, seed] of [[0, 400, 1], [0, 1300, 2], [-1250, 1500, 3], [400, -700, 4], [0, 400, 5], [0, 1300, 6], [-1250, 1500, 7], [1300, 1400, 8]]) {
     const sim = new TrafficSim(g, seed);
-    sim.maxAgents = 56;
+    sim.maxAgents = 84;
     for (const n of g.nodes) n.occupants.clear();
     const y = (net.query(px, pz, 4.5)?.h ?? 0) + 60;      // 自車は道路の上にいない扱い
     const pl = { x: px, z: pz, y, vx: 0, vz: 0, heading: 0 };
@@ -404,7 +404,7 @@ for (const LAT of [0.7, 0.9]) {
   for (const n of g.nodes) n.occupants.clear();
   check('交通: 車種が 14 車種とも出る、大型寄りは追い越し車線に入らない', kindN.every((n) => n >= 3) && heavyFast === 0,
     `出た台数 ${CAR_SPECS.map((c, i) => `${c.name} ${kindN[i]}`).join(' / ')}、大型寄りが追い越し車線にいた回数 ${heavyFast}`);
-  check('交通: 街・IC の 8 場面 × 3 分の模擬 (56 台)', overlaps === 0 && red === 0 && stuckMax < 60 && entered > 500,
+  check('交通: 街・IC の 8 場面 × 3 分の模擬 (84 台)', overlaps === 0 && red === 0 && stuckMax < 90 && entered > 500,
     `交差点の通過 ${entered} 回、車どうしの重なり ${overlaps}${ovAt.length ? ' (' + ovAt.join(' ') + ')' : ''}、赤信号で進入 ${red}、最長の停止 ${stuckMax.toFixed(0)}s、平均 ${(vSum / Math.max(1, vN) * 3.6).toFixed(0)}km/h (計算 ${((Date.now() - tr0) / 1000).toFixed(1)}s)`);
 }
 

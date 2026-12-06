@@ -87,7 +87,7 @@ export interface Agent {
 export interface PlayerState { x: number; z: number; y: number; vx: number; vz: number; heading: number }
 
 const ROAD_V: Record<string, number> = { expressway: 92, avenue: 50, arterial: 45, collector: 40, local: 30, coast: 55, touge: 40, 'touge-wide': 50, link: 55, ramp: 50 };
-const ROAD_W: Record<string, number> = { expressway: 3, avenue: 2, arterial: 2, collector: 1.3, local: 0.5, coast: 1.4, touge: 0.25, 'touge-wide': 0.4, link: 0.9, ramp: 0.5 };
+const ROAD_W: Record<string, number> = { expressway: 2, avenue: 3, arterial: 2.6, collector: 2, local: 1.1, coast: 1.2, touge: 0.25, 'touge-wide': 0.4, link: 0.8, ramp: 0.4 };
 
 const LAT_G = 0.25 * 9.81;        // カーブで許す横加速度
 const LOOK_FAN = 35;
@@ -319,10 +319,10 @@ export class TrafficSim {
   private manage(p: PlayerState, visible: (x: number, y: number, z: number) => boolean) {
     for (const a of this.agents) {
       const d = Math.hypot(a.x - p.x, a.z - p.z);
-      if (d > 650 || (a.stuckT > 25 && d > 120 && !visible(a.x, a.y + 1, a.z)) || this.closed.has(a.road)) this.kill(a);
+      if (d > 520 || (a.stuckT > 25 && d > 120 && !visible(a.x, a.y + 1, a.z)) || this.closed.has(a.road)) this.kill(a);
     }
     this.agents = this.agents.filter((a) => !a.dead);
-    for (let tries = 0; tries < 6 && this.agents.length < this.maxAgents; tries++) this.trySpawn(p, visible);
+    for (let tries = 0; tries < 12 && this.agents.length < this.maxAgents; tries++) this.trySpawn(p, visible);
   }
 
   private kill(a: Agent) {
@@ -331,18 +331,20 @@ export class TrafficSim {
   }
 
   private trySpawn(p: PlayerState, visible: (x: number, y: number, z: number) => boolean) {
-    // 自車のまわり 180〜550 m のマスから、重み (道路の種類) つきで1か所
-    const R = 550, keys: number[] = [];
+    // 自車のまわり 55〜450 m のマスから、重み (道路の種類) つきで1か所
+    const R = 450, keys: number[] = [];
     for (let gx = Math.floor((p.x - R) / 200); gx <= Math.floor((p.x + R) / 200); gx++)
       for (let gz = Math.floor((p.z - R) / 200); gz <= Math.floor((p.z + R) / 200); gz++) for (const k of this.slotGrid.get(gx + ',' + gz) ?? []) keys.push(k);
     if (!keys.length) return;
-    let tot = 0; for (const k of keys) tot += this.g.slots[k].w;
+    // 近いほど出やすくする (まわりの街が濃く見えるように)
+    const wk = (k: number) => { const q = this.g.slots[k], d = Math.hypot(q.x - p.x, q.z - p.z); return q.w * (d < 150 ? 4 : d < 260 ? 2.2 : 1); };
+    let tot = 0; for (const k of keys) tot += wk(k);
     let pick = this.rnd() * tot, sl = this.g.slots[keys[0]];
-    for (const k of keys) { pick -= this.g.slots[k].w; if (pick <= 0) { sl = this.g.slots[k]; break; } }
+    for (const k of keys) { pick -= wk(k); if (pick <= 0) { sl = this.g.slots[k]; break; } }
     const r = sl.road;
     if (this.closed.has(r)) return;
     const d = Math.hypot(sl.x - p.x, sl.z - p.z);
-    if (d < 180 || d > R) return;
+    if (d < 55 || d > R) return;
     const s = sl.s + (this.rnd() - 0.5) * 30;
     const dir: 1 | -1 = r.sec.oneWay ? 1 : this.rnd() < 0.5 ? 1 : -1;
     const cls = mixClass(r.type), kind: CarKind = pickW(this.kinds, (k) => CAR_SPECS[k].mix[cls], this.rnd()), spec = CAR_SPECS[kind];
@@ -493,13 +495,15 @@ export class TrafficSim {
     if (m.kind === 'diverge') return true;
     if (m.kind === 'merge') {
       // 本線の外側車線のすき間: 合流の間 (いま → 合流点に着く時刻) に、本線の車と横に並ぶ瞬間があれば待つ
-      const e = m.to, lane = 0, Lm = Math.max(0, dist) + (m.from.s - m.from.stopS) + 3, T = Lm / Math.max(6, a.v);
+      const e = m.to, lane = 0, Lm = Math.max(0, dist) + (m.from.s - m.from.stopS) + 3, ac = CAR_SPECS[a.kind].accel * 1.5, T = (-a.v + Math.sqrt(a.v * a.v + 2 * ac * Lm)) / ac;       // 加速しながら合流点へ
       for (const o of this.agents) {
         if (o === a || o.road !== e.road || o.dir !== e.dir || o.turn || (o.lane !== lane && Math.abs(o.off - laneOffset(e.road, e.dir, lane)) > 1.8)) continue;
         const dNow = (o.s - e.startS) * e.dir;
         const r0 = dNow + Lm, rT = dNow + o.v * T;          // 自分から見た相手の前後位置 (いま・合流点で)
-        const lo = -(7 + o.v * 0.9), hi = 8 + KIND_SIZE[o.kind][0] + a.v * 0.5;
-        if (Math.min(r0, rT) < hi && Math.max(r0, rT) > lo) return false;
+        // 長く待った車は、少し狭いすき間でも入る (本線の後ろの車がブレーキで合わせる)
+        const pat = Math.max(0.25, Math.min(1, 1.3 - a.stuckT / 20)), lo = -(7 + o.v * 0.9) * pat, hi = (8 + KIND_SIZE[o.kind][0] + a.v * 0.5) * (0.5 + pat / 2);
+        // 25 秒以上待った車は、通り過ぎる途中ではなく 今と合流点の 2 点だけを見る
+        if (a.stuckT > 25 ? (r0 > lo && r0 < hi) || (rT > lo && rT < hi) : Math.min(r0, rT) < hi && Math.max(r0, rT) > lo) return false;
       }
       if (p) {
         const pf = this.projectS(e.road, p.x, p.z);
