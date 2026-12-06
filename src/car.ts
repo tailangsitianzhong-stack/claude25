@@ -144,6 +144,7 @@ export class Car {
   private rollV = 0;
   rearSlip = 0;         // 後輪の周速 - 車速 [m/s] (+=空転, -=ロック)
   private slideHold = 0;
+  private relT = 0;     // 舵が中立にある時間 [s]
 
   reset(x: number, z: number, heading: number) {
     this.x = x; this.z = z; this.heading = heading;
@@ -151,7 +152,7 @@ export class Car {
     this.gear = 1; this.rpm = IDLE; this.steer = this.delta = 0;
     this.speed = this.vf = this.vl = this.beta = 0;
     this.latAcc = this.longAcc = this.slip = this.wheelspin = this.ax = 0;
-    this.pitchA = this.pitchV = this.rollA = this.rollV = this.rearSlip = this.slideHold = 0;
+    this.pitchA = this.pitchV = this.rollA = this.rollV = this.rearSlip = this.slideHold = this.relT = 0;
     this.shiftTimer = this.revTimer = this.sinceShift = this.driveSlow = this.kickTimer = this.kickCooldown = 0;
     this.boost = this.load = 0; this.limiter = this.shifting = false;
   }
@@ -315,7 +316,13 @@ export class Car {
     // 舵を離したら「まっすぐに戻したい」とみなす: ドリフト維持の駆動力は抜き、後輪のグリップを戻す。
     // (離しても角度を保ち続けると「ボタンを離したのに勝手に曲がり続ける」ように感じる)
     const hold = clamp(Math.abs(this.steer) / 0.2, 0, 1);
-    const relK = this.driftAssist > 0 ? (1 - hold) * clamp((aB - 0.1) / 0.15, 0, 1) : 0;
+    // 舵が中立にある時間: 切り返しで一瞬 0 を横切っただけでは「離した」とみなさない
+    this.relT = Math.abs(this.steer) < 0.1 ? this.relT + dt : 0;
+    // 舵角から見込まれるヨーレートを超えて回っている量 (超過分 = 後輪が滑って回されている)
+    const omegaKin0 = (vf * Math.tan(delta)) / WHEELBASE;
+    const yawEx = omega * omegaKin0 >= 0 ? Math.max(0, Math.abs(omega) - Math.abs(omegaKin0)) : Math.abs(omega);
+    // 滑っている (β が大きい) か、舵を戻しているのに車体が勢いよく回っている (ヨーレートが大きい = スピン気味)
+    const relK = (1 - hold) * Math.max(clamp((aB - 0.1) / 0.15, 0, 1), clamp((yawEx - 0.15) / 0.3, 0, 1)) * (this.driftAssist > 0 ? clamp((this.relT - 0.06) / 0.1, 0, 1) : clamp(this.relT / 0.03, 0, 1)) * (reverse ? 0 : 1);
     if (slide > 0 && drive > 0.4) Fdrive = Math.max(Fdrive * (1 + 0.7 * slide * drive), Dr0 * 0.95 * slide * Math.min(1, drive * 1.25));
     let Fdf = 0;
     if (Fdrive !== 0) {
@@ -422,8 +429,10 @@ export class Car {
     }
 
     // ドリフトアシスト: 舵を離したら車体を進行方向へ向けて素早く戻す (カウンターステアだけだと戻りが遅い)
-    if (this.driftAssist > 0 && relK > 0 && hb < 0.05 && vfN > 5 && kickK === 0) {
-      omegaN += (clamp(2.5 * beta, -0.9, 0.9) - omegaN) * Math.min(1, relK * 6 * dt);
+    // アシストなしでも同じ: 舵を離したら (戻したい意思) 車体を進行方向へ向ける。ただし強めすぎず「なし」らしさは残す。
+    // (アシスト強/弱は上のスタビリティアシストが担当)
+    if ((this.driftAssist > 0 || this.assist === 0) && relK > 0 && hb < 0.05 && Math.hypot(vfN, vlN) > 3 && Math.abs(beta) < 1.7 && kickK === 0) {
+      omegaN += (clamp(2.5 * beta, -0.9, 0.9) - omegaN) * Math.min(1, relK * (this.driftAssist > 0 ? 6 : 4.5) * dt);
     }
 
     // 旧座標系で速度を組み立ててから回転

@@ -168,6 +168,20 @@ for (const assist of [1, 0.45]) {
     d.map((r, i) => `${[60, 100][i]}km/h β${r.rel.toFixed(0)}°→${r.back.toFixed(2)}s 行き過ぎ${r.over.toFixed(0)}°`).join(', '));
 }
 
+// ---- アシストなし: 発進から全開で舵を切り続けて離しても、回り続けない ----
+{
+  const c = new Car(); c.assist = 0; c.reset(0, 0, 0); c.vz = -2 / 3.6; let t = 0, hRel = 0, maxAfter = 0, kb = 0, back = -1;
+  const T = 2.0;
+  while (t < T + 3) {
+    kb = t < T ? Math.min(1, kb + 2.6 * DT) : Math.max(0, kb - 9 * DT);
+    c.update(DT, { throttle: 1, brake: 0, steer: kb, handbrake: 0 }, ROAD); t += DT;
+    if (Math.abs(t - T) < DT / 2) hRel = -c.heading;
+    if (t > T) { maxAfter = Math.max(maxAfter, Math.abs(-c.heading - hRel)); if (back < 0 && Math.abs(c.beta) < 0.1 && Math.abs(c.omega) < 0.15) back = t - T; }
+  }
+  check('アシストなしでも舵を離すと回り続けない', maxAfter * 57.3 < 60 && back > 0 && back < 2.2 && finite(c),
+    `離した後に増えた向き ${(maxAfter * 57.3).toFixed(0)}°, 直進に戻るまで ${back.toFixed(2)}s`);
+}
+
 // ---- コースを自動操縦で2周 ----
 for (const assist of [1, 0.45, 0]) {
   const tr = new Track(); const c = new Car(); c.assist = assist;
