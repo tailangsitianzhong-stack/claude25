@@ -14,7 +14,7 @@ import { TownStage } from '../src/stage/town/index';
 import { newGround } from '../src/stage/stage';
 import { StanceFollower, wheelGaps } from '../src/stage/stance';
 import { padContains, padH } from '../src/stage/town/sites';
-import { KIND_SIZE, TrafficSim, type Agent } from '../src/stage/town/traffic';
+import { KIND_SIZE, TrafficSim, laneCount, type Agent } from '../src/stage/town/traffic';
 import { TougeAttack, tougeCourses } from '../src/stage/town/touge';
 import { CAR_SPECS, validateCarSpecs } from '../src/stage/town/car-types';
 
@@ -371,7 +371,8 @@ for (const LAT of [0.7, 0.9]) {
     return true;
   };
   const tr0 = Date.now();
-  let overlaps = 0, stuckMax = 0, entered = 0, red = 0, vSum = 0, vN = 0;
+  let overlaps = 0, stuckMax = 0, entered = 0, red = 0, vSum = 0, vN = 0, heavyFast = 0;
+  const seen = new Set<number>(), kindN = CAR_SPECS.map(() => 0), kindV = CAR_SPECS.map(() => [0, 0]);
   const ovAt: string[] = [];
   for (const [px, pz, seed] of [[0, 400, 1], [0, 1300, 2], [-1250, 1500, 3], [400, -700, 4], [0, 400, 5], [0, 1300, 6], [-1250, 1500, 7], [1300, 1400, 8]]) {
     const sim = new TrafficSim(g, seed);
@@ -387,6 +388,9 @@ for (const LAT of [0.7, 0.9]) {
       const A = sim.agents;
       for (let i = 0; i < A.length; i++) {
         stuckMax = Math.max(stuckMax, A[i].stuckT); vSum += A[i].v; vN++;
+        if (!seen.has(seed * 100000 + A[i].id)) { seen.add(seed * 100000 + A[i].id); kindN[A[i].kind]++; }
+        if (A[i].road.type === 'expressway' && A[i].v > 5) { kindV[A[i].kind][0] += A[i].v; kindV[A[i].kind][1]++; }
+        if (CAR_SPECS[A[i].kind].heavy && A[i].road.type === 'expressway' && !A[i].turn && laneCount(A[i].road) >= 3 && A[i].lane >= laneCount(A[i].road) - 1) heavyFast++;
         for (let j = i + 1; j < A.length; j++) {
           const a = A[i], b = A[j];
           if (Math.abs(a.y - b.y) > 3 || Math.hypot(a.x - b.x, a.z - b.z) > 12 || !obb(a, b)) continue;
@@ -397,6 +401,8 @@ for (const LAT of [0.7, 0.9]) {
     entered += sim.stats.entered - s0.entered; red += sim.stats.redRun - s0.redRun;
   }
   for (const n of g.nodes) n.occupants.clear();
+  check('交通: 車種が 14 車種とも出る、大型寄りは追い越し車線に入らない', kindN.every((n) => n >= 3) && heavyFast === 0,
+    `出た台数 ${CAR_SPECS.map((c, i) => `${c.name} ${kindN[i]}`).join(' / ')}、大型寄りが追い越し車線にいた回数 ${heavyFast}`);
   check('交通: 街・IC の 8 場面 × 3 分の模擬 (56 台)', overlaps === 0 && red === 0 && stuckMax < 60 && entered > 500,
     `交差点の通過 ${entered} 回、車どうしの重なり ${overlaps}${ovAt.length ? ' (' + ovAt.join(' ') + ')' : ''}、赤信号で進入 ${red}、最長の停止 ${stuckMax.toFixed(0)}s、平均 ${(vSum / Math.max(1, vN) * 3.6).toFixed(0)}km/h (計算 ${((Date.now() - tr0) / 1000).toFixed(1)}s)`);
 }

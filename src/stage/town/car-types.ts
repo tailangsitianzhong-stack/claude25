@@ -53,6 +53,8 @@ export interface CarSpec {
   paints: [number, number][];
   /** 交通: 加速 [m/s²]、速度の係数、道路ごとの出やすさ (高速 / 街の幹線 / 生活道路 / 海岸・峠) */
   accel: number; vf: number;
+  /** 走り方: heavy = 大型寄り (高速の追い越し車線に入らない、車間を広く) / keepLeft = 左 (遅い側) の車線を好む */
+  heavy?: boolean; keepLeft?: boolean;
   mix: { exp: number; town: number; local: number; rural: number };
 }
 
@@ -84,6 +86,7 @@ export const CAR_SPECS: CarSpec[] = [
     bed: { u0: 1.42, u1: 3.395, floor: 0.66, gate: 0.29, frameY: 0.30 },
     paints: [[WHITE, 6], [SILVER, 1.5], [BLUE, 0.3], [GREEN, 0.2]],
     accel: 1.2, vf: 0.86, mix: { exp: 0.1, town: 0.6, local: 1.5, rural: 1.6 },
+    keepLeft: true,
   },
   {
     id: 'compact', name: 'コンパクトカー', ref: 'トヨタ ヤリス (MXPA10)・ホンダ フィット系',
@@ -163,6 +166,7 @@ export const CAR_SPECS: CarSpec[] = [
     roofItem: 'rails',
     paints: [[PEARL, 3], [BLACK, 2.5], [SILVER, 0.6], [GRAY, 0.6], [BEIGE, 0.6], [GREEN, 0.3]],
     accel: 1.5, vf: 1.02, mix: { exp: 0.9, town: 0.6, local: 0.3, rural: 0.9 },
+    
   },
   {
     id: 'lux-sedan', name: '高級セダン', ref: 'トヨタ クラウン (S220) 系',
@@ -186,6 +190,7 @@ export const CAR_SPECS: CarSpec[] = [
     bed: { u0: 1.72, u1: 4.69, floor: 1.00, gate: 0.40, frameY: 0.50 },
     paints: [[WHITE, 6], [SILVER, 0.8], [BLUE, 0.4], [GREEN, 0.3]],
     accel: 1.0, vf: 0.88, mix: { exp: 1.3, town: 0.8, local: 0.3, rural: 0.6 },
+    heavy: true, keepLeft: true,
   },
   {
     id: 'truck-2t-box', name: '2トントラック (箱車)', ref: 'いすゞ エルフ・三菱ふそう キャンター アルミバン系',
@@ -198,6 +203,7 @@ export const CAR_SPECS: CarSpec[] = [
     bed: { u0: 1.68, u1: 4.69, floor: 1.00, gate: 0, box: 3.00, frameY: 0.50 },
     paints: [[WHITE, 6], [SILVER, 0.6], [BLUE, 0.3]],
     accel: 0.9, vf: 0.86, mix: { exp: 1.6, town: 0.9, local: 0.3, rural: 0.6 },
+    heavy: true, keepLeft: true,
   },
   {
     id: 'van', name: 'ワンボックスバン', ref: 'トヨタ ハイエース (200系 標準ボディ)',
@@ -209,6 +215,7 @@ export const CAR_SPECS: CarSpec[] = [
     head: { y: 0.96, h: 0.17, w: 0.30, shape: 'h' }, tail: { y: 1.05, h: 0.52, w: 0.12, shape: 'v' },
     paints: [[WHITE, 6], [SILVER, 1.5], [BLACK, 0.8], [PEARL, 0.8]],
     accel: 1.3, vf: 0.97, mix: { exp: 1.0, town: 1.2, local: 0.8, rural: 0.8 },
+    keepLeft: true,
   },
   {
     id: 'taxi', name: 'タクシー', ref: 'トヨタ JPN TAXI',
@@ -221,6 +228,7 @@ export const CAR_SPECS: CarSpec[] = [
     roofItem: 'andon',
     paints: [[0x1d2436, 5], [BLACK, 2], [YELLOW, 1.2], [0x2f6b4f, 0.8]],
     accel: 1.6, vf: 0.98, mix: { exp: 0.2, town: 1.4, local: 0.4, rural: 0.2 },
+    keepLeft: true,
   },
 ];
 

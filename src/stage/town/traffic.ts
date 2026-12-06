@@ -345,14 +345,14 @@ export class TrafficSim {
     if (d < 180 || d > R) return;
     const s = sl.s + (this.rnd() - 0.5) * 30;
     const dir: 1 | -1 = r.sec.oneWay ? 1 : this.rnd() < 0.5 ? 1 : -1;
-    const lane = Math.floor(this.rnd() * laneCount(r));
+    const cls = mixClass(r.type), kind: CarKind = pickW(this.kinds, (k) => CAR_SPECS[k].mix[cls], this.rnd()), spec = CAR_SPECS[kind];
+    const nL = laneCount(r), lane = Math.min(Math.floor(this.rnd() * nL), spec.heavy && r.type === 'expressway' ? Math.max(0, nL - 2) : nL - 1);
     const off = laneOffset(r, dir, lane), q = pointAt(r, s, off);
     if (Math.abs(q.y - p.y) < 30 && visible(q.x, q.y + 1, q.z) && d < 380) return;
     // 交差点の中や近くの車のそばには置かない
     for (const n of this.g.nodes) if (Math.hypot(n.x - q.x, n.z - q.z) < n.r + 8 && Math.abs(n.y - q.y) < LEVEL_SEP) return;
     for (const ap of this.g.approachesAhead(r, dir)) if ((s - ap.stopS) * dir > -10 && (s - ap.s) * dir < 10) return;
     for (const o of this.agents) if (Math.hypot(o.x - q.x, o.z - q.z) < 30 && Math.abs(o.y - q.y) < LEVEL_SEP) return;
-    const cls = mixClass(r.type), kind: CarKind = pickW(this.kinds, (k) => CAR_SPECS[k].mix[cls], this.rnd()), spec = CAR_SPECS[kind];
     const vf = spec.vf * (0.93 + this.rnd() * 0.14), v0 = roadV(r) * vf;
     const color = pickW(spec.paints, (p) => p[1], this.rnd())[0];
     const a: Agent = {
@@ -423,7 +423,7 @@ export class TrafficSim {
     }
     if (p) this.fan(a, p.x, p.z, p.heading, 2.3, Math.hypot(p.vx, p.vz), lead, p.y);
     // IDM
-    const s0 = 2.2, T = a.road.type === 'expressway' ? 1.3 : 1.2, A = CAR_SPECS[a.kind].accel, B = 2.8;
+    const sp = CAR_SPECS[a.kind], s0 = 2.2, T = (a.road.type === 'expressway' ? 1.3 : 1.2) * (sp.heavy ? 1.35 : 1), A = sp.accel, B = sp.heavy ? 2.2 : 2.8;
     const v = a.v, vw = Math.max(0.5, vWant);
     const sStar = s0 + Math.max(0, v * T + (v * (v - vLead)) / (2 * Math.sqrt(A * B)));
     let acc = A * (1 - Math.pow(v / vw, 4)) - (gap < Infinity ? A * (sStar / Math.max(0.1, gap)) ** 2 : 0);
@@ -623,8 +623,9 @@ export class TrafficSim {
       // 遅い車に追いついたら右へ、空いていれば左へ戻る
       let slow = false;
       for (const o of this.agents) if (o !== a && !o.turn && o.road === a.road && o.dir === a.dir && o.lane === a.lane) { const ds = (o.s - a.s) * a.dir; if (ds > 0 && ds < 70 && o.v < a.v0 - 2.5) slow = true; }
-      target = slow && a.lane < nLane - 1 ? a.lane + 1 : !slow && a.lane > 0 && this.rnd() < 0.5 ? a.lane - 1 : a.lane;
-    } else if (this.rnd() < 0.05 && dist > 120) target = Math.max(0, Math.min(nLane - 1, a.lane + (this.rnd() < 0.5 ? -1 : 1)));
+      const top = CAR_SPECS[a.kind].heavy ? Math.max(0, nLane - 2) : nLane - 1;      // 大型寄りは追い越し車線に入らない
+      target = a.lane > top ? a.lane - 1 : slow && a.lane < top ? a.lane + 1 : !slow && a.lane > 0 && this.rnd() < (CAR_SPECS[a.kind].keepLeft ? 0.9 : 0.5) ? a.lane - 1 : a.lane;
+    } else if (this.rnd() < 0.05 && dist > 120) target = Math.max(0, Math.min(nLane - 1, a.lane + (CAR_SPECS[a.kind].keepLeft ? -1 : this.rnd() < 0.5 ? -1 : 1)));
     if (target === a.lane) return;
     // 移る車線の前後のすき間
     for (const o of this.agents) {
