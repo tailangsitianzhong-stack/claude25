@@ -52,6 +52,45 @@ export interface ForestChunk {
   data: Float32Array;
   /** 幹に当たる木の番号 (data の何本目か) */
   solid: Uint16Array;
+  /** 林のかたまり (中くらいの距離で 板 1 枚で描く)。CLUMP_STRIDE ずつ */
+  clumps: Float32Array;
+  nClumps: number;
+}
+
+/** 林のかたまり: まとまりを 4 × 4 に分けた区画 (約 25 m 角) ごとに 木をまとめる */
+export const CLUMP_DIV = 4;
+/** x, y (いちばん低い根元), z, 高さ (平均の 1.05 倍), 幅, 広葉樹の割合, 本数, 向き */
+export const CLUMP_STRIDE = 8;
+export const CLUMP = { x: 0, y: 1, z: 2, h: 3, w: 4, broad: 5, n: 6, rot: 7 } as const;
+
+function buildClumps(ci: number, cj: number, data: Float32Array, n: number) {
+  const D = CLUMP_DIV, B = CHUNK / D, X0 = BOUNDS.x0 + ci * CHUNK, Z0 = BOUNDS.z0 + cj * CHUNK;
+  const acc = new Float64Array(D * D * 8);
+  for (let k = 0; k < n; k++) {
+    const o = k * STRIDE, x = data[o], z = data[o + 2];
+    const b = Math.min(D - 1, Math.floor((z - Z0) / B)) * D + Math.min(D - 1, Math.floor((x - X0) / B)), a = b * 8;
+    if (acc[a] === 0) { acc[a + 4] = Infinity; acc[a + 6] = Infinity; acc[a + 7] = -Infinity; }
+    acc[a]++; acc[a + 1] += x; acc[a + 2] += z; acc[a + 3] += data[o + 3];
+    acc[a + 4] = Math.min(acc[a + 4], data[o + 1]);
+    acc[a + 5] += data[o + 7] !== TreeKind.Conifer ? 1 : 0;
+    acc[a + 6] = Math.min(acc[a + 6], x - data[o + 4], z - data[o + 4]);   // 広がり (下限・上限)
+    acc[a + 7] = Math.max(acc[a + 7], x + data[o + 4], z + data[o + 4]);
+  }
+  const out: number[] = [];
+  for (let b = 0; b < D * D; b++) {
+    const a = b * 8, m = acc[a];
+    if (!m) continue;
+    const cx = acc[a + 1] / m, cz = acc[a + 2] / m;
+    // 幅: 木の広がり (樹冠を含む) を 1 枚の板で覆う。1 本だけなら その木の大きさ
+    let w = 0;
+    for (let k = 0; k < n; k++) {
+      const o = k * STRIDE, x = data[o], z = data[o + 2];
+      const bb = Math.min(D - 1, Math.floor((z - Z0) / B)) * D + Math.min(D - 1, Math.floor((x - X0) / B));
+      if (bb === b) w = Math.max(w, Math.hypot(x - cx, z - cz) + data[o + 4]);
+    }
+    out.push(cx, acc[a + 4], cz, (acc[a + 3] / m) * 1.05, Math.min(34, Math.max(5, w * 2.3)), acc[a + 5] / m, m, hash2(ci * D + (b % D), cj * D + Math.floor(b / D), 12) * Math.PI);
+  }
+  return new Float32Array(out);
 }
 
 // ---- 乱数・雑音 (座標から決まる) ----
@@ -82,7 +121,7 @@ export function forestCover(x: number, z: number, h: number) {
   if (alt <= 0) return 0;
   // 大きな まだら (森と草地) + 中くらいの 切れ目
   const big = fbm(x / 340, z / 340, 11), mid = fbm(x / 90, z / 90, 23, 2);
-  const cover = sstep(0.3, 0.5, big) * (0.55 + 0.45 * sstep(0.3, 0.55, mid));
+  const cover = sstep(0.25, 0.47, big) * (0.55 + 0.45 * sstep(0.3, 0.55, mid));
   // 稜線の近くは まばら
   const top = 1 - 0.4 * sstep(170, TREELINE + 20, h);
   return alt * cover * top;
@@ -136,6 +175,9 @@ export class Forest {
     const j0 = Math.max(0, Math.floor((z - rad - BOUNDS.z0) / CHUNK)), j1 = Math.min(this.ncj - 1, Math.floor((z + rad - BOUNDS.z0) / CHUNK));
     for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) cb(this.chunk(i, j));
   }
+
+  /** 作ってあれば そのまとまり (なければ null。描画側が 1 回に作る数を抑えるのに使う) */
+  peek(ci: number, cj: number) { return this.cache.get(cj * 4096 + ci) ?? null; }
 
   /** (x, z) から rad 以内の 幹に当たる木 */
   solidNear(x: number, z: number, rad: number, cb: (tx: number, ty: number, tz: number, h: number) => void) {
@@ -239,8 +281,9 @@ export class Forest {
       if (rc.edge <= SOLID_EDGE && kind !== TreeKind.Shrub) solid.push(n);
       n++;
     }
+    const data = new Float32Array(tmp), clumps = buildClumps(ci, cj, data, n);
     this.built++;
     this.buildMs += (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
-    return { ci, cj, n, data: new Float32Array(tmp), solid: Uint16Array.from(solid) };
+    return { ci, cj, n, data, solid: Uint16Array.from(solid), clumps, nClumps: clumps.length / CLUMP_STRIDE };
   }
 }

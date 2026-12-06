@@ -564,7 +564,7 @@ function frame(now: number) {
   carRoot.updateMatrixWorld(true);
   camera.updateMatrixWorld(true);
   camera.getWorldPosition(camWorld);
-  world.update(carRoot.position, fx, fz, camWorld);
+  world.update(carRoot.position, fx, fz, camWorld, camera);
   if (minimap && frameCounter % 2 === 0) minimap.draw(car.x, car.z, car.heading, car.speed, town?.trains.trains);
   if (tier.shadows) renderer.shadowMap.needsUpdate = true;
 

@@ -14,6 +14,9 @@ import { BALLAST_TOP, TAPER, railLevel } from './rail-profile';
 import { BBuf, TownProps, addBuilding, buildingMaterial, wireSegments } from './townscape';
 import { Buf } from './buf';
 import { RoadsideScene } from './roadside-scene';
+import { ForestScene } from './forest-scene';
+import { FOREST_BUDGET } from './forest-lod';
+import { TIERS } from '../../quality';
 import type { TownStage } from './index';
 import type { Road } from '../roads';
 import type { Scenery } from '../../world';
@@ -61,6 +64,8 @@ export class TownScene implements Scenery {
   /** 線路の上の 踏切の区間 [s0, s1] (電車の車輪の高さに使う) */
   railCross: [number, number][] = [];
   private roadside: RoadsideScene;
+  /** 山の木 */
+  readonly forest: ForestScene;
   private seaNormal: THREE.Texture;
 
   constructor(private stage: TownStage, aniso: number) {
@@ -110,6 +115,8 @@ export class TownScene implements Scenery {
     const railRoad = stage.net.roads.find((r) => r.type === 'railway');
     if (railRoad) { this.trainScene = new TrainScene(railRoad, this.railCross); this.group.add(this.trainScene.group); }
     if (stage.railSide) { this.railSideScene = new RailSideScene(stage.railSide, (x, z) => stage.terrain.hf.sample(x, z)); this.group.add(this.railSideScene.group); }
+    this.forest = new ForestScene(stage.forest);
+    this.group.add(this.forest.group);
     this.buildSea();
     this.buildOuter();
   }
@@ -603,7 +610,10 @@ export class TownScene implements Scenery {
   }
 
   setDetail(d: Detail) { this.detail = d; }
-  setTier(t: Tier) { this.setDetail({ drawDist: t.drawDist, nearDist: t.nearDist, detailDist: t.detailDist }); this.props.setRadius(t.detailDist); }
+  setTier(t: Tier) {
+    this.setDetail({ drawDist: t.drawDist, nearDist: t.nearDist, detailDist: t.detailDist }); this.props.setRadius(t.detailDist);
+    this.forest.setBudget(FOREST_BUDGET[Math.max(0, TIERS.indexOf(t))] ?? FOREST_BUDGET[3]);
+  }
   /** 夜: 窓と店の明かり、街灯・防犯灯と路面の灯りの輪 */
   applyTod(windows: number, lamps: number) {
     this.buildingMat.emissiveIntensity = windows * 0.38;
@@ -627,9 +637,10 @@ export class TownScene implements Scenery {
    * 毎フレーム: 描画距離・詳細度の切り替え。地形は 近く 4 m / 中間 8 m / 遠く 16 m。
    * 細かい地形は必要になったら作り (1フレーム2つまで)、遠くなったら捨てる
    */
-  update(cam: THREE.Vector3, force = false) {
+  update(cam: THREE.Vector3, camera?: THREE.Camera, force = false) {
     const D = this.detail;
     const now = performance.now();
+    this.forest.update(cam, camera, now);
     this.props.update(cam, now);
     this.crossingScene.update(this.stage.crossings.time);
     this.trainScene?.update(this.stage.trains.trains);
@@ -666,7 +677,8 @@ export class TownScene implements Scenery {
       if (!c.group.visible) continue;
       c.group.traverseVisible((o) => { const m = o as THREE.Mesh; if (m.isMesh) { calls++; tris += (m.geometry.index?.count ?? 0) / 3; } });
     }
-    return { tris, calls };
+    const f = this.forest.stats();
+    return { tris: tris + f.tris, calls: calls + f.calls, forest: f };
   }
 }
 

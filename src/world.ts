@@ -9,7 +9,7 @@ export interface Scenery {
   setEnvMap(env: THREE.Texture | null): void;
   setTier(t: Tier): void;
   /** 毎フレーム (描画距離・詳細度の切り替え) */
-  update(cam: THREE.Vector3): void;
+  update(cam: THREE.Vector3, camera?: THREE.Camera): void;
   /** 描画距離の外を隠すのに必要な霧の濃さ */
   fogDensityMin(): number;
   /** カメラの位置の暗さ (トンネルの中 = 1) */
@@ -170,9 +170,9 @@ export class World {
    * 毎フレーム: 空をカメラに追従。影の範囲は車の少し前方を中心にし、
    * 光源空間でシャドウマップのテクセル単位にスナップして移動時のちらつきを抑える。
    */
-  update(carPos: THREE.Vector3, fwdX: number, fwdZ: number, camWorldPos: THREE.Vector3) {
+  update(carPos: THREE.Vector3, fwdX: number, fwdZ: number, camWorldPos: THREE.Vector3, camera?: THREE.Camera) {
     this.sky.position.copy(camWorldPos);
-    this.scenery?.update(camWorldPos);
+    this.scenery?.update(camWorldPos, camera);
     // トンネルの中: 日差しを消し、空の明るさを照明の色と明るさに置き換える
     const k = this.scenery?.shade?.(camWorldPos) ?? 0;
     if (Math.abs(k - this.shadeK) > 0.004) {
