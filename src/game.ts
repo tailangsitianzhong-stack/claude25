@@ -479,4 +479,4 @@ QualityManager.calibrate().then((hz) => {
 });
 
 // デバッグ/テスト用
-(window as unknown as { __game: unknown }).__game = { car, audio, drift, track, stage, scenery, settings, quality, input, cockpit, body, camera, setView, renderer, get state() { return state; } };
+(window as unknown as { __game: unknown }).__game = { car, audio, drift, track, stage, scenery, world, settings, quality, input, cockpit, body, camera, setView, renderer, get state() { return state; } };

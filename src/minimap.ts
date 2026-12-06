@@ -9,7 +9,7 @@ const MPP = 3;   // 下絵の 1 px = 3 m
 
 const ROAD_COLOR: Record<string, string> = {
   expressway: '#5a63d8', avenue: '#ff8a5c', coast: '#4fc3e8', touge: '#ff5c8a', 'touge-wide': '#ffb547', link: '#c9d2dc',
-  arterial: '#f2f2f2', collector: '#e6e6e6', local: '#cfcfcf',
+  arterial: '#f2f2f2', collector: '#e6e6e6', local: '#cfcfcf', railway: '#3a3a3a',
 };
 
 export class Minimap {
@@ -40,6 +40,9 @@ export class Minimap {
       const o = (py * W + px) * 4; img.data[o] = r; img.data[o + 1] = gg; img.data[o + 2] = b; img.data[o + 3] = 255;
     }
     g.putImageData(img, 0, 0);
+    // 建物
+    g.fillStyle = '#7d7a72';
+    for (const bd of stage.town.buildings) g.fillRect((bd.x0 - hf.x0) / MPP, (bd.z0 - hf.z0) / MPP, Math.max(1, (bd.x1 - bd.x0) / MPP), Math.max(1, (bd.z1 - bd.z0) / MPP));
     g.lineCap = 'round'; g.lineJoin = 'round';
     const order = [...stage.net.roads].sort((a, b) => a.rank - b.rank);
     for (const r of order) {

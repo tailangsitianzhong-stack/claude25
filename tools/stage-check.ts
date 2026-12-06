@@ -21,13 +21,13 @@ function check(name: string, ok: boolean, detail: string) {
 
 // ---- 規格 (幅員) ----
 {
-  const want: Record<RoadType, number> = { expressway: 31.5, avenue: 24, coast: 7.5, touge: 6.5, 'touge-wide': 7.5, link: 9, arterial: 20, collector: 12, local: 7 };
+  const want: Record<RoadType, number> = { expressway: 31.5, avenue: 24, coast: 7.5, touge: 6.5, 'touge-wide': 7.5, link: 9, arterial: 20, collector: 12, local: 7, railway: 8.6 };
   const bad: string[] = [];
   for (const k of Object.keys(want) as RoadType[]) {
     const s = SECTIONS[k], w = sectionWidth(s);
-    if (Math.abs(w - want[k]) > 1e-6 || s.laneWidth < 2.75 || s.laneWidth > 3.5) bad.push(`${k} ${w}m 車線${s.laneWidth}m`);
+    if (Math.abs(w - want[k]) > 1e-6 || (k !== 'railway' && (s.laneWidth < 2.75 || s.laneWidth > 3.5))) bad.push(`${k} ${w}m 車線${s.laneWidth}m`);
   }
-  check('道路の幅員が規格どおり', bad.length === 0, bad.join(', ') || '9種類すべて一致 (車線 2.75〜3.5m)');
+  check('道路の幅員が規格どおり', bad.length === 0, bad.join(', ') || '10種類すべて一致 (車線 2.75〜3.5m、鉄道は複線 8.6m)');
   check('車の寸法', SCALE.car.length === 4.6 && SCALE.car.width === 1.78, `${SCALE.car.length}×${SCALE.car.width}m`);
 }
 
@@ -80,6 +80,44 @@ for (const r of net.roads) {
   check('道路が地形に埋もれない', buried < 0.05, `地形が路面より最大 ${buried.toFixed(3)}m 上 ${buriedAt}`);
 }
 
+// ---- 街 (M1): 建物・小物・橋 ----
+{
+  const T = st.town;
+  // 建物は どの道路の「舗装 + 歩道」からも 0.8 m 以上離れる
+  let worst = Infinity, at = '';
+  for (const b of T.buildings) {
+    const pts: [number, number][] = [];
+    for (let k = 0; k <= 4; k++) { const u = k / 4; pts.push([b.x0 + (b.x1 - b.x0) * u, b.z0], [b.x0 + (b.x1 - b.x0) * u, b.z1], [b.x0, b.z0 + (b.z1 - b.z0) * u], [b.x1, b.z0 + (b.z1 - b.z0) * u]); }
+    for (const [x, z] of pts) net.forEachNear(x, z, 30, (o, _i, _t, d) => {
+      const gap = d - o.hw - o.sec.sidewalk;
+      if (gap < worst) { worst = gap; at = `${o.id} (${x.toFixed(0)}, ${z.toFixed(0)})`; }
+    });
+  }
+  check(`建物が道路・歩道にかからない (${T.buildings.length}棟)`, worst >= 0.75, `最も近い建物 ${worst.toFixed(2)}m ${at}`);
+  const hs = T.buildings.map((b) => b.y1 - b.y0), floorsOk = T.buildings.every((b) => b.floors >= 1 && b.floors <= 20);
+  // 階数 × 階高 + 基礎 0.3 m。斜面の敷地では低い側が最大 4 m 長くなる (段差の基礎)
+  const step = T.buildings.map((b) => b.y1 - b.y0 - b.floors * b.fh - (b.kind === 'office' ? 0.6 : 0.3) - 0.3);
+  const houses = T.buildings.filter((b) => b.kind === 'house');
+  check('建物の高さ (階数 × 階高)', floorsOk && Math.max(...hs) < 80 && houses.every((b) => b.floors === 2 && b.fh === 3.0) && Math.max(...step) < 4 && Math.min(...step) > -0.01,
+    `最高 ${Math.max(...hs).toFixed(0)}m、住宅は2階 × 3.0m、斜面の基礎の段差 最大 ${Math.max(...step).toFixed(1)}m`);
+  // 街灯・電柱・信号・踏切の柱は舗装の上に立たない
+  let onPave = 0, pw = '';
+  for (const [name, list] of [['街灯', T.lamps], ['電柱', T.poles], ['信号', T.signals], ['踏切', T.crossings]] as const) for (const p of list) {
+    net.forEachNear(p.x, p.z, 20, (o, _i, _t, d) => { if (o.type !== 'railway' && d < o.hw + 0.2) { onPave++; pw = `${name} (${p.x.toFixed(0)}, ${p.z.toFixed(0)}) on ${o.id}`; } });
+  }
+  check(`柱が車道に立たない (街灯${T.lamps.length} 電柱${T.poles.length} 信号${T.signals.length} 踏切${T.crossings.length})`, onPave === 0, onPave ? `${onPave} 本 例: ${pw}` : 'すべて車道の外');
+  // 橋: 水面から床版の下まで 0.5 m 以上
+  let minClr = Infinity, cw = '';
+  const lv = st.terrain.riverLevel, R = st.layout.river;
+  for (const b of T.bridges) for (let i = b.i0; i <= b.i1; i++) {
+    let best = Infinity, lvl = 0;
+    for (let k = 0; k < R.length; k++) { const d = Math.hypot(R[k][0] - b.road.x[i], R[k][1] - b.road.z[i]); if (d < best) { best = d; lvl = lv[k]; } }
+    const c = b.road.h[i] - 1.0 - lvl;
+    if (c < minClr) { minClr = c; cw = b.road.id; }
+  }
+  check(`橋の下の空き (${T.bridges.length}か所)`, minClr > 0.5, `水面から床版の下まで 最小 ${minClr.toFixed(2)}m (${cw})`);
+}
+
 // ---- 全道路を自動操縦で両方向に ----
 {
   const DT = 1 / 240;
@@ -88,6 +126,7 @@ for (const r of net.roads) {
   let total = 0, simT = 0;
   const tw = Date.now();
   for (const r of net.roads) for (const dir of [1, -1]) {
+    if (r.type === 'railway') continue;
     // 左側通行: 進行方向の左側の車線の中心を走る
     const sec = r.sec, off = sec.median / 2 + sec.innerShoulder + (sec.lanesPerSide - 0.5) * sec.laneWidth;
     const idx = Array.from({ length: r.n }, (_, k) => (dir > 0 ? k : r.n - 1 - k));

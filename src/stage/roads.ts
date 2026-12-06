@@ -146,7 +146,7 @@ export class RoadNetwork {
     for (const r of this.roads) for (let i = 0; i < r.n - 1; i++) { sr.push(r.index); si.push(i); }
     this.segRoad = Int32Array.from(sr); this.segIdx = Int32Array.from(si);
     this.grid.build(sr.length, (k) => {
-      const r = this.roads[sr[k]], i = si[k], m = r.hw + SCALE.verge + 2;
+      const r = this.roads[sr[k]], i = si[k], m = r.hw + Math.max(SCALE.verge, r.sec.sidewalk) + 2;
       return [Math.min(r.x[i], r.x[i + 1]) - m, Math.min(r.z[i], r.z[i + 1]) - m, Math.max(r.x[i], r.x[i + 1]) + m, Math.max(r.z[i], r.z[i + 1]) + m];
     });
   }
@@ -266,7 +266,7 @@ export class RoadNetwork {
   /**
    * ガードレールと壁を作る。heightAt は地形の高さ (路肩の外が落ちているかの判定に使う)
    */
-  buildWalls(heightAt: (x: number, z: number) => number) {
+  buildWalls(heightAt: (x: number, z: number) => number, extra: Wall[] = []) {
     this.rails = []; this.walls = [];
     const runs = (ok: boolean[], minLen: number) => {
       // 短い切れ目は埋め、短い区間は消す
@@ -325,6 +325,7 @@ export class RoadNetwork {
       const w = r.hw + 1, nx = -r.tz[end], nz = r.tx[end];
       this.walls.push({ ax: x - nx * w, az: z - nz * w, bx: x + nx * w, bz: z + nz * w });
     }
+    for (const w of extra) this.walls.push(w);
     this.wallGrid = new SegGrid(this.grid.x0, this.grid.z0, b.x1 + 64, b.z1 + 64, 16);
     this.wallGrid.build(this.walls.length, (k) => {
       const w = this.walls[k], m = 4;
@@ -339,15 +340,15 @@ export class RoadNetwork {
     for (let p = g.start[c]; p < g.start[c + 1]; p++) cb(this.walls[g.items[p]]);
   }
 
-  /** 復帰用: いちばん近い道路の中心線上の点 (遠くても探す) */
+  /** 復帰用: いちばん近い道路の中心線上の点 (遠くても探す。線路は除く) */
   nearest(x: number, z: number) {
     for (const rad of [40, 160, 600]) {
       let best: { r: Road; i: number; t: number; d: number } | null = null;
-      this.forEachNear(x, z, rad, (r, i, t, d) => { if (!best || d < best.d) best = { r, i, t, d }; });
+      this.forEachNear(x, z, rad, (r, i, t, d) => { if (r.type !== 'railway' && (!best || d < best.d)) best = { r, i, t, d }; });
       if (best) return best as { r: Road; i: number; t: number; d: number };
     }
     let best = { r: this.roads[0], i: 0, t: 0, d: Infinity };
-    for (const r of this.roads) for (let i = 0; i < r.n; i++) { const d = Math.hypot(r.x[i] - x, r.z[i] - z); if (d < best.d) best = { r, i, t: 0, d }; }
+    for (const r of this.roads) if (r.type !== 'railway') for (let i = 0; i < r.n; i++) { const d = Math.hypot(r.x[i] - x, r.z[i] - z); if (d < best.d) best = { r, i, t: 0, d }; }
     return best;
   }
 }

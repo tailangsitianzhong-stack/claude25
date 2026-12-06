@@ -7,6 +7,7 @@ import { groundDetailTexture, roadTexture } from '../../textures';
 import { SCALE } from '../scale';
 import { Ground } from '../terrain';
 import { naturalHeight } from './layout';
+import { BBuf, TownProps, addBuilding, buildingMaterial, wireSegments } from './townscape';
 import type { TownStage } from './index';
 import type { Road } from '../roads';
 import type { Scenery } from '../../world';
@@ -72,6 +73,9 @@ export class TownScene implements Scenery {
   private lodMin: Float32Array;   // 遠景用: 16 m 格子の各点で周囲の最低の高さ
   private nlx: number; private nlz: number;
   private buildQueue: { c: Chunk; lod: number }[] = [];
+  private buildingMat: THREE.MeshStandardMaterial;
+  private riverMat: THREE.MeshStandardMaterial;
+  private props: TownProps;
 
   constructor(private stage: TownStage, aniso: number) {
     const hf = stage.terrain.hf;
@@ -103,7 +107,13 @@ export class TownScene implements Scenery {
       this.chunks.push(c);
       this.group.add(group);
     }
+    this.buildingMat = buildingMaterial(aniso);
+    this.riverMat = new THREE.MeshStandardMaterial({ color: 0x35585a, roughness: 0.18, metalness: 0.1 });
     this.buildRoads(aniso);
+    this.buildBuildings();
+    this.buildRiver();
+    this.props = new TownProps(stage.town);
+    this.group.add(this.props.group);
     this.buildSea();
     this.buildOuter();
   }
@@ -210,7 +220,7 @@ export class TownScene implements Scenery {
       if (!b) { b = { asphalt: new Buf(), line: new Buf(), misc: new Buf(), rail: new Buf() }; buckets.set(c, b); }
       return b;
     };
-    const WHITE = col(0xe8e8e2), YELLOW = col(0xe0a92a), VERGE = col(0x8a8578), CONC = col(0xb4b2aa), CURB = col(0xa8a69e), METAL = col(0xc9ccd0), POST = col(0x8d9196);
+    const WALK = col(0xb3aea4), WHITE = col(0xe8e8e2), YELLOW = col(0xe0a92a), VERGE = col(0x8a8578), CONC = col(0xb4b2aa), CURB = col(0xa8a69e), METAL = col(0xc9ccd0), POST = col(0x8d9196);
 
     for (const r of net.roads) {
       const lift = r.rank * 0.004;     // 交差点で順位の高い道路が上に見える
@@ -227,15 +237,30 @@ export class TownScene implements Scenery {
       }
       if (sec.median === 0 && sec.centerLine !== 'none') lines.push({ off: 0, solid: sec.centerLine === 'yellow', color: sec.centerLine === 'yellow' ? YELLOW : WHITE, ...gen });
 
+      if (r.type === 'railway') { this.buildTrack(r, bucket); continue; }
+      const sw = sec.sidewalk, hc = SCALE.curb;
       for (let i = 0; i < r.n - 1; i++) {
         const mx = (r.x[i] + r.x[i + 1]) / 2, mz = (r.z[i] + r.z[i + 1]) / 2;
         const b = bucket(mx, mz);
         const s0 = r.s[i], s1 = r.s[i + 1];
         // 舗装 (UV はメートル / 6)
         b.asphalt.quad(P(i, -hw), P(i, hw), P(i + 1, hw), P(i + 1, -hw), null, [-hw / 6, s0 / 6, hw / 6, s0 / 6, hw / 6, s1 / 6, -hw / 6, s1 / 6]);
-        // 路肩の外の砂利帯 (近くだけ描く)
-        b.line.quad(P(i, -hw - SCALE.verge, 0.02), P(i, -hw, 0.02), P(i + 1, -hw, 0.02), P(i + 1, -hw - SCALE.verge, 0.02), VERGE);
-        b.line.quad(P(i, hw, 0.02), P(i, hw + SCALE.verge, 0.02), P(i + 1, hw + SCALE.verge, 0.02), P(i + 1, hw, 0.02), VERGE);
+        if (sw > 0) {
+          // 歩道 (縁石 15 cm)。交差する道路の上では切る
+          for (const s of [-1, 1]) {
+            const o0 = s * hw, o1 = s * (hw + sw);
+            const ex = mx - r.tz[i] * s * (hw + sw / 2), ez = mz + r.tx[i] * s * (hw + sw / 2);
+            if (net.onOtherRoad(r, ex, ez, 0.3)) continue;
+            const [lo, hi] = s < 0 ? [o1, o0] : [o0, o1];
+            b.misc.quad(P(i, lo, hc), P(i, hi, hc), P(i + 1, hi, hc), P(i + 1, lo, hc), WALK);
+            if (s < 0) b.misc.quad(P(i + 1, o0, 0), P(i + 1, o0, hc), P(i, o0, hc), P(i, o0, 0), CURB);
+            else b.misc.quad(P(i, o0, 0), P(i, o0, hc), P(i + 1, o0, hc), P(i + 1, o0, 0), CURB);
+          }
+        } else {
+          // 路肩の外の砂利帯 (近くだけ描く)
+          b.line.quad(P(i, -hw - SCALE.verge, 0.02), P(i, -hw, 0.02), P(i + 1, -hw, 0.02), P(i + 1, -hw - SCALE.verge, 0.02), VERGE);
+          b.line.quad(P(i, hw, 0.02), P(i, hw + SCALE.verge, 0.02), P(i + 1, hw + SCALE.verge, 0.02), P(i + 1, hw, 0.02), VERGE);
+        }
         // 大通りの中央分離帯 (縁石で囲った帯。M1 で植栽)
         if (r.type === 'avenue') {
           const m = sec.median / 2, hc = SCALE.curb;
@@ -296,6 +321,34 @@ export class TownScene implements Scenery {
       }
     }
 
+    // 横断歩道・停止線
+    for (const q of this.stage.town.paint) {
+      const b = bucket(q[0][0], q[0][2]);
+      b.line.quad(q[0], q[1], q[2], q[3], WHITE);
+    }
+    // 橋: 床版 (厚さ 1 m) と高欄
+    const BR = SCALE.bridge;
+    for (const br of this.stage.town.bridges) {
+      const r = br.road, lift = r.rank * 0.004, H = br.half;
+      const Pb = (i: number, off: number, dy: number) => [r.x[i] - r.tz[i] * off, r.surfaceH(i, 0, Math.sign(off) * Math.min(Math.abs(off), r.hw)) + lift + dy, r.z[i] + r.tx[i] * off];
+      for (let i = br.i0; i < br.i1; i++) {
+        const b = bucket(r.x[i], r.z[i]);
+        b.misc.quad(Pb(i, H, -BR.deck), Pb(i, -H, -BR.deck), Pb(i + 1, -H, -BR.deck), Pb(i + 1, H, -BR.deck), CONC);
+      }
+      // 床版の側面と高欄 (小片ごと)
+      const wb = r.type === 'railway' ? 0 : r.sec.sidewalk > 0 ? SCALE.curb : 0;
+      const Q = (k: number, u: number, off: number, dy: number) => {
+        const x = r.x[k] + (r.x[k + 1] - r.x[k]) * u, z = r.z[k] + (r.z[k + 1] - r.z[k]) * u;
+        return [x - r.tz[k] * off, r.surfaceH(k, u, Math.sign(off) * Math.min(Math.abs(off), r.hw)) + lift + dy, z + r.tx[k] * off];
+      };
+      for (const pc of br.pieces) {
+        const b = bucket(r.x[pc.k], r.z[pc.k]), o = pc.s * H, oi = pc.s * (H - 0.3), k = pc.k, u0 = pc.u0, u1 = pc.u1, top = BR.parapet + wb;
+        b.misc.quad(Q(k, u0, o, -BR.deck), Q(k, u1, o, -BR.deck), Q(k, u1, o, top), Q(k, u0, o, top), CONC);
+        b.misc.quad(Q(k, u0, oi, wb), Q(k, u1, oi, wb), Q(k, u1, oi, top), Q(k, u0, oi, top), CONC);
+        b.misc.quad(Q(k, u0, oi, top), Q(k, u1, oi, top), Q(k, u1, o, top), Q(k, u0, o, top), CONC);
+      }
+    }
+
     for (const [c, b] of buckets) {
       const add = (buf: Buf, mat: THREE.Material, list: THREE.Object3D[], shadow: boolean) => {
         if (!buf.count) return;
@@ -308,6 +361,93 @@ export class TownScene implements Scenery {
       add(b.line, lineMat, c.detail, false);
       add(b.rail, railMat, c.detail, true);
     }
+  }
+
+  /** 線路: バラスト・枕木・レール (複線)。踏切 (道路の上) ではバラストと枕木を描かない */
+  private buildTrack(r: Road, bucket: (x: number, z: number) => { misc: Buf; rail: Buf }) {
+    const net = this.stage.net, R = SCALE.rail, lift = r.rank * 0.004, hw = r.hw;
+    const BAL = col(0x8a8378), SLP = col(0x9b968c), STEEL = col(0x6e6a66);
+    const P = (i: number, u: number, off: number, dy: number) => {
+      const j = Math.min(i + 1, r.n - 1);
+      const x = r.x[i] + (r.x[j] - r.x[i]) * u, z = r.z[i] + (r.z[j] - r.z[i]) * u;
+      return [x - r.tz[i] * off, r.surfaceH(i, u, 0) + lift + dy, z + r.tx[i] * off];
+    };
+    const tracks = [-R.trackSpacing / 2, R.trackSpacing / 2];
+    let acc = 0;
+    for (let i = 0; i < r.n - 1; i++) {
+      const mx = (r.x[i] + r.x[i + 1]) / 2, mz = (r.z[i] + r.z[i + 1]) / 2, b = bucket(mx, mz);
+      const crossing = net.onOtherRoad(r, mx, mz, 0.5);
+      const top = crossing ? 0.02 : 0.22, L = r.s[i + 1] - r.s[i];
+      if (!crossing) {
+        // バラスト (台形断面)
+        b.misc.quad(P(i, 0, -hw, 0), P(i, 0, -hw + 1.2, top), P(i + 1, 0, -hw + 1.2, top), P(i + 1, 0, -hw, 0), BAL);
+        b.misc.quad(P(i, 0, -hw + 1.2, top), P(i, 0, hw - 1.2, top), P(i + 1, 0, hw - 1.2, top), P(i + 1, 0, -hw + 1.2, top), BAL);
+        b.misc.quad(P(i, 0, hw - 1.2, top), P(i, 0, hw, 0), P(i + 1, 0, hw, 0), P(i + 1, 0, hw - 1.2, top), BAL);
+        // 枕木
+        for (let s = R.sleeperSpacing - acc; s < L; s += R.sleeperSpacing) {
+          const u0 = Math.max(0, (s - 0.1) / L), u1 = Math.min(1, (s + 0.1) / L);
+          for (const t of tracks) b.rail.quad(P(i, u0, t - 1.0, top + 0.04), P(i, u0, t + 1.0, top + 0.04), P(i, u1, t + 1.0, top + 0.04), P(i, u1, t - 1.0, top + 0.04), SLP);
+        }
+      }
+      acc = (acc + L) % R.sleeperSpacing;
+      // レール
+      for (const t of tracks) for (const g of [-R.gauge / 2, R.gauge / 2]) {
+        const o = t + g, y0 = top + (crossing ? 0 : 0.04), y1 = y0 + (crossing ? 0.01 : R.railHeight), w = 0.035;
+        b.rail.quad(P(i, 0, o - w, y1), P(i, 0, o + w, y1), P(i + 1, 0, o + w, y1), P(i + 1, 0, o - w, y1), STEEL);
+        if (!crossing) for (const e of [-w, w]) b.rail.quad(P(i, 0, o + e, y0), P(i + 1, 0, o + e, y0), P(i + 1, 0, o + e, y1), P(i, 0, o + e, y1), STEEL);
+      }
+    }
+    // トンネルの坑口 (両端)
+    for (const [i, dir] of [[0, -1], [r.n - 1, 1]] as const) {
+      const b = bucket(r.x[i], r.z[i]), y = r.h[i], tx = r.tx[i] * dir, tz = r.tz[i] * dir, nx = -tz, nz = tx;
+      const pt = (o: number, dy: number, f: number) => [r.x[i] + nx * o + tx * f, y + dy, r.z[i] + nz * o + tz * f];
+      b.misc.quad(pt(-9, -2, 0), pt(9, -2, 0), pt(9, 10, 0), pt(-9, 10, 0), col(0xa9a69e));
+      b.misc.quad(pt(-6, 0, -0.05), pt(6, 0, -0.05), pt(6, 7.2, -0.05), pt(-6, 7.2, -0.05), col(0x0a0a0a));
+      b.misc.quad(pt(-9.2, 10, 0.4), pt(9.2, 10, 0.4), pt(9.2, 10, -1.2), pt(-9.2, 10, -1.2), col(0x8f8c85));
+    }
+  }
+
+  /** 建物: チャンクごとに1つのメッシュ */
+  private buildBuildings() {
+    const bufs = new Map<Chunk, BBuf>();
+    for (const bd of this.stage.town.buildings) {
+      const c = this.chunkAt((bd.x0 + bd.x1) / 2, (bd.z0 + bd.z1) / 2);
+      let b = bufs.get(c); if (!b) { b = new BBuf(); bufs.set(c, b); }
+      addBuilding(b, bd);
+    }
+    for (const [c, b] of bufs) {
+      if (b.empty) continue;
+      const m = new THREE.Mesh(b.geometry(), this.buildingMat);
+      m.castShadow = true; m.receiveShadow = true;
+      c.group.add(m); c.base.push(m);
+    }
+    // 電線 (近くだけ)
+    const wires = new Map<Chunk, number[]>();
+    wireSegments(this.stage.town, (x, z) => { const c = this.chunkAt(x, z); let w = wires.get(c); if (!w) { w = []; wires.set(c, w); } return w; });
+    const wmat = new THREE.LineBasicMaterial({ color: 0x2a2a2a });
+    for (const [c, w] of wires) {
+      const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(w, 3));
+      const l = new THREE.LineSegments(g, wmat); c.group.add(l); c.detail.push(l);
+    }
+  }
+
+  /** 川の水面 (下流ほど低い) */
+  private buildRiver() {
+    const R = this.stage.layout.river, lv = this.stage.terrain.riverLevel, W = 15;
+    const pos: number[] = [], idx: number[] = [];
+    for (let i = 0; i < R.length; i++) {
+      const a = R[Math.max(0, i - 1)], b = R[Math.min(R.length - 1, i + 1)];
+      let tx = b[0] - a[0], tz = b[1] - a[1]; const l = Math.hypot(tx, tz) || 1; tx /= l; tz /= l;
+      pos.push(R[i][0] + tz * W, lv[i], R[i][1] - tx * W, R[i][0] - tz * W, lv[i], R[i][1] + tx * W);
+      if (i) { const k = (i - 1) * 2; idx.push(k, k + 1, k + 2, k + 1, k + 3, k + 2); }
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx); g.computeVertexNormals();
+    // 法線を上向きに揃える (向きの判定ミスで裏返らないように)
+    const n = g.getAttribute('normal'); for (let k = 0; k < n.count; k++) n.setXYZ(k, 0, 1, 0);
+    const m = new THREE.Mesh(g, this.riverMat); m.receiveShadow = true;
+    this.riverMat.side = THREE.DoubleSide;
+    this.group.add(m);
   }
 
   private buildSea() {
@@ -343,11 +483,18 @@ export class TownScene implements Scenery {
   }
 
   setDetail(d: Detail) { this.detail = d; }
-  setTier(t: Tier) { this.setDetail({ drawDist: t.drawDist, nearDist: t.nearDist, detailDist: t.detailDist }); }
-  applyTod() { /* 街灯・窓は M1 */ }
+  setTier(t: Tier) { this.setDetail({ drawDist: t.drawDist, nearDist: t.nearDist, detailDist: t.detailDist }); this.props.setRadius(t.detailDist); }
+  /** 夜: 窓と店の明かり、街灯・防犯灯と路面の灯りの輪 */
+  applyTod(windows: number, lamps: number) {
+    this.buildingMat.emissiveIntensity = windows * 0.38;
+    this.props.setNight(lamps);
+  }
   /** 描画距離で霧がほぼ濃くなりきるように (地形の切れ目を見せない) */
   fogDensityMin() { return 1.45 / this.detail.drawDist; }
-  setEnvMap(env: THREE.Texture | null) { this.seaMat.envMap = env; this.seaMat.needsUpdate = true; }
+  setEnvMap(env: THREE.Texture | null) {
+    this.seaMat.envMap = env; this.seaMat.needsUpdate = true;
+    this.riverMat.envMap = env; this.riverMat.needsUpdate = true;
+  }
 
   /**
    * 毎フレーム: 描画距離・詳細度の切り替え。地形は 近く 4 m / 中間 8 m / 遠く 16 m。
@@ -355,6 +502,7 @@ export class TownScene implements Scenery {
    */
   update(cam: THREE.Vector3, force = false) {
     const D = this.detail;
+    this.props.update(cam, performance.now());
     for (const c of this.chunks) {
       const d = this.dist(c, cam);
       c.group.visible = d < D.drawDist;

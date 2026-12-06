@@ -40,7 +40,9 @@ export interface Terrain {
 }
 
 const STEP = 4;
-const BENCH = 2;          // 路肩の外で路面と同じ高さにする幅
+const BENCH = 2;
+/** 川の中心線からこの距離までは道路があっても掘る (= 橋を架ける範囲) */
+export const BRIDGE_R = 16;          // 路肩の外で路面と同じ高さにする幅
 
 export function buildTerrain(layout: TownLayout, net: RoadNetwork): Terrain {
   const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -89,7 +91,7 @@ export function buildTerrain(layout: TownLayout, net: RoadNetwork): Terrain {
   let maxCut = 0, maxFill = 0;
   const sortedRoads = [...net.roads].sort((a, b) => b.rank - a.rank);
   for (const r of sortedRoads) {
-    const inner = r.hw + SCALE.verge + BENCH;
+    const inner = r.hw + Math.max(SCALE.verge, r.sec.sidewalk) + BENCH;
     for (let s = 0; s < r.n - 1; s++) {
       const ax = r.x[s], az = r.z[s], bx = r.x[s + 1], bz = r.z[s + 1];
       // 法面の長さ: 路面と周りの地形の差 × 1.5 (上限 50 m)
@@ -110,7 +112,7 @@ export function buildTerrain(layout: TownLayout, net: RoadNetwork): Terrain {
         const off = pr.side * pr.d;
         const hr = r.surfaceH(s, pr.t, off);
         let w: number, tgt: number;
-        if (pr.d <= r.hw) { w = 0; tgt = hr - 0.3; }          // 舗装の下 (路面メッシュより少し下)
+        if (pr.d <= r.hw) { w = -1e-3; tgt = hr - 0.3; }      // 舗装の下 (路面メッシュより少し下)。他の道路の路肩より優先
         else { w = sstep(0, L, pr.d - inner); tgt = hr; }
         const k = j * nx + i;
         // 最も強く効く道路 (同じ強さなら順位の高い道路、さらに同じなら近い区間)
@@ -120,8 +122,8 @@ export function buildTerrain(layout: TownLayout, net: RoadNetwork): Terrain {
   }
   const h = new Float32Array(nx * nz);
   for (let k = 0; k < h.length; k++) {
-    h[k] = wv[k] < 1 ? tv[k] + (base[k] - tv[k]) * wv[k] : base[k];
-    if (wv[k] === 0) {
+    h[k] = wv[k] < 1 ? tv[k] + (base[k] - tv[k]) * Math.max(0, wv[k]) : base[k];
+    if (wv[k] <= 0) {
       const d = h[k] - base[k];
       if (d > maxFill) maxFill = d; if (-d > maxCut) maxCut = -d;
     }
@@ -133,8 +135,17 @@ export function buildTerrain(layout: TownLayout, net: RoadNetwork): Terrain {
     const R = layout.river;
     let lv = Infinity;
     for (let i = 0; i < R.length; i++) {
-      lv = Math.min(lv, natHF.sample(R[i][0], R[i][1]) - 1.0);
+      lv = Math.min(lv, natHF.sample(R[i][0], R[i][1]) - 3.2);     // 堤防の内側: 地面より 3 m 低い (橋の下に余裕)
       riverLevel.push(Math.max(-0.2, lv));
+    }
+    // 橋の下は床版から 1 m 以上空ける: 渡る道路の高さで水位を抑え、上流は急流 (15%) でつなぐ
+    const cum = [0]; for (let i = 1; i < R.length; i++) cum.push(cum[i - 1] + Math.hypot(R[i][0] - R[i - 1][0], R[i][1] - R[i - 1][1]));
+    for (const r of net.roads) for (let i = 0; i < r.n; i++) {
+      let best = Infinity, bk = -1;
+      for (let k = 0; k < R.length; k++) { const d = (R[k][0] - r.x[i]) ** 2 + (R[k][1] - r.z[i]) ** 2; if (d < best) { best = d; bk = k; } }
+      if (best > BRIDGE_R * BRIDGE_R) continue;
+      const cap = r.h[i] - SCALE.bridge.deck - 1.0;
+      for (let k = 0; k < R.length; k++) riverLevel[k] = Math.min(riverLevel[k], k >= bk ? cap : cap + 0.15 * (cum[bk] - cum[k]));
     }
     for (let s = 0; s < R.length - 1; s++) {
       const ax = R[s][0], az = R[s][1], bx = R[s + 1][0], bz = R[s + 1][1], W = 22;
@@ -146,7 +157,8 @@ export function buildTerrain(layout: TownLayout, net: RoadNetwork): Terrain {
         const lvl = riverLevel[s] + (riverLevel[s + 1] - riverLevel[s]) * pr.t;
         const bed = lvl - 1.8 + 2.6 * sstep(6, W, pr.d) + 0.3;   // 中央は水面下 1.5 m
         const want = Math.min(h[k], bed + (base[k] - bed) * sstep(12, W, pr.d));
-        const k2 = wv[k];                                       // 道路の盛土・切土の範囲は掘らない
+        // 道路の盛土・切土の範囲は掘らない。ただし川の中央 (BRIDGE_R 以内) は道路の下も掘る → 橋になる
+        const k2 = Math.max(wv[k], 1 - sstep(BRIDGE_R - 3, BRIDGE_R, pr.d));
         h[k] = h[k] + (want - h[k]) * k2;
         if (pr.d < 14 && k2 > 0.5) kind[k] = Ground.River;
       }
@@ -164,7 +176,7 @@ export function buildTerrain(layout: TownLayout, net: RoadNetwork): Terrain {
     const k = j * nx + i, x = x0 + i * STEP, z = z0 + j * STEP;
     if (kind[k] === Ground.River) continue;
     if (h[k] < -0.2) { kind[k] = Ground.Sea; continue; }
-    if (wv[k] === 0) { kind[k] = Ground.Verge; continue; }
+    if (wv[k] <= 0) { kind[k] = Ground.Verge; continue; }
     if (lotMask[k] && x > T.x0 && x < T.x1 && z > T.z0 && z < T.z1) { kind[k] = Ground.Lot; continue; }
     if (z - coastZ(x) < 75 && h[k] < 7) { kind[k] = Ground.Sand; continue; }
     const gx = (h[j * nx + Math.min(nx - 1, i + 1)] - h[j * nx + Math.max(0, i - 1)]) / (2 * STEP);

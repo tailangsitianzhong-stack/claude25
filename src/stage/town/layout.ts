@@ -237,34 +237,19 @@ export function buildTownLayout(): TownLayout {
   }
 
   // ---- 川・鉄道 ----
-  const river = catmull([[-1500, 560], [-1250, 400], [-950, 430], [-740, 240], [-640, -80], [-520, -380], [-440, -700], [-400, -980], [-390, coastZ(-390) - 20]], 6);
+  // 川: 西の山すそ (西連絡道の東) から街を斜めに流れて漁港へ
+  const river = catmull([[-1120, 405], [-950, 430], [-740, 240], [-640, -80], [-520, -380], [-440, -700], [-400, -980], [-390, coastZ(-390) - 20]], 6);
   const rail = catmull([[-2500, 410], [-1500, 360], [-600, 305], [600, 300], [1500, 340], [2500, 400]], 6);
 
-  // ---- 街区 (建物の敷地。M0 では地面の色だけ) ----
-  const zoneAt = (x: number, z: number): Zone => {
-    const d = Math.hypot(x - town.cbd[0], z - town.cbd[1]);
-    if (x > -840 && x < -240 && z > -840 && z < -480) return 'old';
-    if (d < 340) return 'cbd'; if (d < 680) return 'mixed'; return 'res';
-  };
-  const floorsOf = (zone: Zone, r: () => number) => zone === 'cbd' ? 5 + Math.floor(r() * r() * 16) : zone === 'mixed' ? 3 + Math.floor(r() * 5) : zone === 'old' ? 2 : 2 + Math.floor(r() * 1.4);
-  const lots: Lot[] = [];
+  // ---- 鉄道 (複線)。街の外は山の中へトンネルで入る (坑口の手前まで) ----
   {
-    const r = mulberry32(2024);
-    for (let x = town.x0; x < town.x1; x += town.cell) for (let z = town.z0; z < town.z1; z += town.cell) {
-      const zone = zoneAt(x + 60, z + 60), m = zone === 'cbd' ? 11 : 9;
-      const lw = zone === 'cbd' ? 30 : zone === 'mixed' ? 22 : zone === 'old' ? 11 : 15, ld = zone === 'cbd' ? 40 : zone === 'mixed' ? 28 : zone === 'old' ? 13 : 19;
-      const nx = Math.floor((town.cell - 2 * m) / lw), nz = Math.floor((town.cell - 2 * m) / ld);
-      for (let i = 0; i < nx; i++) for (let j = 0; j < nz; j++) {
-        if (r() < (zone === 'res' ? 0.12 : zone === 'old' ? 0.06 : 0.1)) continue;
-        const cx = x + m + (town.cell - 2 * m - nx * lw) / 2 + i * lw, cz = z + m + (town.cell - 2 * m - nz * ld) / 2 + j * ld;
-        const inRiver = river.some((p) => Math.hypot(p[0] - (cx + lw / 2), p[1] - (cz + ld / 2)) < 30);
-        const nearRail = Math.abs((cz + ld / 2) - 302) < 24;
-        const floors = floorsOf(zone, r);
-        if (inRiver || nearRail) continue;
-        lots.push({ x: cx + 1, z: cz + 1, w: lw - 2.5, d: ld - 2.5, floors, zone });
-      }
-    }
+    const pts = rail.filter(([x]) => x > -1040 && x < 1040).filter((p, i, A) => i === 0 || Math.hypot(p[0] - A[i - 1][0], p[1] - A[i - 1][1]) > 1);
+    // 街の中 (|x| ≤ 940) は街路と同じ高さ、外は 2% までで坑口へ (切通し)
+    const fixed = pts.map(([x, z], i) => ({ i, h: townGrade(x, z), x })).filter((f) => Math.abs(f.x) <= 940 && f.i % 10 === 0);
+    add({ id: 'rail', name: '鉄道 (線路)', type: 'railway', pts, hs: autoProfile(pts, { window: 60, gmax: 0.02, base: townGrade, fixed }) });
   }
+  // 建物の敷地は道路網ができてから blocks.ts で決める
+  const lots: Lot[] = [];
 
   const top = (r: { pts: P2[]; hs: number[] }) => r.pts[r.hs.indexOf(Math.max(...r.hs))];
   const wTop = top(wt), eTop = top(et);

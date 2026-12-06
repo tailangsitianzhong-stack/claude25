@@ -1,0 +1,312 @@
+/**
+ * 潮見の街の中身 (M1): 街区ごとの建物、街灯・電柱、信号と横断歩道、踏切、橋。
+ * 寸法はすべて scale.ts の決まりから。建物は「実際の道路の幅 + 歩道 + 後退距離」の外側にだけ置く。
+ *
+ * 1) planLots: 道路網ができた後・地形の前に、建物の敷地を決める (地形の地面の種類に使う)
+ * 2) furnish: 地形ができた後に、高さを決めて部品と当たり判定を作る
+ */
+import { SCALE } from '../scale';
+import { mulberry32, segProject, type P2 } from '../geom';
+import type { Road, RoadNetwork, Wall } from '../roads';
+import type { Terrain } from '../terrain';
+import { BRIDGE_R } from '../terrain';
+import type { Lot, TownLayout, Zone } from './layout';
+
+export type BuildingKind = 'office' | 'house' | 'apartment' | 'old';
+
+export interface Building {
+  x0: number; z0: number; x1: number; z1: number;
+  /** 地面 (最も低い角) と屋上の高さ */
+  y0: number; y1: number;
+  floors: number; fh: number;
+  kind: BuildingKind;
+  /** 1階が店舗 */
+  shop: boolean;
+  roof: 'flat' | 'gable';
+  /** 切妻の棟の向き (true = x 方向) */
+  ridgeX: boolean;
+  wall: number; roofColor: number;
+  /** 窓の点灯パターンをずらす */
+  seed: number;
+}
+
+/** 立っている部品 (位置と、腕・正面の向き) */
+/** base: 近くの路面の高さ (灯りの輪を落とす高さ) */
+export interface Prop { x: number; z: number; y: number; dx: number; dz: number; base?: number }
+export interface Signal extends Prop { arm: number; axis: 0 | 1 }
+/** 路面の塗装 (横断歩道・停止線)。4点 (x,y,z) */
+export type PaintQuad = [number, number, number][];
+/** 高欄は 2 m ほどの小片 (区間 k の u0..u1、左右 s)。交差する道路が橋の上を通る所は置かない */
+export interface Bridge { road: Road; i0: number; i1: number; half: number; pieces: { s: number; k: number; u0: number; u1: number }[] }
+export interface Crossing extends Prop { road: Road }
+
+export interface TownData {
+  buildings: Building[];
+  lamps: Prop[];          // 街灯 (8 m、腕つき)
+  poles: Prop[];          // 電柱 (12 m、防犯灯つき)
+  wires: { a: Prop; b: Prop }[];
+  signals: Signal[];
+  paint: PaintQuad[];
+  crossings: Crossing[];  // 踏切の警報機
+  bridges: Bridge[];
+  walls: Wall[];
+}
+
+const zoneAt = (layout: TownLayout, x: number, z: number): Zone => {
+  const T = layout.town, d = Math.hypot(x - T.cbd[0], z - T.cbd[1]);
+  if (x > -840 && x < -240 && z > -840 && z < -480) return 'old';
+  if (d < 340) return 'cbd'; if (d < 680) return 'mixed'; return 'res';
+};
+
+function distToLine(pts: P2[], x: number, z: number) {
+  let best = Infinity;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i], b = pts[i + 1];
+    if (Math.min(a[0], b[0]) - best > x || Math.max(a[0], b[0]) + best < x || Math.min(a[1], b[1]) - best > z || Math.max(a[1], b[1]) + best < z) continue;
+    best = Math.min(best, segProject(x, z, a[0], a[1], b[0], b[1]).d);
+  }
+  return best;
+}
+
+/** 長方形が、どの道路の「舗装 + 歩道 + margin」にも触れないか */
+function clearOfRoads(net: RoadNetwork, x0: number, z0: number, x1: number, z1: number, margin: number) {
+  const pts: P2[] = [];
+  const nx = Math.max(1, Math.ceil((x1 - x0) / 3)), nz = Math.max(1, Math.ceil((z1 - z0) / 3));
+  for (let i = 0; i <= nx; i++) { const x = x0 + (x1 - x0) * i / nx; pts.push([x, z0], [x, z1]); }
+  for (let j = 1; j < nz; j++) { const z = z0 + (z1 - z0) * j / nz; pts.push([x0, z], [x1, z]); }
+  pts.push([(x0 + x1) / 2, (z0 + z1) / 2]);
+  for (const [x, z] of pts) {
+    let ok = true;
+    net.forEachNear(x, z, 30, (o, _i, _t, d) => { if (d < o.hw + o.sec.sidewalk + margin) ok = false; });
+    if (!ok) return false;
+  }
+  return true;
+}
+
+const WALLS = {
+  office: [0xc9c6bd, 0xb7b9b8, 0xd8d2c4, 0xa9b3b8, 0xe2ddd2, 0x9fa4a6, 0xc4b59e],
+  house: [0xe8e1d0, 0xd9d4c8, 0xcfc4ad, 0xe4dccb, 0xc9cdbf, 0xd6c3a6, 0xbfb6a6],
+  old: [0x6b5442, 0x7a6450, 0xd9d2c0, 0x5e4a3a],
+};
+const ROOFS = [0x4a4f57, 0x3f4650, 0x5a4a3e, 0x6a3f33, 0x44505e, 0x575a5e];
+
+/** 建物の敷地 (地形の前に決める) */
+export function planLots(layout: TownLayout, net: RoadNetwork): Lot[] {
+  const T = layout.town, byId = new Map(net.roads.map((r) => [r.id, r]));
+  const xs: number[] = [], zs: number[] = [];
+  for (let x = T.x0; x <= T.x1; x += T.cell) xs.push(x);
+  for (let z = T.z0; z <= T.z1; z += T.cell) zs.push(z);
+  const roadX = (x: number) => byId.get(x === 0 ? 'avenue' : `sx${x}`);
+  const roadZ = (z: number) => byId.get(`sz${z}`);
+  const B = SCALE.building, rnd = mulberry32(2024), lots: Lot[] = [];
+  const shrine: P2 = [-700, -470];
+
+  for (let a = 0; a < xs.length - 1; a++) for (let b = 0; b < zs.length - 1; b++) {
+    const xa = xs[a], xb = xs[a + 1], za = zs[b], zb = zs[b + 1];
+    const zone = zoneAt(layout, (xa + xb) / 2, (za + zb) / 2);
+    const back = zone === 'cbd' || zone === 'mixed' ? B.setbackCbd : B.setbackRes;
+    const clr = (r: Road | undefined) => (r ? r.hw + r.sec.sidewalk : 4) + back;
+    const X0 = xa + clr(roadX(xa)), X1 = xb - clr(roadX(xb)), Z0 = za + clr(roadZ(za)), Z1 = zb - clr(roadZ(zb));
+    if (X1 - X0 < 20 || Z1 - Z0 < 20) continue;
+    // 奥行き・間口・すき間 (区域ごと)
+    const depth = zone === 'cbd' ? 24 + rnd() * 10 : zone === 'mixed' ? 16 + rnd() * 6 : zone === 'old' ? 9 + rnd() * 2 : 10 + rnd() * 3;
+    const front = (): number => zone === 'cbd' ? 18 + rnd() * 18 : zone === 'mixed' ? 12 + rnd() * 12 : zone === 'old' ? 7 + rnd() * 4 : 9.5 + rnd() * 4;
+    const gap = (): number => zone === 'cbd' ? rnd() * 2 : zone === 'mixed' ? 1 + rnd() * 2 : zone === 'old' ? 0.6 + rnd() * 0.8 : 2.5 + rnd() * 2;
+    const D = Math.min(depth, (Math.min(X1 - X0, Z1 - Z0) - 2) / 2);
+    const push = (x0: number, z0: number, x1: number, z1: number) => {
+      if (x1 - x0 < 5 || z1 - z0 < 5) return;
+      if (rnd() < (zone === 'res' ? 0.1 : 0.05)) return;              // 空き地・駐車場
+      lots.push({ x: x0, z: z0, w: x1 - x0, d: z1 - z0, floors: 0, zone });
+    };
+    // 北と南の列は端から端まで、東と西の列はその間
+    for (const side of [0, 1]) {
+      let x = X0;
+      while (x < X1 - 5) { const w = Math.min(front(), X1 - x); push(x, side ? Z1 - D : Z0, x + w, side ? Z1 : Z0 + D); x += w + gap(); }
+    }
+    for (const side of [0, 1]) {
+      let z = Z0 + D + gap();
+      while (z < Z1 - D - 5) { const w = Math.min(front(), Z1 - D - gap() - z); push(side ? X1 - D : X0, z, side ? X1 : X0 + D, z + w); z += w + gap(); }
+    }
+    // 中心部の大きな街区は、中庭に高い建物をもう1棟
+    if (zone === 'cbd' && X1 - X0 - 2 * D > 26 && Z1 - Z0 - 2 * D > 26 && rnd() < 0.6) {
+      const cx = (X0 + X1) / 2, cz = (Z0 + Z1) / 2, hw = Math.min(16, (X1 - X0) / 2 - D - 5), hd = Math.min(16, (Z1 - Z0) / 2 - D - 5);
+      push(cx - hw, cz - hd, cx + hw, cz + hd);
+    }
+  }
+  // 川・線路・神社の丘・道路にかかるものは除く
+  const rail = byId.get('rail');
+  return lots.filter((l) => {
+    const cx = l.x + l.w / 2, cz = l.z + l.d / 2, R = Math.hypot(l.w, l.d) / 2;
+    if (Math.hypot(cx - shrine[0], cz - shrine[1]) < 70 + R) return false;
+    if (distToLine(layout.river, cx, cz) < 24 + R) return false;
+    if (rail && distToLine(Array.from({ length: rail.n }, (_, i) => [rail.x[i], rail.z[i]] as P2), cx, cz) < rail.hw + 4 + R) return false;
+    return clearOfRoads(net, l.x, l.z, l.x + l.w, l.z + l.d, 0.8);
+  });
+}
+
+/** 地形ができた後: 建物の高さ、街の部品、当たり判定 */
+export function furnish(layout: TownLayout, net: RoadNetwork, terrain: Terrain): TownData {
+  const hf = terrain.hf, rnd = mulberry32(77), T = layout.town;
+  const buildings: Building[] = [], walls: Wall[] = [];
+  const box = (x: number, z: number, s: number) => {
+    walls.push({ ax: x - s, az: z - s, bx: x + s, bz: z - s }, { ax: x + s, az: z - s, bx: x + s, bz: z + s }, { ax: x + s, az: z + s, bx: x - s, bz: z + s }, { ax: x - s, az: z + s, bx: x - s, bz: z - s });
+  };
+
+  // ---- 建物 ----
+  for (const l of layout.lots) {
+    const x0 = l.x, z0 = l.z, x1 = l.x + l.w, z1 = l.z + l.d;
+    const hs = [hf.sample(x0, z0), hf.sample(x1, z0), hf.sample(x0, z1), hf.sample(x1, z1), hf.sample((x0 + x1) / 2, (z0 + z1) / 2)];
+    const lo = Math.min(...hs), hi = Math.max(...hs);
+    const dc = Math.hypot((x0 + x1) / 2 - T.cbd[0], (z0 + z1) / 2 - T.cbd[1]);
+    let kind: BuildingKind, floors: number;
+    if (l.zone === 'cbd') { kind = 'office'; floors = 4 + Math.floor(rnd() * rnd() * 16 * (1 - dc / 420)) + Math.floor(rnd() * 3); }
+    else if (l.zone === 'mixed') { kind = 'office'; floors = 3 + Math.floor(rnd() * 5); }
+    else if (l.zone === 'old') { kind = 'old'; floors = rnd() < 0.7 ? 2 : 1; }
+    else if (rnd() < 0.12 && l.w * l.d > 110) { kind = 'apartment'; floors = 3 + Math.floor(rnd() * 3); }
+    else { kind = 'house'; floors = 2; }
+    const fh = kind === 'office' ? SCALE.floor.shop : SCALE.floor.house;
+    const gable = kind === 'house' || kind === 'old';
+    const pal = kind === 'office' ? WALLS.office : kind === 'old' ? WALLS.old : WALLS.house;
+    buildings.push({
+      x0, z0, x1, z1, y0: lo - 0.3, y1: hi + floors * fh + (kind === 'office' ? 0.6 : 0.3), floors, fh, kind,
+      shop: kind === 'office' && (l.zone === 'cbd' || rnd() < 0.7), roof: gable ? 'gable' : 'flat', ridgeX: l.w >= l.d,
+      wall: pal[Math.floor(rnd() * pal.length)], roofColor: ROOFS[Math.floor(rnd() * ROOFS.length)], seed: Math.floor(rnd() * 64),
+    });
+    walls.push({ ax: x0, az: z0, bx: x1, bz: z0 }, { ax: x1, az: z0, bx: x1, bz: z1 }, { ax: x1, az: z1, bx: x0, bz: z1 }, { ax: x0, az: z1, bx: x0, bz: z0 });
+  }
+
+  // ---- 街灯・電柱 ----
+  const lamps: Prop[] = [], poles: Prop[] = [], wires: { a: Prop; b: Prop }[] = [];
+  const at = (r: Road, s: number) => {           // 道路の距離 s の位置の区間と t
+    let i = 0; while (i < r.n - 2 && r.s[i + 1] < s) i++;
+    return { i, t: Math.min(1, Math.max(0, (s - r.s[i]) / (r.s[i + 1] - r.s[i] || 1))) };
+  };
+  const place = (r: Road, s: number, off: number, curb: number): Prop => {
+    const { i, t } = at(r, s);
+    const x = r.x[i] + (r.x[i + 1] - r.x[i]) * t, z = r.z[i] + (r.z[i + 1] - r.z[i]) * t;
+    const nx = -r.tz[i], nz = r.tx[i];
+    const px = x + nx * off, pz = z + nz * off;
+    // 腕 (正面) は道路の中心へ向ける
+    const base = r.surfaceH(i, t, Math.sign(off) * Math.min(Math.abs(off), r.hw)) + r.rank * 0.004;
+    return { x: px, z: pz, y: base + curb, dx: -nx * Math.sign(off), dz: -nz * Math.sign(off), base };
+  };
+  for (const r of net.roads) {
+    const sw = r.sec.sidewalk;
+    if (r.type === 'avenue' || r.type === 'arterial' || r.type === 'collector') {
+      const sp = SCALE.lamp.spacing;
+      for (const side of [-1, 1]) for (let s = side > 0 ? 8 : 8 + sp / 2; s < r.length - 8; s += sp) {
+        const p = place(r, s, side * (r.hw + sw - 0.6), SCALE.curb);
+        if (net.onOtherRoad(r, p.x, p.z, sw + 2)) continue;
+        lamps.push(p); box(p.x, p.z, 0.15);
+      }
+    } else if (r.type === 'coast') {
+      for (let s = 10; s < r.length - 10; s += 40) {
+        const { i } = at(r, s), side = r.tx[i] > 0 ? 1 : -1;   // 陸側 (南) に立てる (右の法線の z 成分 = tx)
+        const p = place(r, s, side * (r.hw + 1.3), 0);
+        if (net.onOtherRoad(r, p.x, p.z, 2)) continue;
+        if (Math.abs(p.y - hf.sample(p.x, p.z)) > 0.6) continue;              // 盛土の法面の上には立てない
+        lamps.push(p); box(p.x, p.z, 0.15);
+      }
+    } else if (r.type === 'local') {
+      const side = r.id.startsWith('sx') ? 1 : -1;
+      let prev: Prop | null = null;
+      for (let s = 12; s < r.length - 6; s += SCALE.pole.spacing) {
+        const p = place(r, s, side * (r.hw + 0.55), 0);
+        if (net.onOtherRoad(r, p.x, p.z, 1.5)) { continue; }
+        poles.push(p); box(p.x, p.z, 0.2);
+        if (prev && Math.hypot(prev.x - p.x, prev.z - p.z) < SCALE.pole.spacing * 2.2) wires.push({ a: prev, b: p });
+        prev = p;
+      }
+    }
+  }
+
+  // ---- 信号・横断歩道・停止線 (補助幹線以上どうしの交差点) ----
+  const signals: Signal[] = [], paint: PaintQuad[] = [];
+  const byId = new Map(net.roads.map((r) => [r.id, r]));
+  const xs: number[] = [], zs: number[] = [];
+  for (let x = T.x0; x <= T.x1; x += T.cell) xs.push(x);
+  for (let z = T.z0; z <= T.z1; z += T.cell) zs.push(z);
+  const surf = (x: number, z: number) => { const h = net.query(x, z, 0.5); return h ? h.h + h.road.rank * 0.004 + 0.03 : hf.sample(x, z) + 0.03; };
+  const quad = (cx: number, cz: number, ux: number, uz: number, lu: number, lv: number) => {
+    // 中心 (cx,cz)、u 方向の長さ lu、それに垂直な長さ lv の長方形 (反時計回り)
+    const vx = -uz, vz = ux, q: PaintQuad = [];
+    for (const [a, b] of [[-1, -1], [-1, 1], [1, 1], [1, -1]]) {
+      const x = cx + ux * a * lu / 2 + vx * b * lv / 2, z = cz + uz * a * lu / 2 + vz * b * lv / 2;
+      q.push([x, surf(x, z), z]);
+    }
+    paint.push(q);
+  };
+  for (const X of xs) for (const Z of zs) {
+    const rx = byId.get(X === 0 ? 'avenue' : `sx${X}`), rz = byId.get(`sz${Z}`);
+    if (!rx || !rz || rx.rank < 3 || rz.rank < 3) continue;
+    for (const [tx, tz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const own = tx !== 0 ? rz : rx, cross = tx !== 0 ? rx : rz;      // x 方向に走る = z 一定の道路
+      const lx = tz, lz = -tx;                                         // 進行方向の左
+      const dc = cross.hw + cross.sec.sidewalk;
+      // 信号: 交差点の向こう側・左の歩道に立て、腕を車線の上へ
+      const px = X + tx * (dc - 1.2) + lx * (own.hw + Math.max(0.8, own.sec.sidewalk - 0.8)), pz = Z + tz * (dc - 1.2) + lz * (own.hw + Math.max(0.8, own.sec.sidewalk - 0.8));
+      signals.push({ x: px, z: pz, y: hf.sample(px, pz) + (own.sec.sidewalk > 0 ? SCALE.curb : 0), dx: -tx, dz: -tz, arm: Math.min(own.hw, 7), axis: tx !== 0 ? 0 : 1 });
+      box(px, pz, 0.15);
+      // 横断歩道 (交差点の手前) と停止線 (左側の車線だけ)
+      const cw = SCALE.crosswalk, c0 = dc + 0.5 + cw.width / 2;
+      const cx = X - tx * c0, cz = Z - tz * c0, span = own.hw - 0.6;
+      for (let o = -span + cw.stripe / 2; o <= span - cw.stripe / 2 + 1e-6; o += cw.stripe * 2) quad(cx + lx * o, cz + lz * o, tx, tz, cw.width, cw.stripe);
+      const sl = c0 + cw.width / 2 + SCALE.stopLine.gap + SCALE.stopLine.width / 2, inner = own.sec.median / 2 + 0.1, outer = own.hw - own.sec.outerShoulder;
+      quad(X - tx * sl + lx * (inner + outer) / 2, Z - tz * sl + lz * (inner + outer) / 2, tx, tz, SCALE.stopLine.width, outer - inner);
+    }
+  }
+
+  // ---- 踏切 ----
+  const crossings: Crossing[] = [];
+  const rail = byId.get('rail');
+  if (rail) for (const r of net.roads) {
+    if (r === rail) continue;
+    for (let i = 0; i < r.n - 1; i++) {
+      // 道路の区間と線路の中心線の交点
+      for (let k = 0; k < rail.n - 1; k++) {
+        const ax = r.x[i], az = r.z[i], bx = r.x[i + 1], bz = r.z[i + 1], cx = rail.x[k], cz = rail.z[k], ex = rail.x[k + 1], ez = rail.z[k + 1];
+        const ux = bx - ax, uz = bz - az, vx = ex - cx, vz = ez - cz, den = ux * vz - uz * vx;
+        if (Math.abs(den) < 1e-9) continue;
+        const t = ((cx - ax) * vz - (cz - az) * vx) / den, u = ((cx - ax) * uz - (cz - az) * ux) / den;
+        if (t < 0 || t > 1 || u < 0 || u > 1) continue;
+        const X = ax + ux * t, Z = az + uz * t, tx = r.tx[i], tz = r.tz[i];
+        for (const dir of [1, -1]) {                // 両方向から来る車の左側に警報機
+          const fx = tx * dir, fz = tz * dir, lx = fz, lz = -fx, back = rail.hw + 2.2, side = r.hw + 0.9;
+          const px = X - fx * back + lx * side, pz = Z - fz * back + lz * side;
+          crossings.push({ x: px, z: pz, y: hf.sample(px, pz), dx: -fx, dz: -fz, road: r });
+          box(px, pz, 0.15);
+        }
+      }
+    }
+  }
+
+  // ---- 橋 (川の中央を横切る区間) ----
+  const bridges: Bridge[] = [];
+  for (const r of net.roads) {
+    let i0 = -1;
+    const inRiver = (i: number) => distToLine(layout.river, r.x[i], r.z[i]) < BRIDGE_R + 3;
+    for (let i = 0; i <= r.n; i++) {
+      const on = i < r.n && inRiver(i);
+      if (on && i0 < 0) i0 = i;
+      if (!on && i0 >= 0) {
+        const a = Math.max(0, i0 - 1), b = Math.min(r.n - 1, i);
+        const half = r.hw + r.sec.sidewalk + 0.45;
+        const pieces: Bridge['pieces'] = [];
+        for (const sd of [-1, 1]) for (let k = a; k < b; k++) {
+          const o = sd * (half - 0.15), L = r.s[k + 1] - r.s[k], n = Math.max(1, Math.ceil(L / 2));
+          const pt = (u: number) => [r.x[k] + (r.x[k + 1] - r.x[k]) * u - r.tz[k] * o, r.z[k] + (r.z[k + 1] - r.z[k]) * u + r.tx[k] * o];
+          for (let q = 0; q < n; q++) {
+            const u0 = q / n, u1 = (q + 1) / n, [ax, az] = pt(u0), [bx2, bz2] = pt(u1);
+            if (net.onOtherRoad(r, (ax + bx2) / 2, (az + bz2) / 2, 1.5)) continue;
+            pieces.push({ s: sd, k, u0, u1 });
+            walls.push({ ax, az, bx: bx2, bz: bz2 });
+          }
+        }
+        bridges.push({ road: r, i0: a, i1: b, half, pieces });
+        i0 = -1;
+      }
+    }
+  }
+
+  return { buildings, lamps, poles, wires, signals, paint, crossings, bridges, walls };
+}

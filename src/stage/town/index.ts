@@ -4,6 +4,7 @@ import { SCALE } from '../scale';
 import { RoadNetwork } from '../roads';
 import { buildTerrain, Ground, type Terrain } from '../terrain';
 import { BOUNDS, buildTownLayout, type TownLayout } from './layout';
+import { furnish, planLots, type TownData } from './blocks';
 import type { GroundInfo, Pose, Stage } from '../stage';
 
 const GROUND_MU: Record<number, [number, number]> = {
@@ -16,6 +17,7 @@ export class TownStage implements Stage {
   readonly layout: TownLayout;
   readonly net: RoadNetwork;
   readonly terrain: Terrain;
+  readonly town: TownData;
   readonly buildMs: number;
   private g = { gx: 0, gz: 0 };
 
@@ -23,21 +25,26 @@ export class TownStage implements Stage {
     const t0 = Date.now();
     this.layout = buildTownLayout();
     this.net = new RoadNetwork(this.layout.roads, BOUNDS);
+    this.layout.lots = planLots(this.layout, this.net);
     this.terrain = buildTerrain(this.layout, this.net);
-    this.net.buildWalls((x, z) => this.terrain.hf.sample(x, z));
+    this.town = furnish(this.layout, this.net, this.terrain);
+    this.net.buildWalls((x, z) => this.terrain.hf.sample(x, z), this.town.walls);
     this.buildMs = Date.now() - t0;
   }
 
   ground(x: number, z: number, out: GroundInfo) {
-    const hit = this.net.query(x, z, SCALE.verge);
-    if (hit) {
-      const tx = hit.tx, tz = hit.tz;
-      out.y = hit.h;
+    const hit = this.net.query(x, z, 4.5);
+    // 舗装の外は、路肩の帯 (1 m) か歩道の幅までを道路の続きとして扱う
+    if (hit && hit.edge <= Math.max(SCALE.verge, hit.road.sec.sidewalk)) {
+      const tx = hit.tx, tz = hit.tz, sw = hit.road.sec.sidewalk;
+      const walk = hit.edge > 0.05 && sw > 0;                 // 歩道 (縁石 15 cm の上)
+      out.y = hit.h + (walk ? SCALE.curb : 0);
       out.gx = hit.grade * tx - hit.bank * tz;
       out.gz = hit.grade * tz + hit.bank * tx;
-      out.onRoad = hit.edge <= 0.1;
-      out.mu = out.onRoad ? 1.1 : 0.8; out.rolling = out.onRoad ? 0 : 1.5;
-      out.water = false; out.road = hit.road.name;
+      const rail = hit.road.type === 'railway';
+      out.onRoad = hit.edge <= 0.1 && !rail;
+      out.mu = rail ? 0.75 : out.onRoad || walk ? 1.05 : 0.8; out.rolling = rail ? 3 : out.onRoad || walk ? 0 : 1.5;
+      out.water = false; out.road = walk ? hit.road.name + ' (歩道)' : hit.road.name;
       return out;
     }
     const hf = this.terrain.hf;
