@@ -7,16 +7,15 @@
  */
 import * as THREE from 'three';
 import type { Crossing, LevelCrossing } from './blocks';
-import { CrossingSystem, type GateRun } from './crossings';
+import { CrossingSystem, HINGE_X, HINGE_Y, HINGE_Z, type GateRun } from './crossings';
 
 const SEG = 0.5;               // 縞 1 つの長さ
-const HINGE_Y = 1.0, HINGE_X = 0.36, HINGE_Z = 0.42;
 const YEL = new THREE.Color(0xf2c21a), BLK = new THREE.Color(0x1a1a1a), BOX = new THREE.Color(0xd9d6cc), WEIGHT = new THREE.Color(0x2c2c2c);
 const LAMP_ON = new THREE.Color(0xff3a22).multiplyScalar(1.6), LAMP_OFF = new THREE.Color(0x3a0806);
 const ARROW_ON = new THREE.Color(0xffa020).multiplyScalar(1.4), ARROW_OFF = new THREE.Color(0x201608);
 const POOL_ON = new THREE.Color(0xff2a10), POOL_OFF = new THREE.Color(0, 0, 0);
 
-interface PostRun { p: Crossing; g: GateRun; base: THREE.Matrix4; nSeg: number; i0: number; right: [number, number] }
+interface PostRun { p: Crossing; g: GateRun; base: THREE.Matrix4; nSeg: number; i0: number; n: number; right: [number, number] }
 
 export class CrossingScene {
   readonly group = new THREE.Group();
@@ -35,7 +34,7 @@ export class CrossingScene {
     for (const lc of levels) for (const p of lc.posts) {
       const th = Math.atan2(p.dx, p.dz), base = new THREE.Matrix4().makeRotationY(th).setPosition(p.x, p.y, p.z);
       const nSeg = Math.ceil(p.arm / SEG);
-      this.posts.push({ p, g: sys.gates[lc.id], base, nSeg, i0: nBox, right: [Math.cos(th), -Math.sin(th)] });
+      this.posts.push({ p, g: sys.gates[lc.id], base, nSeg, i0: nBox, n: lc.posts.indexOf(p), right: [Math.cos(th), -Math.sin(th)] });
       nBox += 2 + nSeg;        // 機械箱・おもり・縞
     }
     const mat = new THREE.MeshStandardMaterial({ roughness: 0.55, metalness: 0.1 });
@@ -87,14 +86,16 @@ export class CrossingScene {
     this.posts.forEach((q, k) => {
       const g = q.g;
       // 遮断かん (角度が変わった時だけ置き直す)
-      if (this.lastArm[k] !== g.arm) {
-        this.lastArm[k] = g.arm; moved = true;
-        const a = CrossingSystem.armAngle(g), sd = q.p.armSide;
+      const brk = (g.broken >> q.n) & 1, key = g.arm + brk * 10;
+      if (this.lastArm[k] !== key) {
+        this.lastArm[k] = key; moved = true;
+        // 折れた遮断かん: 根元の 1.5 m だけが 斜め下へ垂れる
+        const a = brk ? Math.PI * 0.8 : CrossingSystem.armAngle(g), sd = q.p.armSide;
         const hinge = new THREE.Matrix4().makeTranslation(sd * HINGE_X, HINGE_Y, HINGE_Z).multiply(new THREE.Matrix4().makeRotationZ(-sd * a));
         // おもり (軸の反対側)
         this.put(this.boxes, q.i0 + 1, q, this.t.copy(hinge).multiply(this.s.makeTranslation(0, -0.38, 0)).multiply(this.r.makeScale(0.16, 0.4, 0.16)), WEIGHT);
         for (let j = 0; j < q.nSeg; j++) {
-          const len = Math.min(SEG, q.p.arm - j * SEG);
+          const len = brk && j * SEG >= 1.5 ? 0.001 : Math.min(SEG, q.p.arm - j * SEG);
           // 先へ行くほど少し細く
           const th = 0.1 - 0.03 * (j / Math.max(1, q.nSeg));
           this.put(this.boxes, q.i0 + 2 + j, q, this.t.copy(hinge).multiply(this.s.makeTranslation(0, j * SEG + len / 2, 0)).multiply(this.r.makeScale(th, len, th * 0.8)), j % 2 ? BLK : YEL);

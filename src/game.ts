@@ -234,6 +234,23 @@ function respawn() {
   if (track) prevS = track.query(p.x, p.z, false).s;
   snapGround();
 }
+// 電車との衝突: 約 2 秒 はじかれた様子を見せてから、ぶつかった踏切の手前 (元いた側) へ戻す。遮断かんを折ったら知らせる
+let barrierSeen = 0, trainHitSeen = -1;
+function updateRailHits() {
+  if (!town) return;
+  if (town.barrierHits !== barrierSeen) { barrierSeen = town.barrierHits; showMsg('遮断かんを折りました', 1500, true); }
+  const th = town.trainHit;
+  if (!th) return;
+  const el = town.crossings.time - th.at;
+  if (trainHitSeen !== th.at) { trainHitSeen = th.at; showMsg('電車と衝突!', 2000, true); impact = 1; }
+  if (el < 2) return;
+  town.trainHit = null;
+  if (touge) { resetGame(); return; }
+  const p = town.respawnBeforeCrossing(th.gate, th.side) ?? stage.respawn(car.x, car.z, car.heading);
+  car.reset(p.x, p.z, p.heading);
+  drift.fail('RESET');
+  snapGround();
+}
 function resetGame() {
   setupTouge();
   touge?.reset();
@@ -436,6 +453,7 @@ function frame(now: number) {
     // 海に落ちたら少し待って道路へ戻す
     waterT = gnd.water ? waterT + dt : 0;
     if (waterT > 0.6) { respawn(); showMsg('海に落ちました', 1200, true); }
+    updateRailHits();
     dist += Math.abs(car.speed) * dt;
     if (mode() === 'drift' && state === 'run') {
       const onRoad = gnd.onRoad;

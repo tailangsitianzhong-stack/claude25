@@ -14,7 +14,7 @@ import { TownStage } from '../src/stage/town/index';
 import { newGround } from '../src/stage/stage';
 import { StanceFollower, wheelGaps } from '../src/stage/stance';
 import { padContains, padH } from '../src/stage/town/sites';
-import { KIND_SIZE, TrafficSim, agentBoxes, laneCount, type Agent } from '../src/stage/town/traffic';
+import { KIND_SIZE, KIND_FRONT, KIND_BACK, TrafficSim, agentBoxes, laneCount, type Agent } from '../src/stage/town/traffic';
 import { TougeAttack, tougeCourses } from '../src/stage/town/touge';
 import { CrossingSystem, WARN_T, LOWER_T, RAISE_T } from '../src/stage/town/crossings';
 import { CAR, buildTrainGeos } from '../src/stage/town/train-model';
@@ -804,6 +804,129 @@ for (const LAT of [0.7, 0.9]) {
   const dw = Object.values(dwellLen);
   check('運行: 駅に ' + DWELL + ' 秒止まり、中央 (±0.5 m) でとまる', stopErr.length > 20 && Math.max(...stopErr) < 0.5 && dw.every((d) => Math.abs(d - DWELL) < 0.3), `停止位置の誤差 最大 ${Math.max(...stopErr).toFixed(2)} m、停車 ${dw.length ? Math.min(...dw).toFixed(1) : '-'}〜${dw.length ? Math.max(...dw).toFixed(1) : '-'} 秒、最高 ${(maxV * 3.6).toFixed(0)} km/h`);
   check('運行 (ダイヤ通り 1 時間): 電車の車体が踏切の上にある間は 必ず閉じている', closedBad.length === 0, closedBad.length ? closedBad.join(', ') : `${arrive['1'].length + arrive['-1'].length} 本が通過・停車`);
+  // ───── R4: 踏切と 交通・自車 ─────
+  {
+    const g = st.traffic.g, levels = st.town.levels;
+    const pick = [...levels].sort((a, b) => b.road.hw - a.road.hw).filter((_, i) => i % 2 === 0).slice(0, 8);
+    let inClosed = 0, withTrain = 0, crossed = 0, waited = 0, stuck = 0, ovl = 0, trainsN = 0;
+    const where: string[] = [], waitIds = new Set<string>(), crossIds = new Set<string>();
+    const onPlate = (a: Agent, lc: typeof levels[number]) => {
+      if (a.turn || a.road !== lc.road) return false;
+      const lo = a.s - (a.dir > 0 ? KIND_BACK[a.kind] : KIND_FRONT[a.kind]), hi = a.s + (a.dir > 0 ? KIND_FRONT[a.kind] : KIND_BACK[a.kind]);
+      return hi > lc.roadS - lc.half && lo < lc.roadS + lc.half;
+    };
+    for (let q = 0; q < pick.length; q++) {
+      const lc0 = pick[q], seed = 50 + q;
+      const sim = new TrafficSim(g, seed);
+      sim.maxAgents = 84;
+      sim.attachCurb(new ParkedIndex(buildParking(st.net, g, st.busStops)), st.busStops);
+      const cs = new CrossingSystem(levels), ts = new TrainSystem(Ls, rs.stationS);
+      ts.freq = 'many'; ts.clock = 0;
+      sim.attachCrossings(cs);
+      for (const n of g.nodes) n.occupants.clear();
+      const pl = { x: lc0.x, z: lc0.z, y: lc0.y + 30, vx: 0, vz: 0, heading: 0 };
+      let t = 2000;
+      // 電車を先に 60 秒走らせておく (場面の始めから 電車が近くにいるように)
+      for (let k = 0; k < 1200; k++) { ts.update(0.05); cs.update(0.05, ts.spans()); }
+      const ids = new Set<number>();
+      for (let k = 0; k < 3600; k++) {
+        ts.update(0.05); cs.update(0.05, ts.spans());
+        for (const tr of ts.trains) ids.add(tr.id);
+        sim.update(0.05, t, pl, () => false); t += 0.05;
+        if (k % 2) continue;
+        for (const a of sim.agents) {
+          stuck = Math.max(stuck, a.stuckT);
+          for (const gt of cs.gates) {
+            const lc = gt.lc;
+            if (a.road !== lc.road) continue;
+            const key = `${seed}:${a.id}:${lc.id}`;
+            if (onPlate(a, lc)) {
+              crossIds.add(key);
+              if (gt.state === 'closed') { inClosed++; if (where.length < 4) where.push(`閉 #${lc.id} ${CAR_SPECS[a.kind].id}`); }
+              const train = ts.trains.some((tr) => { const lo = Math.min(tr.head, tr.head - tr.dir * TRAIN_LEN), hi = Math.max(tr.head, tr.head - tr.dir * TRAIN_LEN); return hi > lc.railS - 3.5 && lo < lc.railS + 3.5; });
+              if (train) { withTrain++; if (where.length < 4) where.push(`電車 #${lc.id}`); }
+            } else if (gt.state !== 'open' && a.v < 0.5) {
+              const d = (lc.stop.find((z) => z.dir === a.dir)!.s - a.s) * a.dir;
+              if (d > 0 && d < 60) waitIds.add(key);
+            }
+          }
+        }
+        for (let i = 0; i < sim.agents.length; i++) for (let j = i + 1; j < sim.agents.length; j++) {
+          const a = sim.agents[i], b = sim.agents[j];
+          if (Math.abs(a.y - b.y) > 3 || Math.hypot(a.x - b.x, a.z - b.z) > 6) continue;
+          let hitAB = false;
+          agentBoxes(a, (x1, z1, h1, l1, w1) => agentBoxes(b, (x2, z2, h2, l2, w2) => {
+            const ax = [[-Math.sin(h1), -Math.cos(h1)], [Math.cos(h1), -Math.sin(h1)], [-Math.sin(h2), -Math.cos(h2)], [Math.cos(h2), -Math.sin(h2)]];
+            const ok = ax.every(([ux, uz]) => {
+              const pr = (x: number, z: number, h: number, l: number, w: number) => { const fx = -Math.sin(h), fz = -Math.cos(h); return Math.abs(fx * ux + fz * uz) * l * 0.85 + Math.abs(-fz * ux + fx * uz) * w * 0.85; };
+              return Math.abs((x2 - x1) * ux + (z2 - z1) * uz) < pr(x1, z1, h1, l1, w1) + pr(x2, z2, h2, l2, w2);
+            });
+            if (ok) hitAB = true;
+          }));
+          if (hitAB) ovl++;
+        }
+      }
+      trainsN += ids.size;
+    }
+    crossed = crossIds.size; waited = waitIds.size;
+    check('踏切と交通 (電車 多め・踏切 8 か所 × 3 分): 閉じた踏切の中に車がいない・電車と重ならない・踏切で待って渡る',
+      inClosed === 0 && withTrain === 0 && crossed > 100 && waited > 20 && stuck < 120 && ovl === 0,
+      `渡った ${crossed} 台、踏切で待った ${waited} 台、閉じた踏切の中 ${inClosed}、電車と重なり ${withTrain}、車どうしの重なり ${ovl}、最長の停止 ${stuck.toFixed(0)}s、電車 ${trainsN} 本${where.length ? ' / ' + where.join(', ') : ''}`);
+
+    // 自車: 閉じた踏切へ 10 m/s で突っ込むと 遮断かんで跳ね返され、かんが折れる。開くと直る
+    const lc = [...levels].sort((a, b) => a.road.hw - b.road.hw)[0];
+    const cs = st.crossings;
+    cs.test(lc.id, 30, 1);
+    for (let k = 0; k < 240; k++) cs.update(0.05);
+    const gt = cs.gates[lc.id];
+    const car = new Car();
+    const dir = 1, stp = lc.stop.find((z) => z.dir === dir)!.s, r = lc.road;
+    const at = (sv: number) => { let i = 0; while (i < r.n - 2 && r.s[i + 1] <= sv) i++; const u = (sv - r.s[i]) / (r.s[i + 1] - r.s[i]); return { x: r.x[i] + (r.x[i + 1] - r.x[i]) * u, z: r.z[i] + (r.z[i + 1] - r.z[i]) * u, tx: r.tx[i], tz: r.tz[i] }; };
+    const p0 = at(stp - 15), loff = r.sec.median / 2 + r.sec.innerShoulder + (r.sec.lanesPerSide - 0.5) * r.sec.laneWidth;
+    car.reset(p0.x + p0.tz * loff, p0.z - p0.tx * loff, Math.atan2(-p0.tx, -p0.tz));
+    car.vx = p0.tx * 10; car.vz = p0.tz * 10;
+    st.setLevel(lc.y);
+    let maxHit = 0, passed = false;
+    for (let k = 0; k < 200; k++) {
+      car.x += car.vx * 0.01; car.z += car.vz * 0.01;
+      maxHit = Math.max(maxHit, st.collide(car));
+      if ((car.x - lc.x) * lc.tx + (car.z - lc.z) * lc.tz > 0) passed = true;
+    }
+    const brokeOK = gt.broken !== 0, back = (car.vx * p0.tx + car.vz * p0.tz) < 2;
+    // 自分の側の遮断かんが折れたら 次は素通り (2 度目は当たらない)
+    cs.gates[lc.id].testUntil = -1;
+    for (let k = 0; k < 400; k++) cs.update(0.05);
+    const fixed = gt.state === 'open' && gt.broken === 0;
+    check('自車と遮断かん: 閉じた踏切へ 10 m/s → 止められ (2 m/s 未満)、かんが折れる。踏切が開くと直る', maxHit > 2.5 && brokeOK && back && !passed && fixed,
+      `当たり ${maxHit.toFixed(1)} m/s、折れた ${brokeOK ? 'はい' : 'いいえ'}、止められた ${back ? 'はい' : 'いいえ'} (${(car.vx * p0.tx + car.vz * p0.tz).toFixed(1)} m/s)、踏切へ入った ${passed ? 'はい' : 'いいえ'}、開いた後 ${gt.state} / 折れ ${gt.broken}`);
+
+    // 自車と電車: 線路の上で止まっている車に 電車 (20 m/s) が来る → 強くはじかれ、踏切の手前に戻せる
+    const lcT = levels.find((l) => l.road.type !== 'avenue' && Math.abs(l.railS - rs.stationS) > 200)!;
+    st.trains.trains.length = 0; st.trains.freq = 'off';
+    st.trains.trains.push({ id: 999, dir: 1, head: lcT.railS - 40, v: 20, odo: 0, phase: 'cruise', dwell: 0 });
+    const c2 = new Car(), off = trackOffset(1), f = railFrame(rail, lcT.railS);
+    c2.reset(f.x - f.tz * off, f.z + f.tx * off, Math.atan2(-lcT.tx, -lcT.tz));
+    st.trainHit = null; st.setLevel(lcT.y);
+    let th = 0;
+    for (let k = 0; k < 300 && !st.trainHit; k++) {
+      st.trains.update(0.01); st.crossings.update(0.01, st.trains.spans());
+      c2.x += c2.vx * 0.01; c2.z += c2.vz * 0.01;
+      th = Math.max(th, st.collide(c2));
+    }
+    const kick = Math.hypot(c2.vx, c2.vz), hitInfo = st.trainHit as { gate: number; side: number } | null;
+    const pose = hitInfo ? st.respawnBeforeCrossing(hitInfo.gate, hitInfo.side) : null;
+    let poseOK = false, poseTxt = '-';
+    if (pose && hitInfo) {
+      const L = levels[hitInfo.gate], h = st.net.query(pose.x, pose.z, 0);
+      const toward = (L.x - pose.x) * -Math.sin(pose.heading) + (L.z - pose.z) * -Math.cos(pose.heading);
+      const dRail = Math.abs((pose.x - L.x) * L.rz - (pose.z - L.z) * L.rx);
+      poseOK = !!h && h.road === L.road && h.edge < -0.5 && toward > 10 && dRail > 12;
+      poseTxt = `踏切 #${L.id} の ${toward.toFixed(0)} m 手前、車道の上 ${h ? (h.road === L.road ? 'はい' : h.road.id) : 'いいえ'}`;
+    }
+    st.trains.trains.length = 0; st.trainHit = null;
+    check('自車と電車: 線路の上の車に 20 m/s の電車 → 強くはじかれ (5 m/s 以上)、ぶつかった踏切の手前の車道へ戻す', !!hitInfo && kick > 5 && poseOK,
+      `当たり ${th.toFixed(1)} m/s、はじかれた速さ ${kick.toFixed(1)} m/s、戻す位置: ${poseTxt}`);
+  }
   void VMAX; void WIRE_H;
 }
 

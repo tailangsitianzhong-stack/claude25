@@ -36,6 +36,7 @@ import { segProject } from '../geom';
 import { signalPhase } from './signals';
 import { CAR_SPECS, comboSize, type CarSpec } from './car-types';
 import type { BusStop, ParkedCar, ParkedIndex } from './parking';
+import type { CrossingSystem, GateRun } from './crossings';
 
 export type Turn = 'S' | 'L' | 'R';
 
@@ -339,6 +340,47 @@ export class TrafficSim {
   private claimed = new Set<ParkedCar>();
   private curbT = 0;
 
+  /** 踏切 (attachCrossings で渡す): 道路ごとの踏切 */
+  private crossByRoad = new Map<Road, GateRun[]>();
+  attachCrossings(sys: CrossingSystem) {
+    this.crossByRoad.clear();
+    for (const g of sys.gates) { const l = this.crossByRoad.get(g.lc.road) ?? []; l.push(g); this.crossByRoad.set(g.lc.road, l); }
+  }
+  /**
+   * 踏切の手前で止まるか。d = 車の前端から停止線まで (負 = もう越えた)。
+   * 警報が鳴ったら止まる (止まりきれない近さなら そのまま渡る)、遮断かんが動いている間・閉じている間は止まる、
+   * 開いていても 渡った先に自分が入る長さのすき間がなければ 止まる (踏切の中で止まらない)
+   */
+  private crossingStop(a: Agent, g: GateRun, d: number) {
+    if (d < -0.3) return false;
+    const st = g.state;
+    if (st === 'lowering' || st === 'closed' || st === 'raising') return true;
+    if (st === 'warn') return a.v < 1 || d > (a.v * a.v) / (2 * 4.5) - 0.5;
+    return this.crossingFull(a, g, a.road, a.dir);
+  }
+  /** 踏切の先 (反対側の停止線から 自分の長さ + 2 m) に 止まっている車がいるか */
+  private crossingFull(a: Agent, g: GateRun, road: Road, dir: 1 | -1) {
+    const exit = g.lc.stop.find((q) => q.dir === -dir)!.s, entry = g.lc.stop.find((q) => q.dir === dir)!.s;
+    const need = KIND_SIZE[a.kind][0] + 2;
+    for (const o of this.agents) {
+      if (o === a || o.dead || o.turn || o.road !== road || o.dir !== dir) continue;
+      const back = (o.s - exit) * dir - KIND_BACK[o.kind];          // 相手の後端が 出口の線からどれだけ先か
+      if ((o.s - entry) * dir > 0 && back < need && o.v < 3) return true;
+    }
+    return false;
+  }
+  /** 曲がって入る道路の 入口のすぐ先 (45 m 以内) にある踏切が 渡れない状態か */
+  private crossingAfterTurn(a: Agent, m: Move) {
+    const list = this.crossByRoad.get(m.to.road);
+    if (!list) return false;
+    for (const g of list) {
+      const d = (g.lc.stop.find((q) => q.dir === m.to.dir)!.s - m.to.startS) * m.to.dir;
+      if (d < -1 || d > 45) continue;
+      if (g.state !== 'open' || this.crossingFull(a, g, m.to.road, m.to.dir)) return true;
+    }
+    return false;
+  }
+
   attachCurb(parked: ParkedIndex | null, stops: BusStop[]) {
     this.parked = parked; this.stopsByRoad.clear(); this.stopBusy.clear(); this.claimed.clear();
     for (const st of stops) { const l = this.stopsByRoad.get(st.road) ?? []; l.push(st); this.stopsByRoad.set(st.road, l); }
@@ -411,6 +453,7 @@ export class TrafficSim {
     // 交差点の中や近くの車のそばには置かない
     for (const n of this.g.nodes) if (Math.hypot(n.x - q.x, n.z - q.z) < n.r + 8 && Math.abs(n.y - q.y) < LEVEL_SEP) return;
     for (const ap of this.g.approachesAhead(r, dir)) if ((s - ap.stopS) * dir > -10 && (s - ap.s) * dir < 10) return;
+    for (const g of this.crossByRoad.get(r) ?? []) if (Math.abs(s - g.lc.roadS) < 40) return;
     for (const o of this.agents) {
       if (Math.abs(o.y - q.y) > LEVEL_SEP) continue;
       if (Math.hypot(o.x - q.x, o.z - q.z) < 30 + (spec.trailer ? 14 : 0) || (o.art && Math.hypot(o.art.x - q.x, o.art.z - q.z) < 26)) return;
@@ -464,6 +507,12 @@ export class TrafficSim {
       if (a.next && !this.canEnter(a, a.next.move, t, p, false)) lead((a.next.app.stopS - a.s) * a.dir - half, 0);
       // 道路の終わり (行き止まり)
       if (!a.next) lead((a.dir > 0 ? a.road.length - a.s : a.s) - half - 2, 0);
+      // 踏切
+      const cr = this.crossByRoad.get(a.road);
+      if (cr) for (const g of cr) {
+        const d = (g.lc.stop.find((q) => q.dir === a.dir)!.s - a.s) * a.dir - half;
+        if (d < 160 && this.crossingStop(a, g, d)) lead(Math.max(0.05, d), 0);
+      }
     }
     for (const o of this.agents) {
       if (o === a || o.dead) continue;
@@ -619,6 +668,8 @@ export class TrafficSim {
       }
       return true;
     }
+    // 曲がった先のすぐの踏切が 閉じている・詰まっている
+    if (!m.through && this.crossingAfterTurn(a, m)) return false;
     // 自車が交差点の中にいれば待つ
     if (p && Math.hypot(p.x - n.x, p.z - n.z) < n.r && Math.abs(p.y - n.y) < LEVEL_SEP && !(m.through && dist > 25)) {
       const fx = -Math.sin(a.heading), fz = -Math.cos(a.heading);

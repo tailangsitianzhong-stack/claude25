@@ -9,7 +9,9 @@ import { padAt, padGround, planSites, type Sites } from './sites';
 import { furnishRoadside, type Roadside } from './roadside';
 import type { GroundInfo, Pose, Stage } from '../stage';
 import { CrossingSystem } from './crossings';
-import { TrainSystem } from './trains';
+import { TrainSystem, trackOffset } from './trains';
+import { CAR as TCAR } from './train-model';
+import { railFrame } from './rail-profile';
 import { planRailSide, type RailSide } from './rail-side';
 import { KIND_SIZE, TrafficGraph, TrafficSim, agentBoxes, townSignalized } from './traffic';
 import { buildParking, ParkedIndex, planBusStops, type BusStop } from './parking';
@@ -44,6 +46,10 @@ export class TownStage implements Stage {
   readonly railSide: RailSide | null;
   /** この相対速度 [m/s] を超えてぶつかった車 (game が音などに使う) */
   lastCarHit = 0;
+  /** 電車にぶつかった時刻と その踏切 (game が 約 2 秒後に 踏切の手前へ戻す) */
+  trainHit: { at: number; gate: number; side: number } | null = null;
+  /** 遮断かんを折った回数 (game がメッセージに使う) */
+  barrierHits = 0;
 
   constructor() {
     const t0 = Date.now();
@@ -65,6 +71,7 @@ export class TownStage implements Stage {
     this.parked = new ParkedIndex(buildParking(this.net, graph, this.busStops));
     this.traffic.attachCurb(this.parked, this.busStops);
     this.crossings = new CrossingSystem(this.town.levels);
+    this.traffic.attachCrossings(this.crossings);
     const rail = this.net.roads.find((r) => r.type === 'railway');
     this.trains = new TrainSystem(rail ? rail.s[rail.n - 1] : 0, this.railSide?.stationS);
     this.buildMs = Date.now() - t0;
@@ -129,6 +136,41 @@ export class TownStage implements Stage {
         if (h > 0) { hit = Math.max(hit, h); if (h > 1.2) this.traffic.bump(a); }
       });
     }
+    // 遮断かん (ほぼ下りている間): 細い壁。強く当たると 跳ね返されて かんが折れる (踏切が開くと直る)
+    for (const g of this.crossings.gates) {
+      const lc = g.lc;
+      if (g.arm < 0.8 || (lc.x - car.x) ** 2 + (lc.z - car.z) ** 2 > 900 || (y !== null && Math.abs(lc.y - y) > 3)) continue;
+      lc.posts.forEach((p, k) => {
+        if ((g.broken >> k) & 1) return;
+        const [ax, az, bx, bz] = CrossingSystem.armLine(p);
+        const h = car.collideSegment(ax, az, bx, bz);
+        if (h > 0) { hit = Math.max(hit, h); if (h > 2.5) { g.broken |= 1 << k; this.barrierHits++; } }
+      });
+    }
+    // 電車 (動いている大きな箱 4 両)。当たったら 線路の外へ強くはじき飛ばす
+    const rail = this.railSide?.rail;
+    if (rail) for (const t of this.trains.trains) {
+      const off = trackOffset(t.dir);
+      for (let k = 0; k < TCAR.consists; k++) {
+        const f = railFrame(rail, t.head - t.dir * (k + 0.5) * TCAR.pitch);
+        const cx = f.x - f.tz * off, cz = f.z + f.tx * off;
+        if ((cx - car.x) ** 2 + (cz - car.z) ** 2 > 225 + 100 || (y !== null && Math.abs(rail.h[f.i] - y) > 3)) continue;
+        const ux = f.tx * t.dir, uz = f.tz * t.dir;
+        const h = car.collideBox(cx, cz, ux, uz, TCAR.body / 2, TCAR.width / 2, ux * t.v, uz * t.v);
+        if (h <= 0) continue;
+        hit = Math.max(hit, h + 6);
+        if (!this.trainHit) {
+          // 線路の横 (どちら側にいるか) へ 強く押し出し、電車の進む向きへも引きずる。車はくるりと回る
+          const side = Math.sign((car.x - cx) * -f.tz + (car.z - cz) * f.tx) || 1, nx = -f.tz * side, nz = f.tx * side;
+          const kick = 7 + t.v * 0.45;
+          car.vx += nx * kick + ux * t.v * 0.6; car.vz += nz * kick + uz * t.v * 0.6;
+          car.omega += (side * t.dir > 0 ? -1 : 1) * (2.5 + t.v * 0.12);
+          const g = this.crossings.nearest(car.x, car.z);
+          const rs = g ? (car.x - g.gate.lc.x) * g.gate.lc.tx + (car.z - g.gate.lc.z) * g.gate.lc.tz : 0;
+          this.trainHit = { at: this.crossings.time, gate: g ? g.gate.lc.id : -1, side: rs >= 0 ? 1 : -1 };
+        }
+      }
+    }
     // 路上駐車 (動かない箱)
     this.parked.near(car.x, car.z, 8, (c) => {
       if (y !== null && Math.abs(c.y - y) > 2.5) return;
@@ -138,6 +180,21 @@ export class TownStage implements Stage {
       hit = Math.max(hit, car.collideBox(c.x, c.z, fx, fz, L / 2, W / 2, 0, 0));
     });
     return hit;
+  }
+
+  /** 電車にぶつかった後: 踏切 (id) の、元いた側 (side: 道路の +s 側 = 1) の 停止線の 12 m 手前に 踏切を向けて置く */
+  respawnBeforeCrossing(id: number, side: number): Pose | null {
+    const lc = this.town.levels[id];
+    if (!lc) return null;
+    const dir = side > 0 ? -1 : 1, st = lc.stop.find((q) => q.dir === dir)!, r = lc.road;
+    const sv = Math.max(1, Math.min(r.s[r.n - 1] - 1, st.s - dir * 12));
+    let i = 0; while (i < r.n - 2 && r.s[i + 1] <= sv) i++;
+    const u = (sv - r.s[i]) / ((r.s[i + 1] - r.s[i]) || 1), tx = r.tx[i] * dir, tz = r.tz[i] * dir;
+    const sc = r.sec, off = sc.oneWay ? 0 : sc.median / 2 + sc.innerShoulder + (sc.lanesPerSide - 0.5) * sc.laneWidth;
+    this.level = r.h[i] + (r.h[i + 1] - r.h[i]) * u;
+    const cx = r.x[i] + (r.x[i + 1] - r.x[i]) * u, cz = r.z[i] + (r.z[i + 1] - r.z[i]) * u;
+    // 左側通行: 進む向きの左 = (tz, −tx)
+    return { x: cx + tz * off, z: cz - tx * off, heading: Math.atan2(-tx, -tz) };
   }
 
   start(): Pose { const s = this.layout.start; return this.respawn(s.x, s.z, s.heading); }
