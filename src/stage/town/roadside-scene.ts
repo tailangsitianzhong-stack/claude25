@@ -23,7 +23,7 @@ const col = (hex: number) => new THREE.Color(hex);
 const C = {
   conc: col(0xb7b4ab), concDark: col(0x8f8c84), concOld: col(0xa29f96), deck: col(0x9d9a92), pier: col(0xaeaba2),
   band: col(0x3b3d40), wall: col(0xc4c0b4), arch: col(0x6a6862), archTop: col(0x4e4d49), black: col(0x050505),
-  lamp: new THREE.Color(2.2, 2.05, 1.8), grass: col(0x5d7a43), curb: col(0xbab7ae), padConc: col(0xa5a29a),
+  lamp: new THREE.Color(2.2, 2.05, 1.8), grass: col(0x5d7a43), earth: col(0x66834a), earthSide: col(0x56703f), islandGrass: col(0x7fae52), curbW: col(0xe4e2da), curb: col(0xbab7ae), padConc: col(0xa5a29a),
 };
 
 /** トンネルの断面 (片側の管): 壁 4.6 m、楕円のアーチで天井 8.0 m */
@@ -177,8 +177,8 @@ export class RoadsideScene {
       const D = -(HOOD_IN + PORTAL_OUT), T = HOOD_TOP;
       buf.quad(W3(-W - 0.3, T + 0.6, 0.6), W3(W + 0.3, T + 0.6, 0.6), W3(W + 0.3, T + 0.6, -1.2), W3(-W - 0.3, T + 0.6, -1.2), C.conc);
       buf.quad(W3(-W - 0.3, T + 0.3, 0.6), W3(W + 0.3, T + 0.3, 0.6), W3(W + 0.3, T + 0.6, 0.6), W3(-W - 0.3, T + 0.6, 0.6), C.conc);
-      buf.quad(W3(-W, T, -1.2), W3(W, T, -1.2), W3(W, T, D), W3(-W, T, D), C.concDark);
-      for (const s of [-1, 1]) buf.quad(W3(s * W, -2.5, 0), W3(s * W, -2.5, D), W3(s * W, T + 0.6, D), W3(s * W, T + 0.6, 0), C.concDark);
+      buf.quad(W3(-W, T, -1.2), W3(W, T, -1.2), W3(W, T, D), W3(-W, T, D), C.earth);
+      for (const s of [-1, 1]) buf.quad(W3(s * W, -2.5, 0), W3(s * W, -2.5, D), W3(s * W, T + 0.6, D), W3(s * W, T + 0.6, 0), C.earthSide);
       // 管の外側と覆いの側壁の間の床 (下からのぞく穴をふさぐ)
       for (const [L, R] of tubes) for (const [a, b] of [[-W, L], [R, W]]) if (b - a > 0.5) buf.quad(W3(a, -0.4, 0), W3(b, -0.4, 0), W3(b, -0.4, D), W3(a, -0.4, D), C.concDark);
     }
@@ -306,11 +306,11 @@ export class RoadsideScene {
     for (const isl of sites.islands) {
       const [cx, cz] = centroid(isl.poly);
       const yAt = (x: number, z: number) => { const p = padAt(sites, x, z); return p ? padH(p, x, z) : this.stage.terrain.hf.sample(x, z); };
-      tri(isl.poly, (x, z) => yAt(x, z) + 0.15, this.bin(cx, cz, 'green'), C.grass, false);
+      tri(isl.poly, (x, z) => yAt(x, z) + 0.3, this.bin(cx, cz, 'green'), C.islandGrass, false);
       const buf = this.bin(cx, cz, 'conc'), n = isl.poly.length;
       for (let k = 0; k < n; k++) {
         const a = isl.poly[k], b = isl.poly[(k + 1) % n], ya = yAt(a[0], a[1]), yb = yAt(b[0], b[1]);
-        buf.quad([a[0], ya - 0.2, a[1]], [b[0], yb - 0.2, b[1]], [b[0], yb + 0.15, b[1]], [a[0], ya + 0.15, a[1]], C.curb);
+        buf.quad([a[0], ya - 0.2, a[1]], [b[0], yb - 0.2, b[1]], [b[0], yb + 0.3, b[1]], [a[0], ya + 0.3, a[1]], C.curbW);
       }
     }
   }
