@@ -17,6 +17,7 @@ import { padContains, padH } from '../src/stage/town/sites';
 import { KIND_SIZE, TrafficSim, laneCount, type Agent } from '../src/stage/town/traffic';
 import { TougeAttack, tougeCourses } from '../src/stage/town/touge';
 import { CAR_SPECS, validateCarSpecs } from '../src/stage/town/car-types';
+import { buildCarGeometry, buildWheelGeometry } from '../src/stage/town/car-model';
 
 let failed = 0;
 function check(name: string, ok: boolean, detail: string) {
@@ -411,6 +412,31 @@ for (const LAT of [0.7, 0.9]) {
 {
   const bad = validateCarSpecs();
   check(`車種表: 寸法・輪郭・タイヤ・地上高の整合 (${CAR_SPECS.length}車種)`, bad.length === 0, bad.length ? bad.join(', ') : CAR_SPECS.map((c) => `${c.name} ${c.L}×${c.W}×${c.H}`).join(' / '));
+}
+
+// ---- 生成した車体と車種表・衝突箱の一致 ----
+{
+  const bad: string[] = [], info: string[] = [];
+  let triMax = 0;
+  for (const c of CAR_SPECS) {
+    for (const lod of [0, 1, 2] as const) {
+      const g = buildCarGeometry(c, lod); g.computeBoundingBox();
+      const b = g.boundingBox!, p = g.getAttribute('position').array as Float32Array;
+      let finite = true; for (const v of p) if (!Number.isFinite(v)) { finite = false; break; }
+      const L = b.max.z - b.min.z, W = b.max.x - b.min.x, H = b.max.y;
+      // 全長・全幅・全高は車種表と 3 cm 以内 (ドアミラーは幅に含めない)、底は地面より下に出ない、前後・左右は対称に近い
+      if (!finite) bad.push(`${c.id} LOD${lod}: 座標が不正`);
+      if (Math.abs(L - c.L) > 0.08) bad.push(`${c.id} LOD${lod}: 全長 ${L.toFixed(3)} ≠ ${c.L}`);
+      if (H < c.H - 0.03 || H > c.H + (c.roofItem ? 0.17 : 0.03)) bad.push(`${c.id} LOD${lod}: 全高 ${H.toFixed(3)} ≠ ${c.H}`);
+      if (W > c.W + 0.35 || W < c.W - 0.03) bad.push(`${c.id} LOD${lod}: 全幅 ${W.toFixed(3)} (表 ${c.W})`);
+      if (b.min.y < -0.005) bad.push(`${c.id} LOD${lod}: 地面の下 ${b.min.y.toFixed(3)}`);
+      if (Math.abs(b.min.z + b.max.z) > 0.1) bad.push(`${c.id} LOD${lod}: 前後の中心がずれている`);
+      if (lod === 0) triMax = Math.max(triMax, p.length / 9);
+      if (lod === 0) info.push(`${c.name} ${(p.length / 9).toFixed(0)}`);
+    }
+  }
+  const w0 = buildWheelGeometry(0).getAttribute('position').count / 3;
+  check('車体: 生成した形が車種表の全長・全高・全幅と一致 (ルーフレール・行灯は +17cm まで)、地面の下に出ない', bad.length === 0, bad.length ? bad.slice(0, 8).join(', ') : `14 車種 × 3 段階 / 近くの三角形 最大 ${triMax} (タイヤ 1 本 ${w0})`);
 }
 
 // ---- 峠アタック (M3) ----

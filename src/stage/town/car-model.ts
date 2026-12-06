@@ -138,8 +138,8 @@ export class Shape {
     let refF = 0, refR = 0;
     for (let u = 0; u <= 0.5; u += 0.01) { refF = Math.max(refF, ht(u)); refR = Math.max(refR, ht(this.u1 - u)); }
     let a = 0.001, b = this.u1 - 0.001;
-    while (a < 0.3 && ht(a) < 0.55 * refF) a += 0.005;
-    while (b > this.u1 - 0.3 && ht(b) < 0.55 * refR) b -= 0.005;
+    while (a < 0.3 && ht(a) < 0.3 * refF) a += 0.005;
+    while (b > this.u1 - 0.3 && ht(b) < 0.3 * refR) b -= 0.005;
     this.uA = a; this.uB = b;
     const at = (s: Seg) => this.tags.find((t) => t.seg === s)?.u ?? null;
     this.uGF = at('glassF')!; this.uRoof = at('roof')!; this.uGR = at('glassR');
