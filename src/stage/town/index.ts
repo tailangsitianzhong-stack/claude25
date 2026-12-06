@@ -5,6 +5,8 @@ import { RoadNetwork } from '../roads';
 import { buildTerrain, Ground, type Terrain } from '../terrain';
 import { BOUNDS, buildTownLayout, type TownLayout } from './layout';
 import { furnish, planLots, type TownData } from './blocks';
+import { padAt, padGround, planSites, type Sites } from './sites';
+import { furnishRoadside, type Roadside } from './roadside';
 import type { GroundInfo, Pose, Stage } from '../stage';
 
 const GROUND_MU: Record<number, [number, number]> = {
@@ -18,6 +20,8 @@ export class TownStage implements Stage {
   readonly net: RoadNetwork;
   readonly terrain: Terrain;
   readonly town: TownData;
+  readonly sites: Sites;
+  readonly roadside: Roadside;
   readonly buildMs: number;
   private g = { gx: 0, gz: 0 };
 
@@ -26,16 +30,31 @@ export class TownStage implements Stage {
     this.layout = buildTownLayout();
     this.net = new RoadNetwork(this.layout.roads, BOUNDS);
     this.layout.lots = planLots(this.layout, this.net);
-    this.terrain = buildTerrain(this.layout, this.net);
+    this.sites = planSites(this.layout, this.net);
+    this.terrain = buildTerrain(this.layout, this.net, this.sites);
     this.town = furnish(this.layout, this.net, this.terrain);
-    this.net.buildWalls((x, z) => this.terrain.hf.sample(x, z), this.town.walls);
+    this.roadside = furnishRoadside(this.layout, this.net, this.terrain, this.sites, this.town);
+    this.net.buildWalls((x, z) => this.terrain.hf.sample(x, z), [...this.town.walls, ...this.roadside.walls], (x, z) => padAt(this.sites, x, z) !== null);
     this.buildMs = Date.now() - t0;
   }
 
   ground(x: number, z: number, out: GroundInfo) {
     const hit = this.net.query(x, z, 4.5);
-    // 舗装の外は、路肩の帯 (1 m) か歩道の幅までを道路の続きとして扱う
-    if (hit && hit.edge <= Math.max(SCALE.verge, hit.road.sec.sidewalk)) {
+    // 舗装の上は道路
+    if (hit && hit.edge <= 0) return this.roadGround(hit, out);
+    // 平らな場所 (PA・駐車場・岸壁・防波堤)
+    const pad = padAt(this.sites, x, z);
+    if (pad) {
+      out.y = padGround(pad, x, z, this.g); out.gx = this.g.gx; out.gz = this.g.gz;
+      out.mu = 1.0; out.rolling = 0; out.onRoad = true; out.water = false; out.road = pad.name;
+      return out;
+    }
+    // 舗装の外は、路肩の帯 (1 m) か歩道の幅までを道路の続きとして扱う。トンネル・高架の上は壁の内側まで路面の高さ
+    if (hit && (hit.edge <= Math.max(SCALE.verge, hit.road.sec.sidewalk) || (hit.road.struct[hit.i] && hit.edge <= 3))) return this.roadGround(hit, out);
+    return this.terrainGround(x, z, out);
+  }
+
+  private roadGround(hit: NonNullable<ReturnType<RoadNetwork['query']>>, out: GroundInfo) {
       const tx = hit.tx, tz = hit.tz, sw = hit.road.sec.sidewalk;
       const walk = hit.edge > 0.05 && sw > 0;                 // 歩道 (縁石 15 cm の上)
       out.y = hit.h + (walk ? SCALE.curb : 0);
@@ -46,7 +65,9 @@ export class TownStage implements Stage {
       out.mu = rail ? 0.75 : out.onRoad || walk ? 1.05 : 0.8; out.rolling = rail ? 3 : out.onRoad || walk ? 0 : 1.5;
       out.water = false; out.road = walk ? hit.road.name + ' (歩道)' : hit.road.name;
       return out;
-    }
+  }
+
+  private terrainGround(x: number, z: number, out: GroundInfo) {
     const hf = this.terrain.hf;
     out.y = hf.sample(x, z);
     hf.gradient(x, z, this.g); out.gx = this.g.gx; out.gz = this.g.gz;

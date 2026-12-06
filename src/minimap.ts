@@ -43,6 +43,13 @@ export class Minimap {
     // 建物
     g.fillStyle = '#7d7a72';
     for (const bd of stage.town.buildings) g.fillRect((bd.x0 - hf.x0) / MPP, (bd.z0 - hf.z0) / MPP, Math.max(1, (bd.x1 - bd.x0) / MPP), Math.max(1, (bd.z1 - bd.z0) / MPP));
+    // PA・SA・駐車場・岸壁・防波堤
+    for (const pad of stage.sites.pads) {
+      g.fillStyle = pad.surface === 'asphalt' ? '#6c6f74' : '#9c9a92';
+      g.beginPath();
+      pad.poly.forEach(([x, z], k) => { const X = (x - hf.x0) / MPP, Y = (z - hf.z0) / MPP; if (k) g.lineTo(X, Y); else g.moveTo(X, Y); });
+      g.closePath(); g.fill();
+    }
     g.lineCap = 'round'; g.lineJoin = 'round';
     const order = [...stage.net.roads].sort((a, b) => a.rank - b.rank);
     for (const r of order) {
@@ -52,6 +59,18 @@ export class Minimap {
       for (let i = 0; i < r.n; i++) { const X = (r.x[i] - hf.x0) / MPP, Y = (r.z[i] - hf.z0) / MPP; if (i) g.lineTo(X, Y); else g.moveTo(X, Y); }
       g.stroke();
     }
+    // トンネル: 道路の上を暗い破線で
+    g.lineCap = 'butt'; g.setLineDash([6, 4]);
+    for (const t of stage.roadside.tunnels) {
+      const r = t.road;
+      g.strokeStyle = 'rgba(10,14,20,.7)'; g.lineWidth = Math.max(1.6, (r.hw * 2) / MPP) + 1;
+      g.beginPath();
+      for (let i = t.i0; i <= t.i1; i++) { const X = (r.x[i] - hf.x0) / MPP, Y = (r.z[i] - hf.z0) / MPP; if (i > t.i0) g.lineTo(X, Y); else g.moveTo(X, Y); }
+      g.stroke();
+    }
+    g.setLineDash([]);
+    // 灯台
+    { const L = stage.roadside.lighthouse; g.fillStyle = '#fff'; g.beginPath(); g.arc((L.x - hf.x0) / MPP, (L.z - hf.z0) / MPP, 4, 0, Math.PI * 2); g.fill(); }
     this.ctx = canvas.getContext('2d')!;
   }
 

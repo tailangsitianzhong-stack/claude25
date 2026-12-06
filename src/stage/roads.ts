@@ -7,7 +7,7 @@
 import { SCALE, SECTIONS, sectionWidth, type RoadType, type Section } from './scale';
 import { clamp, movingAverage, segProject, sstep, type P2 } from './geom';
 
-export interface RoadDef { id: string; name: string; type: RoadType; pts: P2[]; hs: number[] }
+export interface RoadDef { id: string; name: string; type: RoadType; pts: P2[]; hs: number[]; struct?: Uint8Array }
 
 export class Road {
   readonly sec: Section;
@@ -24,6 +24,8 @@ export class Road {
   readonly tx: Float64Array; readonly tz: Float64Array;
   readonly s: Float64Array;
   readonly length: number;
+  /** 構造 (点ごと): 0 = 土工, 1 = トンネル, 2 = 高架 */
+  readonly struct: Uint8Array;
 
   constructor(readonly def: RoadDef, readonly index: number) {
     this.sec = SECTIONS[def.type];
@@ -40,6 +42,7 @@ export class Road {
       this.tx[i] = dx / l; this.tz[i] = dz / l;
     }
     this.length = this.s[n - 1];
+    this.struct = def.struct ?? new Uint8Array(n);
     this.computeBank();
   }
 
@@ -92,7 +95,7 @@ export interface RoadHit {
 
 /** 線分の集まり (ガードレール・壁) */
 export interface Wall { ax: number; az: number; bx: number; bz: number }
-export interface RailLine { road: Road; kind: 'rail' | 'barrier'; side: number; pts: { x: number; z: number; y: number }[] }
+export interface RailLine { road: Road; kind: 'rail' | 'barrier' | 'tunnel'; side: number; pts: { x: number; z: number; y: number }[] }
 
 const CELL = 32;
 
@@ -132,7 +135,7 @@ export class RoadNetwork {
   rails: RailLine[] = [];
   walls: Wall[] = [];
   private wallGrid: SegGrid | null = null;
-  private maxHw = 0;
+  maxHw = 0;
 
   constructor(defs: RoadDef[], readonly bounds: { x0: number; x1: number; z0: number; z1: number }) {
     this.roads = defs.map((d, i) => new Road(d, i));
@@ -303,7 +306,7 @@ export class RoadNetwork {
   /**
    * ガードレールと壁を作る。heightAt は地形の高さ (路肩の外が落ちているかの判定に使う)
    */
-  buildWalls(heightAt: (x: number, z: number) => number, extra: Wall[] = []) {
+  buildWalls(heightAt: (x: number, z: number) => number, extra: Wall[] = [], onPad: (x: number, z: number) => boolean = () => false) {
     this.rails = []; this.walls = [];
     const runs = (ok: boolean[], minLen: number) => {
       // 短い切れ目は埋め、短い区間は消す
@@ -327,8 +330,8 @@ export class RoadNetwork {
           const want: boolean[] = [];
           for (let i = 0; i < r.n; i++) {
             const px = r.x[i] - r.tz[i] * off, pz = r.z[i] + r.tx[i] * off;
-            if (this.onOtherRoad(r, px, pz, 3)) { want.push(false); continue; }
-            if (sec.rails === 'both') { want.push(true); continue; }
+            if (this.onOtherRoad(r, px, pz, 3) || onPad(px, pz) || r.struct[i] === 1) { want.push(false); continue; }
+            if (sec.rails === 'both' || r.struct[i] === 2) { want.push(true); continue; }
             const ox = r.x[i] - r.tz[i] * side * (r.hw + 8), oz = r.z[i] + r.tx[i] * side * (r.hw + 8);
             want.push(r.surfaceH(i, 0, off) - heightAt(ox, oz) > 2.0);
           }
@@ -340,6 +343,16 @@ export class RoadNetwork {
             if (!cur) { cur = { road: r, kind: 'rail', side, pts: [] }; this.rails.push(cur); }
             cur.pts.push({ x: r.x[i] - r.tz[i] * off, z: r.z[i] + r.tx[i] * off, y: r.surfaceH(i, 0, off) });
           }
+        }
+      }
+      // トンネルの側壁 (舗装端 + 0.6 m)
+      for (const side of [-1, 1]) {
+        let cur: RailLine | null = null;
+        for (let i = 0; i < r.n; i++) {
+          if (r.struct[i] !== 1) { cur = null; continue; }
+          if (!cur) { cur = { road: r, kind: 'tunnel', side, pts: [] }; this.rails.push(cur); }
+          const off = side * (r.hw + 0.6);
+          cur.pts.push({ x: r.x[i] - r.tz[i] * off, z: r.z[i] + r.tx[i] * off, y: r.surfaceH(i, 0, off) });
         }
       }
       if (sec.median > 0 && r.type === 'expressway') {

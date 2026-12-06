@@ -8,6 +8,8 @@ import { SCALE } from '../scale';
 import { Ground } from '../terrain';
 import { naturalHeight } from './layout';
 import { BBuf, TownProps, addBuilding, buildingMaterial, wireSegments } from './townscape';
+import { Buf } from './buf';
+import { RoadsideScene } from './roadside-scene';
 import type { TownStage } from './index';
 import type { Road } from '../roads';
 import type { Scenery } from '../../world';
@@ -23,33 +25,6 @@ const PAL = {
   grass: col(0x6f8f4e), forest: col(0x44643a), rock: col(0x8b8270), sand: col(0xd9c9a0), lot: col(0xb9b2a2),
   river: col(0x7d7a5a), verge: col(0x8a8578), sea: col(0xc8b890), snow: col(0x9a9a8a),
 };
-
-class Buf {
-  pos: number[] = []; nor: number[] = []; col: number[] = []; uv: number[] = []; idx: number[] = [];
-  get count() { return this.pos.length / 3; }
-  /** 4点の四角形 (a,b,c,d は反時計回り = 上から見て) */
-  quad(a: number[], b: number[], c: number[], d: number[], color: THREE.Color | null, uvs?: number[]) {
-    const k = this.count;
-    this.pos.push(...a, ...b, ...c, ...d);
-    const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = d[0] - a[0], vy = d[1] - a[1], vz = d[2] - a[2];
-    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
-    const l = Math.hypot(nx, ny, nz) || 1; nx /= l; ny /= l; nz /= l;
-    for (let i = 0; i < 4; i++) this.nor.push(nx, ny, nz);
-    if (color) for (let i = 0; i < 4; i++) this.col.push(color.r, color.g, color.b);
-    if (uvs) this.uv.push(...uvs);
-    this.idx.push(k, k + 1, k + 2, k, k + 2, k + 3);
-  }
-  geometry() {
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3));
-    g.setAttribute('normal', new THREE.Float32BufferAttribute(this.nor, 3));
-    if (this.col.length) g.setAttribute('color', new THREE.Float32BufferAttribute(this.col, 3));
-    if (this.uv.length) g.setAttribute('uv', new THREE.Float32BufferAttribute(this.uv, 2));
-    g.setIndex(this.idx);
-    g.computeBoundingSphere();
-    return g;
-  }
-}
 
 interface Chunk {
   ci: number; cj: number;
@@ -76,12 +51,15 @@ export class TownScene implements Scenery {
   private buildingMat: THREE.MeshStandardMaterial;
   private riverMat: THREE.MeshStandardMaterial;
   private props: TownProps;
+  private roadside: RoadsideScene;
+  private seaNormal: THREE.Texture;
 
   constructor(private stage: TownStage, aniso: number) {
     const hf = stage.terrain.hf;
     const detailTex = groundDetailTexture(aniso);
     this.terrainMat = new THREE.MeshStandardMaterial({ map: detailTex, vertexColors: true, roughness: 0.95, metalness: 0 });
-    this.seaMat = new THREE.MeshStandardMaterial({ color: 0x2a5876, roughness: 0.22, metalness: 0.15 });
+    this.seaNormal = seaNormalTexture();
+    this.seaMat = new THREE.MeshStandardMaterial({ color: 0x2a5876, roughness: 0.2, metalness: 0.15, normalMap: this.seaNormal, normalScale: new THREE.Vector2(0.45, 0.45) });
 
     // 遠景用の保守的な高さ (道路が遠景の地形に埋もれないように、周り ±8 m の最低値)
     this.nlx = Math.floor((hf.nx - 1) / LOD1) + 1; this.nlz = Math.floor((hf.nz - 1) / LOD1) + 1;
@@ -92,7 +70,9 @@ export class TownScene implements Scenery {
         const fi = Math.min(hf.nx - 1, Math.max(0, i * LOD1 + a)), fj = Math.min(hf.nz - 1, Math.max(0, j * LOD1 + b));
         m = Math.min(m, hf.h[fj * hf.nx + fi]);
       }
-      this.lodMin[j * this.nlx + i] = m;
+      // トンネルの上は下げない (管の中に地形が出ないように)
+      const kc = Math.min(hf.nz - 1, j * LOD1) * hf.nx + Math.min(hf.nx - 1, i * LOD1);
+      this.lodMin[j * this.nlx + i] = stage.terrain.cover[kc] ? hf.h[kc] : m;
     }
 
     const ncx = Math.ceil((hf.nx - 1) / CH), ncz = Math.ceil((hf.nz - 1) / CH);
@@ -110,6 +90,8 @@ export class TownScene implements Scenery {
     this.buildingMat = buildingMaterial(aniso);
     this.riverMat = new THREE.MeshStandardMaterial({ color: 0x35585a, roughness: 0.18, metalness: 0.1 });
     this.buildRoads(aniso);
+    this.roadside = new RoadsideScene(stage, aniso, (x, z) => this.chunkAt(x, z));
+    this.group.add(this.roadside.group);
     this.buildBuildings();
     this.buildRiver();
     this.props = new TownProps(stage.town);
@@ -137,7 +119,8 @@ export class TownScene implements Scenery {
     const hAt = (i: number, j: number) => {
       if (step === 1) return hf.h[j * hf.nx + i];
       if (step === LOD1 && i % LOD1 === 0 && j % LOD1 === 0) return this.lodMin[(j / LOD1) * this.nlx + i / LOD1];
-      // 粗い格子は周りの最低値 (道路が地形に埋もれないように)
+      // 粗い格子は周りの最低値 (道路が地形に埋もれないように)。トンネルの上はそのまま
+      if (this.stage.terrain.cover[j * hf.nx + i]) return hf.h[j * hf.nx + i];
       let m = Infinity;
       for (let b = -1; b <= 1; b++) for (let a2 = -1; a2 <= 1; a2++) {
         const fi = Math.min(hf.nx - 1, Math.max(0, i + a2)), fj = Math.min(hf.nz - 1, Math.max(0, j + b));
@@ -162,7 +145,18 @@ export class TownScene implements Scenery {
     };
     for (let b = 0; b < H; b++) for (let a = 0; a < W; a++) put(xs[a], zs[b], hAt(xs[a], zs[b]));
     const idx: number[] = [];
+    // トンネルの坑口の穴 (覆いと坑門で隠す)。細かい格子は角が1つでも穴なら、粗い格子は中心が穴なら抜く
+    const holes = this.stage.terrain.holes;
+    let any = false;
+    for (let j = j0; j <= j1 && !any; j++) for (let i = i0; i <= i1; i++) if (holes[j * hf.nx + i]) { any = true; break; }
+    const hole = (a: number, b: number) => {
+      if (!any) return false;
+      if (step === 1) return !!(holes[zs[b] * hf.nx + xs[a]] | holes[zs[b] * hf.nx + xs[a + 1]] | holes[zs[b + 1] * hf.nx + xs[a]] | holes[zs[b + 1] * hf.nx + xs[a + 1]]);
+      const ci2 = Math.min(hf.nx - 1, (xs[a] + xs[a + 1]) >> 1), cj2 = Math.min(hf.nz - 1, (zs[b] + zs[b + 1]) >> 1);
+      return !!holes[cj2 * hf.nx + ci2];
+    };
     for (let b = 0; b < H - 1; b++) for (let a = 0; a < W - 1; a++) {
+      if (hole(a, b)) continue;
       const k = b * W + a;
       idx.push(k, k + W, k + 1, k + 1, k + W, k + W + 1);
     }
@@ -171,8 +165,11 @@ export class TownScene implements Scenery {
     const edge = (list: number[], back: boolean) => {
       const s0 = v;
       for (const k of list) { put(xs[k % W], zs[Math.floor(k / W)], pos[k * 3 + 1] - skirt); }
+      const cover = this.stage.terrain.cover;
+      const cv = (k: number) => { const gi = xs[k % W], gj = zs[Math.floor(k / W)]; return cover[gj * hf.nx + gi] || holes[gj * hf.nx + gi]; };
       for (let n = 0; n < list.length - 1; n++) {
         const a = list[n], b2 = list[n + 1], c2 = s0 + n, d2 = s0 + n + 1;
+        if (cv(a) || cv(b2)) continue;            // トンネルの上はスカートを垂らさない (管の中に出る)
         void back;   // 両面 (向きを気にしない)
         idx.push(a, b2, c2, b2, d2, c2, a, c2, b2, b2, c2, d2);
       }
@@ -257,9 +254,10 @@ export class TownScene implements Scenery {
             else b.misc.quad(P(i, o0, 0), P(i, o0, hc), P(i + 1, o0, hc), P(i + 1, o0, 0), CURB);
           }
         } else {
-          // 路肩の外の砂利帯 (近くだけ描く)
-          b.line.quad(P(i, -hw - SCALE.verge, 0.02), P(i, -hw, 0.02), P(i + 1, -hw, 0.02), P(i + 1, -hw - SCALE.verge, 0.02), VERGE);
-          b.line.quad(P(i, hw, 0.02), P(i, hw + SCALE.verge, 0.02), P(i + 1, hw + SCALE.verge, 0.02), P(i + 1, hw, 0.02), VERGE);
+          // 路肩の外の砂利帯 (近くだけ描く)。他の道路の舗装の上には描かない
+          const vo = hw + SCALE.verge / 2;
+          if (!net.onOtherRoad(r, mx + r.tz[i] * vo, mz - r.tx[i] * vo, 0)) b.line.quad(P(i, -hw - SCALE.verge, 0.02), P(i, -hw, 0.02), P(i + 1, -hw, 0.02), P(i + 1, -hw - SCALE.verge, 0.02), VERGE);
+          if (!net.onOtherRoad(r, mx - r.tz[i] * vo, mz + r.tx[i] * vo, 0)) b.line.quad(P(i, hw, 0.02), P(i, hw + SCALE.verge, 0.02), P(i + 1, hw + SCALE.verge, 0.02), P(i + 1, hw, 0.02), VERGE);
         }
         // 大通りの中央分離帯 (縁石で囲った帯。M1 で植栽)
         if (r.type === 'avenue') {
@@ -298,6 +296,7 @@ export class TownScene implements Scenery {
         const a = line.pts[k - 1], p = line.pts[k];
         const b = bucket((a.x + p.x) / 2, (a.z + p.z) / 2);
         const lift = line.road.rank * 0.004;
+        if (line.kind === 'tunnel') continue;          // トンネルの壁は roadside-scene が描く
         if (line.kind === 'rail') {
           const y0 = 0.62 - g.beam / 2 + lift, y1 = 0.62 + g.beam / 2 + lift;
           b.rail.quad([a.x, a.y + y0, a.z], [p.x, p.y + y0, p.z], [p.x, p.y + y1, p.z], [a.x, a.y + y1, a.z], METAL);
@@ -462,6 +461,7 @@ export class TownScene implements Scenery {
     const hf = this.stage.terrain.hf, S = 250, X0 = -7500, X1 = 7500, Z0 = -7000, Z1 = 7000;
     const nx = (X1 - X0) / S + 1, nz = (Z1 - Z0) / S + 1;
     const pos: number[] = [], colr: number[] = [], idx: number[] = [];
+    const ins: boolean[] = [];
     const c = new THREE.Color();
     for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
       const x = X0 + i * S, z = Z0 + j * S;
@@ -469,11 +469,17 @@ export class TownScene implements Scenery {
       const onEdge = !inside && x >= -2500 && x <= 2500 && z >= -2000 && z <= 2000;
       let y = onEdge ? hf.sample(x, z) - 2 : naturalHeight(x, z);
       if (inside) y = hf.sample(x, z) - 40;
+      ins.push(inside);
       pos.push(x, y, z);
       if (y < 0) c.copy(PAL.sea); else c.copy(PAL.grass).lerp(PAL.forest, Math.min(1, Math.max(0, (y - 30) / 90)));
       colr.push(c.r, c.g, c.b);
     }
-    for (let j = 0; j < nz - 1; j++) for (let i = 0; i < nx - 1; i++) { const k = j * nx + i; idx.push(k, k + nx, k + 1, k + 1, k + nx, k + nx + 1); }
+    // 地図の内側は描かない (トンネルの管を横切らないように。内側は細かい地形が覆う)
+    for (let j = 0; j < nz - 1; j++) for (let i = 0; i < nx - 1; i++) {
+      const k = j * nx + i;
+      if (ins[k] || ins[k + 1] || ins[k + nx] || ins[k + nx + 1]) continue;
+      idx.push(k, k + nx, k + 1, k + 1, k + nx, k + nx + 1);
+    }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     g.setAttribute('color', new THREE.Float32BufferAttribute(colr, 3));
@@ -488,12 +494,16 @@ export class TownScene implements Scenery {
   applyTod(windows: number, lamps: number) {
     this.buildingMat.emissiveIntensity = windows * 0.38;
     this.props.setNight(lamps);
+    this.roadside.applyTod(lamps);
   }
+  /** トンネルの中の暗さ (world が日差しと空の明るさを落とす) */
+  shade(cam: THREE.Vector3) { return this.roadside.shade(cam); }
   /** 描画距離で霧がほぼ濃くなりきるように (地形の切れ目を見せない) */
   fogDensityMin() { return 1.45 / this.detail.drawDist; }
   setEnvMap(env: THREE.Texture | null) {
     this.seaMat.envMap = env; this.seaMat.needsUpdate = true;
     this.riverMat.envMap = env; this.riverMat.needsUpdate = true;
+    this.roadside.setEnvMap(env);
   }
 
   /**
@@ -502,7 +512,10 @@ export class TownScene implements Scenery {
    */
   update(cam: THREE.Vector3, force = false) {
     const D = this.detail;
-    this.props.update(cam, performance.now());
+    const now = performance.now();
+    this.props.update(cam, now);
+    this.roadside.update(now);
+    this.seaNormal.offset.set(now * 0.0000021, now * 0.0000013);
     for (const c of this.chunks) {
       const d = this.dist(c, cam);
       c.group.visible = d < D.drawDist;
@@ -539,3 +552,20 @@ export class TownScene implements Scenery {
 }
 
 export type { Road };
+
+/** 海のさざ波の法線 (つなぎ目のない正弦波の和) */
+function seaNormalTexture() {
+  const N = 128, c = document.createElement('canvas'); c.width = c.height = N;
+  const g = c.getContext('2d')!, img = g.createImageData(N, N);
+  const waves = [[3, 1, 0.9, 0.3], [-2, 4, 0.7, 1.1], [5, -3, 0.45, 2.0], [1, 7, 0.35, 0.7], [-7, -2, 0.3, 2.6], [9, 5, 0.2, 1.7], [-4, 11, 0.15, 0.2]];
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    let dx = 0, dy = 0;
+    for (const [kx, ky, a, ph] of waves) { const t = (2 * Math.PI * (kx * x + ky * y)) / N + ph, d = a * Math.cos(t) * 2 * Math.PI / N * 6; dx += d * kx; dy += d * ky; }
+    const l = Math.hypot(dx, dy, 1), o = (y * N + x) * 4;
+    img.data[o] = (-dx / l * 0.5 + 0.5) * 255; img.data[o + 1] = (-dy / l * 0.5 + 0.5) * 255; img.data[o + 2] = (1 / l * 0.5 + 0.5) * 255; img.data[o + 3] = 255;
+  }
+  g.putImageData(img, 0, 0);
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(30000 / 36, 30000 / 36);
+  return t;
+}

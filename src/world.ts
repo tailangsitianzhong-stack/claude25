@@ -12,6 +12,8 @@ export interface Scenery {
   update(cam: THREE.Vector3): void;
   /** 描画距離の外を隠すのに必要な霧の濃さ */
   fogDensityMin(): number;
+  /** カメラの位置の暗さ (トンネルの中 = 1) */
+  shade?(cam: THREE.Vector3): number;
 }
 
 interface TodParams {
@@ -45,6 +47,9 @@ export class World {
   private sunDir = new THREE.Vector3();
   private texel = 0.1;
   private tmp = new THREE.Vector3();
+  private shadeK = -1;
+  private tunnelSky = new THREE.Color(0xffe6c4);
+  private tunnelGround = new THREE.Color(0x6e665a);
   private lr = new THREE.Vector3();
   private lu = new THREE.Vector3();
   /** 塗装・ガラス・金属用の映り込み (空だけを PMREM 化、時間帯変更時に作り直す) */
@@ -123,6 +128,7 @@ export class World {
     u.sunDir.value.copy(this.sunDir);
     if (tod === 'night') u.sunColor.value.multiplyScalar(0.25);
     this.sun.color.set(p.sunColor); this.sun.intensity = p.sunIntensity;
+    this.shadeK = -1;
     this.hemi.color.set(p.hemiSky); this.hemi.groundColor.set(p.hemiGround); this.hemi.intensity = p.hemiIntensity;
     this.renderer.toneMappingExposure = p.exposure;
     this.scenery?.applyTod(p.windows, p.lamps);
@@ -167,6 +173,16 @@ export class World {
   update(carPos: THREE.Vector3, fwdX: number, fwdZ: number, camWorldPos: THREE.Vector3) {
     this.sky.position.copy(camWorldPos);
     this.scenery?.update(camWorldPos);
+    // トンネルの中: 日差しを消し、空の明るさを照明の色と明るさに置き換える
+    const k = this.scenery?.shade?.(camWorldPos) ?? 0;
+    if (Math.abs(k - this.shadeK) > 0.004) {
+      this.shadeK = k;
+      const p = TOD[this.tod];
+      this.sun.intensity = p.sunIntensity * (1 - k);
+      this.hemi.color.set(p.hemiSky).lerp(this.tunnelSky, k);
+      this.hemi.groundColor.set(p.hemiGround).lerp(this.tunnelGround, k);
+      this.hemi.intensity = p.hemiIntensity + (1.15 - p.hemiIntensity) * k;
+    }
     const c = this.tmp.set(carPos.x + fwdX * SHADOW_EXTENT * 0.45, carPos.y, carPos.z + fwdZ * SHADOW_EXTENT * 0.45);
     // 光源の右・上ベクトル
     const d = this.sunDir;

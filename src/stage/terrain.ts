@@ -7,6 +7,7 @@
  * three.js に依存しない。
  */
 import { BOUNDS, coastZ, naturalHeight, type TownLayout } from './town/layout';
+import { padH, polyEdgeDist, inPoly, type Sites } from './town/sites';
 import { RoadNetwork } from './roads';
 import { SCALE } from './scale';
 import { segProject, sstep } from './geom';
@@ -36,6 +37,12 @@ export interface Terrain {
   kind: Uint8Array;
   /** 川の水面 (中心線の各点の高さ) */
   riverLevel: number[];
+  /** 整形後・切土盛土の前の地形 (トンネルの土かぶり・高架の高さの判定に使う) */
+  shaped: Heightfield;
+  /** 描画で穴を開ける頂点 (トンネルの坑口の奥 12 m。坑口の覆いで隠す) */
+  holes: Uint8Array;
+  /** トンネルの上の土かぶり (描画の粗い格子でも低くしない所) */
+  cover: Uint8Array;
   stats: { ms: number; maxCut: number; maxFill: number };
 }
 
@@ -44,7 +51,7 @@ const BENCH = 2;
 /** 川の中心線からこの距離までは道路があっても掘る (= 橋を架ける範囲) */
 export const BRIDGE_R = 16;          // 路肩の外で路面と同じ高さにする幅
 
-export function buildTerrain(layout: TownLayout, net: RoadNetwork): Terrain {
+export function buildTerrain(layout: TownLayout, net: RoadNetwork, sites?: Sites): Terrain {
   const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const { x0, x1, z0, z1 } = BOUNDS;
   const nx = Math.round((x1 - x0) / STEP) + 1, nz = Math.round((z1 - z0) / STEP) + 1;
@@ -62,6 +69,7 @@ export function buildTerrain(layout: TownLayout, net: RoadNetwork): Terrain {
   for (const r of net.roads) {
     const every = Math.max(1, Math.round(8 / (r.length / Math.max(1, r.n - 1))));
     for (let i = 0; i < r.n; i += every) {
+      if (r.struct[i]) continue;       // トンネル・高架は周りの地形を動かさない
       const c = r.h[i] - natHF.sample(r.x[i], r.z[i]);
       const ci = (r.x[i] - x0) / SF, cj = (r.z[i] - z0) / SF, rr = RAD / SF;
       for (let j = Math.max(0, Math.ceil(cj - rr)); j <= Math.min(nfz - 1, Math.floor(cj + rr)); j++)
@@ -93,6 +101,7 @@ export function buildTerrain(layout: TownLayout, net: RoadNetwork): Terrain {
   for (const r of sortedRoads) {
     const inner = r.hw + Math.max(SCALE.verge, r.sec.sidewalk) + BENCH;
     for (let s = 0; s < r.n - 1; s++) {
+      if (r.struct[s] && r.struct[s + 1]) continue;   // トンネル・高架の下は造成しない
       const ax = r.x[s], az = r.z[s], bx = r.x[s + 1], bz = r.z[s + 1];
       // 法面の長さ: 路面と周りの地形の差 × 1.5 (上限 50 m)
       const mx = (ax + bx) / 2, mz = (az + bz) / 2, nxr = -r.tz[s], nzr = r.tx[s], he = r.h[s];
@@ -120,6 +129,30 @@ export function buildTerrain(layout: TownLayout, net: RoadNetwork): Terrain {
       }
     }
   }
+  // 3b) 平らな場所 (PA・駐車場・ヤード・岸壁): 中は路面の 0.3 m 下、外は 1:1.5 の法面 (岸壁の辺は法面なし)
+  if (sites) for (const p of sites.pads) {
+    if (p.standalone) continue;
+    let dh = 0;
+    for (const [x, z] of p.poly) dh = Math.max(dh, Math.abs(natHF.sample(x, z) - padH(p, x, z)));
+    const L = Math.min(50, Math.max(4, dh * 1.5)), R = L + BENCH;
+    const b = p.bbox;
+    const i0 = Math.max(0, Math.floor((b[0] - R - x0) / STEP)), i1 = Math.min(nx - 1, Math.ceil((b[2] + R - x0) / STEP));
+    const j0 = Math.max(0, Math.floor((b[1] - R - z0) / STEP)), j1 = Math.min(nz - 1, Math.ceil((b[3] + R - z0) / STEP));
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const x = x0 + i * STEP, z = z0 + j * STEP, k = j * nx + i;
+      const inside = inPoly(p.poly, x, z);
+      let w: number;
+      if (inside) w = -2e-3;
+      else {
+        const e = polyEdgeDist(p.poly, x, z);
+        if (e.d > R || p.quay.includes(e.edge)) continue;
+        w = sstep(0, L, e.d - BENCH);
+      }
+      const tgt = padH(p, x, z) - (inside ? 0.3 : 0);
+      if (w < wv[k] - 1e-6) { wv[k] = w; tv[k] = tgt; rv[k] = 100; dv[k] = 0; }
+    }
+  }
+
   const h = new Float32Array(nx * nz);
   for (let k = 0; k < h.length; k++) {
     h[k] = wv[k] < 1 ? tv[k] + (base[k] - tv[k]) * Math.max(0, wv[k]) : base[k];
@@ -127,6 +160,45 @@ export function buildTerrain(layout: TownLayout, net: RoadNetwork): Terrain {
       const d = h[k] - base[k];
       if (d > maxFill) maxFill = d; if (-d > maxCut) maxCut = -d;
     }
+  }
+
+  // 3c) トンネルの上は天井 (路面 + 7.5 m) より 2 m 以上の土かぶり、高架の下は床版の下 (路面 − 2.5 m) より 1.5 m 以上あける
+  const cover = new Uint8Array(nx * nz);
+  for (const r of net.roads) for (let s = 0; s < r.n - 1; s++) {
+    const st = r.struct[s];
+    if (!st || !r.struct[s + 1]) continue;
+    const R = r.hw + (st === 1 ? 4 : 6);
+    const ax = r.x[s], az = r.z[s], bx = r.x[s + 1], bz = r.z[s + 1];
+    const i0 = Math.max(0, Math.floor((Math.min(ax, bx) - R - x0) / STEP)), i1 = Math.min(nx - 1, Math.ceil((Math.max(ax, bx) + R - x0) / STEP));
+    const j0 = Math.max(0, Math.floor((Math.min(az, bz) - R - z0) / STEP)), j1 = Math.min(nz - 1, Math.ceil((Math.max(az, bz) + R - z0) / STEP));
+    // 区間の端の外 (坑口・橋台の先) には広げない
+    const open0 = s === 0 || r.struct[s - 1] !== st, open1 = s + 2 >= r.n || r.struct[s + 2] !== st;
+    const dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz || 1;
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const px = x0 + i * STEP, pz = z0 + j * STEP;
+      const tr = ((px - ax) * dx + (pz - az) * dz) / l2;
+      if (tr < (open0 ? 0 : -0.25) || tr > (open1 ? 1 : 1.25)) continue;
+      const pr = segProject(px, pz, ax, az, bx, bz);
+      if (pr.d > R) continue;
+      const k = j * nx + i, hr = r.h[s] + (r.h[s + 1] - r.h[s]) * pr.t;
+      if (st === 1) { h[k] = Math.max(h[k], hr + 9.5); cover[k] = 1; }
+      else h[k] = Math.min(h[k], hr - 4.0);
+    }
+  }
+
+  // 3d) 坑口の穴: 坑口から内側 12 m の舗装 + 3.5 m の範囲 (描画で 1 格子ぶん広がる分は坑門と覆いが隠す)
+  const holes = new Uint8Array(nx * nz);
+  for (const r of net.roads) for (let i = 1; i < r.n; i++) {
+    const a = r.struct[i - 1] === 1, b = r.struct[i] === 1;
+    if (a === b) continue;
+    const pi = b ? i : i - 1, dir = b ? 1 : -1;      // 坑口の点と、トンネルの奥への向き (点の順で)
+    const fx = r.tx[pi] * dir, fz = r.tz[pi] * dir, nxr = -r.tz[pi], nzr = r.tx[pi], W = r.hw + 3.5;
+    const cx = r.x[pi], cz = r.z[pi], Rr = Math.hypot(W, 14);
+    for (let j = Math.max(0, Math.floor((cz - Rr - z0) / STEP)); j <= Math.min(nz - 1, Math.ceil((cz + Rr - z0) / STEP)); j++)
+      for (let ii = Math.max(0, Math.floor((cx - Rr - x0) / STEP)); ii <= Math.min(nx - 1, Math.ceil((cx + Rr - x0) / STEP)); ii++) {
+        const dx = x0 + ii * STEP - cx, dz = z0 + j * STEP - cz, f = dx * fx + dz * fz, o = dx * nxr + dz * nzr;
+        if (f >= 0 && f <= 12 && Math.abs(o) <= W) holes[j * nx + ii] = 1;
+      }
   }
 
   // 4) 川: 水面は下流ほど低く、水路は道路の盛土がない所だけ掘る
@@ -176,7 +248,7 @@ export function buildTerrain(layout: TownLayout, net: RoadNetwork): Terrain {
     const k = j * nx + i, x = x0 + i * STEP, z = z0 + j * STEP;
     if (kind[k] === Ground.River) continue;
     if (h[k] < -0.2) { kind[k] = Ground.Sea; continue; }
-    if (wv[k] <= 0) { kind[k] = Ground.Verge; continue; }
+    if (wv[k] <= 0) { kind[k] = rv[k] === 100 ? Ground.Lot : Ground.Verge; continue; }
     if (lotMask[k] && x > T.x0 && x < T.x1 && z > T.z0 && z < T.z1) { kind[k] = Ground.Lot; continue; }
     if (z - coastZ(x) < 75 && h[k] < 7) { kind[k] = Ground.Sand; continue; }
     const gx = (h[j * nx + Math.min(nx - 1, i + 1)] - h[j * nx + Math.max(0, i - 1)]) / (2 * STEP);
@@ -185,5 +257,5 @@ export function buildTerrain(layout: TownLayout, net: RoadNetwork): Terrain {
   }
 
   const t1 = typeof performance !== 'undefined' ? performance.now() : Date.now();
-  return { hf: new Heightfield(x0, z0, STEP, nx, nz, h), kind, riverLevel, stats: { ms: t1 - t0, maxCut, maxFill } };
+  return { hf: new Heightfield(x0, z0, STEP, nx, nz, h), shaped: new Heightfield(x0, z0, STEP, nx, nz, base), holes, cover, kind, riverLevel, stats: { ms: t1 - t0, maxCut, maxFill } };
 }

@@ -13,6 +13,7 @@ import type { Road } from '../src/stage/roads';
 import { TownStage } from '../src/stage/town/index';
 import { newGround } from '../src/stage/stage';
 import { StanceFollower, wheelGaps } from '../src/stage/stance';
+import { padContains, padH } from '../src/stage/town/sites';
 
 let failed = 0;
 function check(name: string, ok: boolean, detail: string) {
@@ -74,11 +75,32 @@ for (const r of net.roads) {
   let lowest = Infinity, lowId = '', buried = 0, buriedAt = '';
   for (const r of net.roads) for (let i = 0; i < r.n; i++) {
     if (r.h[i] < lowest) { lowest = r.h[i]; lowId = r.id; }
+    // トンネルとその坑口 (6 m) は除く
+    let nearT = false; for (let k = Math.max(0, i - 3); k <= Math.min(r.n - 1, i + 3); k++) if (r.struct[k] === 1) nearT = true;
+    if (nearT) continue;
     const d = hf.sample(r.x[i], r.z[i]) - r.h[i];
     if (d > buried) { buried = d; buriedAt = `${r.id} (${r.x[i].toFixed(0)}, ${r.z[i].toFixed(0)})`; }
   }
   check('道路が海面より上', lowest > 1, `最低 ${lowest.toFixed(1)}m (${lowId})`);
-  check('道路が地形に埋もれない', buried < 0.05, `地形が路面より最大 ${buried.toFixed(3)}m 上 ${buriedAt}`);
+  check('道路が地形に埋もれない (トンネルを除く)', buried < 0.05, `地形が路面より最大 ${buried.toFixed(3)}m 上 ${buriedAt}`);
+  // トンネル: 天井 (路面 + 8 m) の上に地形がある / 高架: 床版の下 (路面 − 2.5 m) より地形が低い
+  {
+    let cover = Infinity, coverAt = '', clear = Infinity, clearAt = '', nT = 0, nV = 0;
+    for (const r of net.roads) for (let i = 0; i < r.n; i++) {
+      const st = r.struct[i];
+      if (!st) continue;
+      // 坑口・橋台の近く (8 m) は除く (覆いと橋台で隠れる)
+      let edge = false; for (let k = Math.max(0, i - 4); k <= Math.min(r.n - 1, i + 4); k++) if (r.struct[k] !== st && !(k === 0 || k === r.n - 1)) edge = true;
+      if (edge) continue;
+      for (const o of [-r.hw, 0, r.hw]) {
+        const x = r.x[i] - r.tz[i] * o, z = r.z[i] + r.tx[i] * o, g = hf.sample(x, z), y = r.surfaceH(i, 0, o);
+        if (st === 1) { nT++; if (g - (y + 8) < cover) { cover = g - (y + 8); coverAt = `${r.id} (${x.toFixed(0)}, ${z.toFixed(0)})`; } }
+        else { nV++; if (y - 2.5 - g < clear) { clear = y - 2.5 - g; clearAt = `${r.id} (${x.toFixed(0)}, ${z.toFixed(0)})`; } }
+      }
+    }
+    check('トンネルの天井の上に地形がある', nT > 0 && cover > 1, `土かぶり 最小 ${cover.toFixed(1)}m ${coverAt}`);
+    check('高架の床版の下に空きがある', nV > 0 && clear > 1, `最小 ${clear.toFixed(1)}m ${clearAt}`);
+  }
 }
 
 // ---- 街 (M1): 建物・小物・橋 ----
@@ -117,6 +139,114 @@ for (const r of net.roads) {
     if (c < minClr) { minClr = c; cw = b.road.id; }
   }
   check(`橋の下の空き (${T.bridges.length}か所)`, minClr > 0.5, `水面から床版の下まで 最小 ${minClr.toFixed(2)}m (${cw})`);
+}
+
+// ---- M2: 峠のカーブ・平らな場所の継ぎ目・付属物の位置 ----
+{
+  const RS = st.roadside;
+  // カーブ表: 西峠はヘアピン (推奨 20〜30 km/h)、東峠は流れる中速コーナー (推奨 35 km/h 以上)
+  const W = RS.corners.filter((c) => c.road.id === 'wtouge'), E = RS.corners.filter((c) => c.road.id === 'etouge');
+  const hairW = W.filter((c) => c.angle > 2.4);
+  const advE = Math.min(...E.map((c) => c.adv));
+  check('峠のカーブ (推奨速度 V²=127R(i+f), f=0.15)', hairW.length >= 3 && hairW.every((c) => c.adv >= 20 && c.adv <= 30) && advE >= 35,
+    `西峠 ${W.length}か所 (ヘアピン ${hairW.length}: R ${hairW.map((c) => c.R.toFixed(0)).join('/')}m 推奨 ${hairW.map((c) => c.adv).join('/')}km/h) / 東峠 ${E.length}か所 最小R ${Math.min(...E.map((c) => c.R)).toFixed(0)}m 推奨 ${advE}km/h〜`);
+
+  // 平らな場所と道路の継ぎ目: 舗装の端のすぐ外 (平らな場所の中) と舗装の端の高さの差
+  let seam = 0, seamAt = '', nSeam = 0;
+  for (const p of st.sites.pads) {
+    if (!p.road || p.i0 === undefined || p.i1 === undefined || !p.side) continue;
+    const r = p.road;
+    for (let i = p.i0; i <= p.i1; i++) {
+      const o = p.side * (r.hw + 0.05), x = r.x[i] - r.tz[i] * o, z = r.z[i] + r.tx[i] * o;
+      if (!padContains(p, x, z)) continue;
+      nSeam++;
+      const d = Math.abs(padH(p, x, z) - r.surfaceH(i, 0, p.side * r.hw));
+      if (d > seam) { seam = d; seamAt = `${p.id} (${x.toFixed(0)}, ${z.toFixed(0)})`; }
+    }
+  }
+  check('PA・SA・駐車場と道路の継ぎ目の段差', nSeam > 50 && seam < 0.03, `${nSeam}点 最大 ${(seam * 100).toFixed(1)}cm ${seamAt}`);
+
+  // 標識の柱・デリニエーター・ミラーが走行車線にかからない
+  let bad = 0, badAt = '';
+  const onLane = (x: number, z: number, rad: number, what: string) => {
+    // 道路ごとに中心線までの最短距離
+    const dmin = new Map<Road, number>();
+    net.forEachNear(x, z, 30, (o, _i, _t, d) => { if (o.type !== 'railway') dmin.set(o, Math.min(d, dmin.get(o) ?? Infinity)); });
+    for (const [o, d] of dmin) {
+      const a = o.sec.median / 2 + o.sec.innerShoulder, b = a + o.sec.lanesPerSide * o.sec.laneWidth;
+      if (d + rad > a && d - rad < b) { bad++; badAt = `${what} (${x.toFixed(0)}, ${z.toFixed(0)}) on ${o.id} d=${d.toFixed(2)}`; }
+    }
+  };
+  for (const p of RS.posts) onLane(p.x, p.z, p.r, '柱');
+  for (const p of RS.delineators) onLane(p.x, p.z, 0.05, 'デリニエーター');
+  for (const p of RS.mirrors) onLane(p.x, p.z, 0.1, 'ミラー');
+  check(`付属物が走行車線にかからない (柱${RS.posts.length} デリニエーター${RS.delineators.length} ミラー${RS.mirrors.length})`, bad === 0, bad ? `${bad} 例: ${badAt}` : 'すべて車線の外');
+}
+
+// ---- 峠を速く走る: カーブの頂点の速度と、半径から出す限界 √(a g R) を比べる ----
+for (const LAT of [0.7, 0.9]) {
+  const DT = 1 / 240, g = newGround();
+  const rows: string[] = [];
+  let worstRatio = Infinity, allDone = true, allHits = 0;
+  for (const id of ['wtouge', 'etouge']) for (const dir of [1, -1]) {
+    const r = net.roads.find((q) => q.id === id)!;
+    const sec = r.sec, off = sec.laneWidth / 2;
+    const idx = Array.from({ length: r.n }, (_, k) => (dir > 0 ? k : r.n - 1 - k));
+    const px: number[] = [], pz: number[] = [], ps: number[] = [];
+    for (const i of idx) {
+      px.push(r.x[i] + dir * r.tz[i] * off); pz.push(r.z[i] - dir * r.tx[i] * off);
+      ps.push(ps.length ? ps[ps.length - 1] + Math.hypot(px[px.length - 1] - px[px.length - 2], pz[pz.length - 1] - pz[pz.length - 2]) : 0);
+    }
+    const N = px.length, L = ps[N - 1], kap = new Float64Array(N), vmax = new Float64Array(N);
+    for (let k = 1; k < N - 1; k++) {
+      const h1 = Math.atan2(pz[k] - pz[k - 1], px[k] - px[k - 1]), h2 = Math.atan2(pz[k + 1] - pz[k], px[k + 1] - px[k]);
+      let dh = h2 - h1; dh = Math.atan2(Math.sin(dh), Math.cos(dh));
+      kap[k] = Math.abs(dh) / Math.max(1, (ps[k + 1] - ps[k - 1]) / 2);
+    }
+    // 曲率を ±15 m でならす (経路点の細かい揺れで減速しすぎないように)
+    for (let k = 0; k < N; k++) {
+      let s = 0, n = 0; for (let j = k; j >= 0 && ps[k] - ps[j] < 15; j--) { s += kap[j]; n++; } for (let j = k + 1; j < N && ps[j] - ps[k] < 15; j++) { s += kap[j]; n++; }
+      vmax[k] = Math.min(140 / 3.6, Math.sqrt((LAT * 9.81) / Math.max(s / n, 1e-4)));
+    }
+    vmax[N - 1] = 0;
+    for (let k = N - 2; k >= 0; k--) vmax[k] = Math.min(vmax[k], Math.sqrt(vmax[k + 1] ** 2 + 2 * 7.0 * (ps[k + 1] - ps[k])));
+    const c = new Car(); c.assist = 0.45;
+    c.reset(px[0], pz[0], Math.atan2(-(px[1] - px[0]), -(pz[1] - pz[0])));
+    const vAt = new Float64Array(N).fill(Infinity);
+    let k = 0, t = 0, hits = 0, offT = 0, spin = false;
+    while (t < L / 5 + 60) {
+      while (k < N - 1 && (px[k + 1] - c.x) ** 2 + (pz[k + 1] - c.z) ** 2 <= (px[k] - c.x) ** 2 + (pz[k] - c.z) ** 2) k++;
+      if (ps[k] > L - 12) break;
+      const spd = Math.hypot(c.vx, c.vz), look = 3 + spd * 0.3;
+      let j = k; while (j < N - 1 && ps[j] - ps[k] < look) j++;
+      const dx = px[j] - c.x, dz = pz[j] - c.z, Ld = Math.max(1e-3, Math.hypot(dx, dz));
+      const s = (dx * Math.cos(c.heading) - dz * Math.sin(c.heading)) / Ld;
+      const kp = (2 * s) / Ld, ff = (kp * Math.max(spd * spd, 30)) / (1.1 * 9.81);
+      const vt = Math.max(4, vmax[k]), ease = Math.max(0, 1 - Math.max(0, Math.abs(c.beta) - 0.06) * 5);
+      st.ground(c.x, c.z, g);
+      c.update(DT, { throttle: (spd < vt - 1 ? 1 : spd < vt ? 0.4 : 0) * ease, brake: spd > vt + 0.5 ? Math.min(1, (spd - vt) / 2) : 0, steer: Math.max(-1, Math.min(1, ff * 1.15 + s * 1.5 + c.beta * 2.5)), handbrake: 0 }, g);
+      if (st.collide(c) > 0) { hits++; if (process.env.STAGE_DEBUG) { const q = net.query(c.x, c.z, 20); console.log('  接触', id, dir, c.x.toFixed(1), c.z.toFixed(1), 'off', q?.off.toFixed(2), 'v', (spd * 3.6).toFixed(0), 'k', k, 'R', (1 / Math.max(1e-4, vmax[k] ** 2 / (LAT * 9.81))).toFixed(0)); } }
+      if (!g.onRoad) offT += DT;
+      if (Math.abs(c.beta) > 1.2) { spin = true; break; }
+      vAt[dir > 0 ? k : N - 1 - k] = Math.min(vAt[dir > 0 ? k : N - 1 - k], spd);
+      t += DT;
+    }
+    const done = ps[k] > L - 12;
+    if (!done || spin || offT > 0.5) allDone = false;
+    allHits += hits;
+    // 各カーブ: 頂点付近の最低速度
+    const cs = st.roadside.corners.filter((q) => q.road === r).sort((a, b) => a.R - b.R).slice(0, 3);
+    const parts = cs.map((cn) => {
+      let v = Infinity; for (let i = cn.i0; i <= cn.i1; i++) v = Math.min(v, vAt[i]);
+      const lim = Math.sqrt(LAT * 9.81 * cn.R);
+      worstRatio = Math.min(worstRatio, v / lim);
+      return `R${cn.R.toFixed(0)} 推奨${cn.adv} 限界${(lim * 3.6).toFixed(0)} 実測${(v * 3.6).toFixed(0)}`;
+    });
+    rows.push(`${id}${dir > 0 ? '→' : '←'} ${done ? '完走' : '停止'} ${(t).toFixed(0)}s 接触${hits} 路外${offT.toFixed(1)}s | ${parts.join(', ')}`);
+  }
+  // 0.7g はガードレールに触れずに走り切れること。0.9g は限界の目安として結果だけ出す (触れてもよい)
+  const strict = LAT < 0.8;
+  check(`峠を横G ${LAT}g で走る${strict ? '' : ' (参考: 限界付近)'} (きついカーブ3つの頂点の速度 km/h)`, strict ? allDone && allHits === 0 && worstRatio > 0.85 : allDone, '\n    ' + rows.join('\n    '));
 }
 
 // ---- 全道路を自動操縦で両方向に ----

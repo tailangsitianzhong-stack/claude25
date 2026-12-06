@@ -27,7 +27,12 @@ const bump = (x: number, z: number, cx: number, cz: number, rx: number, rz: numb
 
 /** 整形前の自然な地形 (海は負) */
 export function naturalHeight(x: number, z: number) {
-  return terrainHeight(x, z, 880, 120, 16);
+  return terrainHeight(x, z, 880, 120, 16) + edgeMountains(x, z);
+}
+
+/** 地図の南西・南東の端の山 (湾岸高速がトンネルで抜ける) */
+export function edgeMountains(x: number, z: number) {
+  return bump(x, z, -2560, 1330, 480, 520, 130) + bump(x, z, 2560, 1300, 470, 500, 120);
 }
 
 /**
@@ -58,6 +63,8 @@ export interface RoadDef {
   type: RoadType;
   pts: P2[];
   hs: number[];
+  /** 構造 (点ごと): 0 = 土工 (切土・盛土), 1 = トンネル, 2 = 高架・橋 */
+  struct?: Uint8Array;
 }
 
 export interface Poi { name: string; x: number; z: number; kind: string; desc: string }
@@ -147,6 +154,33 @@ function touge(start: P2, th: number, up: Prim[], tail: Prim[], hEnd: number) {
   return { pts, hs };
 }
 
+/** 湾岸高速の高架の持ち上げ量 [m] と範囲 (x) */
+const EXP_LIFT = 8.5;
+const viaductW = (x: number) => sstep(-1080, -760, x) * (1 - sstep(940, 1260, x));
+
+/**
+ * 構造の判定: 自然地形より 10 m 以上低ければトンネル (地図の端の山)、5 m 以上高ければ高架。
+ * 短い区間 (トンネル 60 m 未満・高架 40 m 未満) は土工のまま
+ */
+function structOf(pts: P2[], hs: number[]) {
+  const n = pts.length, st = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    const d = naturalHeight(pts[i][0], pts[i][1]) - hs[i];
+    st[i] = d > 10 ? 1 : d < -5 ? 2 : 0;
+  }
+  const cum = cumLength(pts);
+  for (const [kind, minLen] of [[1, 60], [2, 40]] as const) {
+    let i = 0;
+    while (i < n) {
+      if (st[i] !== kind) { i++; continue; }
+      let j = i; while (j < n && st[j] === kind) j++;
+      if (cum[j - 1] - cum[i] < minLen) for (let k = i; k < j; k++) st[k] = 0;
+      i = j;
+    }
+  }
+  return st;
+}
+
 export function buildTownLayout(): TownLayout {
   const roads: RoadDef[] = [];
   const add = (r: RoadDef) => { roads.push(r); return r; };
@@ -181,8 +215,15 @@ export function buildTownLayout(): TownLayout {
   // ---- 湾岸高速 (東西) ----
   const expPts = catmull([[-2480, 1260], [-2050, 1400], [-1550, 1520], [-1050, 1610], [-520, 1580], [0, 1510], [520, 1500], [1020, 1580], [1520, 1630], [2020, 1530], [2480, 1380]], STEP);
   {
+    // 縦断は両端の山を無視して決める (山の中はトンネル)。街の南 (x −760〜940) は 8.5 m 持ち上げて高架にする
+    const base = (x: number, z: number) => naturalHeight(x, z) - edgeMountains(x, z);
     const i0 = nearestIndex(expPts, [0, 1510]);
-    add({ id: 'exp', name: '湾岸高速', type: 'expressway', pts: expPts, hs: autoProfile(expPts, { window: 400, gmax: 0.042, fixed: [{ i: i0, h: naturalHeight(expPts[i0][0], expPts[i0][1]) }] }) });
+    const hs = autoProfile(expPts, { window: 400, gmax: 0.036, base, fixed: [{ i: i0, h: base(expPts[i0][0], expPts[i0][1]) }] });
+    for (let i = 0; i < hs.length; i++) hs[i] += EXP_LIFT * viaductW(expPts[i][0]);
+    // 潮見IC (中央大通りが取り付く所) の前後 50 m は盛土 (橋台)
+    const struct = structOf(expPts, hs), cum = cumLength(expPts);
+    for (let i = 0; i < hs.length; i++) if (struct[i] === 2 && Math.abs(cum[i] - cum[i0]) < 50) struct[i] = 0;
+    add({ id: 'exp', name: '湾岸高速', type: 'expressway', pts: expPts, hs, struct });
   }
   const expH = (p: P2) => { const r = roads.find((q) => q.id === 'exp')!; return r.hs[nearestIndex(r.pts, p)]; };
   const snapExp = (p: P2): P2 => { const i = nearestIndex(expPts, p); return [expPts[i][0], expPts[i][1]]; };
@@ -193,7 +234,9 @@ export function buildTownLayout(): TownLayout {
     const pts: P2[] = [];
     for (let z = z0; z < ic[1] - 1; z += STEP) pts.push([0, z]);
     pts.push(ic);
-    add({ id: 'avenue', name: '中央大通り', type: 'avenue', pts, hs: pts.map(([x, z]) => naturalHeight(x, z)) });
+    // 高架の高速へ: 最後の 280 m で 8.5 m 上る (盛土)
+    const zEnd = ic[1];
+    add({ id: 'avenue', name: '中央大通り', type: 'avenue', pts, hs: pts.map(([x, z]) => naturalHeight(x, z) + EXP_LIFT * sstep(zEnd - 290, zEnd - 10, z)) });
   }
 
   // ---- 連絡道 (高速IC ↔ 峠の麓) と、街から峠の麓への接続路 ----
