@@ -17,6 +17,8 @@ import { padContains, padH } from '../src/stage/town/sites';
 import { KIND_SIZE, TrafficSim, agentBoxes, laneCount, type Agent } from '../src/stage/town/traffic';
 import { TougeAttack, tougeCourses } from '../src/stage/town/touge';
 import { CrossingSystem, WARN_T, LOWER_T, RAISE_T } from '../src/stage/town/crossings';
+import { CAR, buildTrainGeos } from '../src/stage/town/train-model';
+import { TRAIN_LEN, TrainSystem, trackOffset } from '../src/stage/town/trains';
 import { CAR_SPECS, validateCarSpecs } from '../src/stage/town/car-types';
 import { buildCarGeometry, buildTrailerGeometry, buildWheelGeometry } from '../src/stage/town/car-model';
 import { buildParking, ParkedIndex, type ParkedCar } from '../src/stage/town/parking';
@@ -680,6 +682,69 @@ for (const LAT of [0.7, 0.9]) {
     }
   }
   check('踏切の順と時間: 試験 (全踏切) と 列車 20 m/s の両方向で 警報 5s → 降下 6s → 閉 → 上昇 4s → 開、列車が着く前に閉じきる', seqBad.length === 0, seqBad.length ? seqBad.slice(0, 4).join(', ') : `${L.length} か所 × 3 通り すべて順どおり`);
+}
+
+// --- 電車 (R2): 車体の寸法・三角形数・カーブでのはみ出し・走行中の踏切 ---
+{
+  const g = buildTrainGeos(), bb = (geo: { boundingBox: unknown; computeBoundingBox(): void }) => { geo.computeBoundingBox(); return geo.boundingBox as { min: { x: number; y: number; z: number }; max: { x: number; y: number; z: number } }; };
+  const tris = (geo: { index: { count: number } | null }) => (geo.index ? geo.index.count / 3 : 0);
+  const bl = bb(g.lead), bm = bb(g.mid);
+  const lenL = bl.max.z - bl.min.z, widM = bm.max.x - bm.min.x;
+  const perTrain = tris(g.lead) + tris(g.tail) + 2 * tris(g.mid) + 8 * tris(g.bogie) + 16 * tris(g.wheel);
+  const probs: string[] = [];
+  if (Math.abs(TRAIN_LEN - 80) > 1e-6) probs.push(`編成 ${TRAIN_LEN} m`);
+  if (Math.abs(lenL - 19.9) > 0.1) probs.push(`先頭車の長さ ${lenL.toFixed(2)} m`);
+  if (widM < CAR.width - 0.1 || widM > CAR.width + 0.15) probs.push(`車幅 ${widM.toFixed(2)} m`);
+  if (bm.max.y < 5.0 || bm.max.y > 5.15) probs.push(`パンタグラフの高さ ${bm.max.y.toFixed(2)} m`);
+  if (bm.min.y < 0.2) probs.push(`床下 ${bm.min.y.toFixed(2)} m`);
+  if (perTrain > 8000) probs.push(`三角形 ${perTrain}`);
+  check('電車の車体: 先頭車 約 19.9 m・幅 2.95 m・パンタグラフ 5.1 m 以下・1 編成 8,000 三角形以下', probs.length === 0, probs.length ? probs.join(', ') : `編成 ${TRAIN_LEN} m (20 m × 4 両)、車幅 ${widM.toFixed(2)} m、パンタグラフ ${bm.max.y.toFixed(2)} m、三角形 ${perTrain} (先頭 ${tris(g.lead)} / 中間 ${tris(g.mid)} / 台車 ${tris(g.bogie)} / 輪軸 ${tris(g.wheel)})`);
+
+  // カーブでの はみ出し: 前後の台車を結んだ車体の隅が 自分の線路の中心線から 0.35 m 以内 (隣の線路との間は 3.8 − 2.95 = 0.85 m)
+  const rail = st.net.roads.find((o) => o.type === 'railway')!, Ls = rail.s[rail.n - 1];
+  const pt = (sv: number, off: number): [number, number] => {
+    let lo = 0, hi = rail.n - 1;
+    while (hi - lo > 1) { const m = (lo + hi) >> 1; if (rail.s[m] <= sv) lo = m; else hi = m; }
+    const u = (sv - rail.s[lo]) / (rail.s[lo + 1] - rail.s[lo]);
+    return [rail.x[lo] + (rail.x[lo + 1] - rail.x[lo]) * u - rail.tz[lo] * off, rail.z[lo] + (rail.z[lo + 1] - rail.z[lo]) * u + rail.tx[lo] * off];
+  };
+  const distTo = (x: number, z: number, off: number, sv: number) => {   // 点 (x, z) から offset 線 (sv の前後 40 m) までの距離
+    let best = Infinity;
+    for (let q = sv - 40; q < sv + 40; q += 1) { const a = pt(Math.max(0, Math.min(Ls, q)), off), b = pt(Math.max(0, Math.min(Ls, q + 1)), off); const dx = b[0] - a[0], dz = b[1] - a[1], l2 = dx * dx + dz * dz || 1; const t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / l2)); best = Math.min(best, Math.hypot(x - a[0] - dx * t, z - a[1] - dz * t)); }
+    return best;
+  };
+  let worst = 0, at = 0;
+  for (const dir of [1, -1] as const) for (let sc = 12; sc < Ls - 12; sc += 3) {
+    const off = trackOffset(dir), f = pt(sc + dir * CAR.bogie, off), r = pt(sc - dir * CAR.bogie, off);
+    const dx = f[0] - r[0], dz = f[1] - r[1], l = Math.hypot(dx, dz), ux = dx / l, uz = dz / l, nx = -uz, nz = ux, cx = (f[0] + r[0]) / 2, cz = (f[1] + r[1]) / 2;
+    for (const a of [-CAR.body / 2, CAR.body / 2]) for (const b of [-CAR.width / 2, CAR.width / 2]) {
+      const d = distTo(cx + ux * a + nx * b, cz + uz * a + nz * b, off, sc + a * dir);
+      // 隅は 車体の中心線から b だけ離れた点なので、線路の中心線からの距離 − 車幅の半分 がはみ出し
+      const ov = Math.abs(d - CAR.width / 2);
+      if (ov > worst) { worst = ov; at = sc; }
+    }
+  }
+  check('電車: カーブでも 車体の隅が自分の線路の中心から ±0.35 m 以内 (隣の線路の電車と 0.15 m 以上あく)', worst <= 0.35, `最大 ${worst.toFixed(2)} m (s = ${at.toFixed(0)} m)、線路の最小半径 ${minRadius(rail.x.map((x, i) => [x, rail.z[i]] as P2), 10).R.toFixed(0)} m`);
+
+  // 走行: 両方向に 20 m/s で端から端まで。車体が 踏切の上にある間は その踏切が必ず閉じている
+  const bad: string[] = [];
+  for (const dir of [1, -1] as const) {
+    const cs = new CrossingSystem(st.town.levels), ts = new TrainSystem(Ls);
+    ts.test(dir, 20);
+    let maxOn = 0;
+    for (let k = 0; k < (Ls + 800) / 20 / 0.05; k++) {
+      ts.update(0.05); cs.update(0.05, ts.spans());
+      for (const t of ts.trains) for (const gt of cs.gates) {
+        const ahead = (gt.lc.railS - t.head) * dir, past = (t.head - dir * TRAIN_LEN - gt.lc.railS) * dir * -1;   // past: 最後尾が踏切を過ぎた距離 (負 = まだ手前)
+        const on = ahead < gt.lc.half + 0.5 && -past < gt.lc.half + 0.5 + TRAIN_LEN && ahead > -TRAIN_LEN - gt.lc.half - 0.5;
+        if (on) { maxOn++; if (gt.state !== 'closed') bad.push(`${dir > 0 ? '+' : '-'} ${gt.lc.id} 電車が踏切の上で ${gt.state}`); }
+      }
+    }
+    if (ts.trains.length) bad.push(`${dir} 電車が消えない`);
+    if (maxOn === 0) bad.push(`${dir} 踏切の上を通らない`);
+    if (cs.gates.some((gt) => gt.state !== 'open')) bad.push(`${dir} 最後に踏切が開かない`);
+  }
+  check('電車の走行 (両方向 20 m/s): 車体が踏切の上にある間は その踏切が必ず閉じている・走り終えたら全部開く', bad.length === 0, bad.length ? bad.slice(0, 4).join(', ') : '17 か所 × 2 方向');
 }
 
 console.log(failed ? `\n${failed} 件失敗` : '\nすべてOK');

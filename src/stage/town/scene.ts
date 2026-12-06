@@ -8,6 +8,8 @@ import { SCALE } from '../scale';
 import { Ground } from '../terrain';
 import { naturalHeight } from './layout';
 import { CrossingScene } from './crossing-scene';
+import { TrainScene } from './train-scene';
+import { BALLAST_TOP, TAPER, railLevel } from './rail-profile';
 import { BBuf, TownProps, addBuilding, buildingMaterial, wireSegments } from './townscape';
 import { Buf } from './buf';
 import { RoadsideScene } from './roadside-scene';
@@ -53,6 +55,9 @@ export class TownScene implements Scenery {
   private riverMat: THREE.MeshStandardMaterial;
   private props: TownProps;
   private crossingScene: CrossingScene;
+  private trainScene: TrainScene | null = null;
+  /** 線路の上の 踏切の区間 [s0, s1] (電車の車輪の高さに使う) */
+  railCross: [number, number][] = [];
   private roadside: RoadsideScene;
   private seaNormal: THREE.Texture;
 
@@ -100,6 +105,8 @@ export class TownScene implements Scenery {
     this.group.add(this.props.group);
     this.crossingScene = new CrossingScene(stage.town.levels, stage.crossings);
     this.group.add(this.crossingScene.group);
+    const railRoad = stage.net.roads.find((r) => r.type === 'railway');
+    if (railRoad) { this.trainScene = new TrainScene(railRoad, this.railCross); this.group.add(this.trainScene.group); }
     this.buildSea();
     this.buildOuter();
   }
@@ -443,37 +450,62 @@ export class TownScene implements Scenery {
       out.push([u0, 1, st[n]]);
       return out.filter(([p, q]) => q - p > 1e-4);
     };
-    let acc = 0;
+    // 踏切 (道路の上) の区間を線路の距離 s で先に集める。踏切の両側 TAPER m は、バラストと枕木とレールを踏切の高さへなだらかに下げる
+    const runs: [number, number, boolean][][] = [];
+    const cross: [number, number][] = [];
+    for (let i = 0; i < r.n - 1; i++) {
+      const rs = split(i), L = r.s[i + 1] - r.s[i];
+      runs.push(rs);
+      for (const [u0, u1, c] of rs) if (c) {
+        const a0 = r.s[i] + u0 * L, a1 = r.s[i] + u1 * L, last = cross[cross.length - 1];
+        if (last && a0 - last[1] < 0.05) last[1] = a1; else cross.push([a0, a1]);
+      }
+    }
+    this.railCross = cross;
+    const f = (sv: number) => railLevel(cross, sv);
+    const top0 = BALLAST_TOP;
     for (let i = 0; i < r.n - 1; i++) {
       const mx = (r.x[i] + r.x[i + 1]) / 2, mz = (r.z[i] + r.z[i + 1]) / 2, b = bucket(mx, mz);
-      const L = r.s[i + 1] - r.s[i];
-      for (const [u0, u1, crossing] of split(i)) {
-        const top = crossing ? 0.02 : 0.22;
-        if (!crossing) {
-          // バラスト (台形断面)
-          b.misc.quad(P(i, u0, -hw, 0), P(i, u0, -hw + 1.2, top), P(i, u1, -hw + 1.2, top), P(i, u1, -hw, 0), BAL);
-          b.misc.quad(P(i, u0, -hw + 1.2, top), P(i, u0, hw - 1.2, top), P(i, u1, hw - 1.2, top), P(i, u1, -hw + 1.2, top), BAL);
-          b.misc.quad(P(i, u0, hw - 1.2, top), P(i, u0, hw, 0), P(i, u1, hw, 0), P(i, u1, hw - 1.2, top), BAL);
-          // バラストの端 (踏切の側) の切り口
-          for (const [u, crossNext] of [[u0, u0 > 0], [u1, u1 < 1]] as const) if (crossNext)
-            b.misc.quad(P(i, u, -hw + 1.2, top), P(i, u, hw - 1.2, top), P(i, u, hw - 1.2, 0), P(i, u, -hw + 1.2, 0), BAL);
-          // 枕木
-          for (let s = R.sleeperSpacing - acc; s < L; s += R.sleeperSpacing) {
-            if (s - 0.1 < u0 * L || s + 0.1 > u1 * L) continue;
-            const a0 = (s - 0.1) / L, a1 = (s + 0.1) / L;
-            for (const t of tracks) b.rail.quad(P(i, a0, t - 1.0, top + 0.04), P(i, a0, t + 1.0, top + 0.04), P(i, a1, t + 1.0, top + 0.04), P(i, a1, t - 1.0, top + 0.04), SLP);
+      const L = r.s[i + 1] - r.s[i], s0 = r.s[i];
+      // 高さ係数 f が折れる所 (踏切の端から TAPER m) を区間の分け目に足す
+      const cuts = (u0: number, u1: number) => {
+        const us = [u0, u1];
+        for (const [c0, c1] of cross) for (const sv of [c0 - TAPER, c1 + TAPER]) { const u = (sv - s0) / L; if (u > u0 + 1e-4 && u < u1 - 1e-4) us.push(u); }
+        return us.sort((x, y) => x - y);
+      };
+      for (const [u0, u1, crossing] of runs[i]) {
+        const us = crossing ? [u0, u1] : cuts(u0, u1);
+        for (let k = 0; k < us.length - 1; k++) {
+          const ua = us[k], ub = us[k + 1], fa = crossing ? 0 : f(s0 + ua * L), fb = crossing ? 0 : f(s0 + ub * L);
+          const ta = top0 * fa, tb = top0 * fb;
+          if (!crossing) {
+            // バラスト (台形断面)
+            b.misc.quad(P(i, ua, -hw, 0), P(i, ua, -hw + 1.2, ta), P(i, ub, -hw + 1.2, tb), P(i, ub, -hw, 0), BAL);
+            b.misc.quad(P(i, ua, -hw + 1.2, ta), P(i, ua, hw - 1.2, ta), P(i, ub, hw - 1.2, tb), P(i, ub, -hw + 1.2, tb), BAL);
+            b.misc.quad(P(i, ua, hw - 1.2, ta), P(i, ua, hw, 0), P(i, ub, hw, 0), P(i, ub, hw - 1.2, tb), BAL);
+            // バラストの端 (踏切の側) の切り口
+            if (k === 0 && u0 > 0) b.misc.quad(P(i, ua, -hw + 1.2, ta), P(i, ua, hw - 1.2, ta), P(i, ua, hw - 1.2, 0), P(i, ua, -hw + 1.2, 0), BAL);
+            if (k === us.length - 2 && u1 < 1) b.misc.quad(P(i, ub, -hw + 1.2, tb), P(i, ub, hw - 1.2, tb), P(i, ub, hw - 1.2, 0), P(i, ub, -hw + 1.2, 0), BAL);
+            // 枕木
+            for (let sl = Math.ceil((s0 + ua * L) / R.sleeperSpacing) * R.sleeperSpacing; sl < s0 + ub * L; sl += R.sleeperSpacing) {
+              const a0 = (sl - 0.1 - s0) / L, a1 = (sl + 0.1 - s0) / L;
+              if (a0 < ua || a1 > ub) continue;
+              const ty = top0 * f(sl) + 0.04;
+              for (const t of tracks) b.rail.quad(P(i, a0, t - 1.0, ty), P(i, a0, t + 1.0, ty), P(i, a1, t + 1.0, ty), P(i, a1, t - 1.0, ty), SLP);
+            }
+          }
+          // レール: 踏切 (f = 0) では板と同じ高さ、バラストの上 (f = 1) では枕木の上
+          for (const t of tracks) for (const g of [-R.gauge / 2, R.gauge / 2]) {
+            const o = t + g, w = 0.035;
+            const ya0 = 0.055 + fa * (top0 + 0.04 - 0.055), yb0 = 0.055 + fb * (top0 + 0.04 - 0.055);
+            const ya1 = 0.07 + fa * (top0 + 0.04 + R.railHeight - 0.07), yb1 = 0.07 + fb * (top0 + 0.04 + R.railHeight - 0.07);
+            b.rail.quad(P(i, ua, o - w, ya1), P(i, ua, o + w, ya1), P(i, ub, o + w, yb1), P(i, ub, o - w, yb1), STEEL);
+            if (!crossing) for (const e of [-w, w]) b.rail.quad(P(i, ua, o + e, ya0), P(i, ub, o + e, yb0), P(i, ub, o + e, yb1), P(i, ua, o + e, ya1), STEEL);
+            // 踏切: レールの内側の溝 (車輪のフランジが通る)
+            if (crossing) b.rail.quad(P(i, ua, o - Math.sign(g) * 0.04 - 0.03, 0.062), P(i, ua, o - Math.sign(g) * 0.04 + 0.03, 0.062), P(i, ub, o - Math.sign(g) * 0.04 + 0.03, 0.062), P(i, ub, o - Math.sign(g) * 0.04 - 0.03, 0.062), GROOVE);
           }
         }
-        // レール (踏切では板の上に 頭だけ出る)
-        for (const t of tracks) for (const g of [-R.gauge / 2, R.gauge / 2]) {
-          const o = t + g, y0 = crossing ? 0.055 : top + 0.04, y1 = crossing ? 0.07 : y0 + R.railHeight, w = 0.035;
-          b.rail.quad(P(i, u0, o - w, y1), P(i, u0, o + w, y1), P(i, u1, o + w, y1), P(i, u1, o - w, y1), STEEL);
-          if (!crossing) for (const e of [-w, w]) b.rail.quad(P(i, u0, o + e, y0), P(i, u1, o + e, y0), P(i, u1, o + e, y1), P(i, u0, o + e, y1), STEEL);
-          // 踏切: レールの内側の溝 (車輪のフランジが通る)
-          if (crossing) b.rail.quad(P(i, u0, o - Math.sign(g) * 0.04 - 0.03, 0.062), P(i, u0, o - Math.sign(g) * 0.04 + 0.03, 0.062), P(i, u1, o - Math.sign(g) * 0.04 + 0.03, 0.062), P(i, u1, o - Math.sign(g) * 0.04 - 0.03, 0.062), GROOVE);
-        }
       }
-      acc = (acc + L) % R.sleeperSpacing;
     }
     // トンネルの坑口 (両端)
     for (const [i, dir] of [[0, -1], [r.n - 1, 1]] as const) {
@@ -574,6 +606,7 @@ export class TownScene implements Scenery {
     this.buildingMat.emissiveIntensity = windows * 0.38;
     this.props.setNight(lamps);
     this.crossingScene.setNight(lamps);
+    this.trainScene?.setNight(lamps);
     this.roadside.applyTod(lamps);
   }
   /** トンネルの中の暗さ (world が日差しと空の明るさを落とす) */
@@ -595,6 +628,7 @@ export class TownScene implements Scenery {
     const now = performance.now();
     this.props.update(cam, now);
     this.crossingScene.update(this.stage.crossings.time);
+    this.trainScene?.update(this.stage.trains.trains);
     this.roadside.update(now);
     this.seaNormal.offset.set(now * 0.0000021, now * 0.0000013);
     for (const c of this.chunks) {
