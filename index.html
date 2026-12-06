@@ -27,7 +27,7 @@
   #minimap { position:absolute; display:none; left:max(10px,env(safe-area-inset-left)); top:calc(max(8px,env(safe-area-inset-top)) + 18px);
     width:min(30vh,132px); height:min(30vh,132px); border-radius:50%; box-shadow:0 2px 10px rgba(0,0,0,.45); }
   body.town #minimap { display:block; }
-  body.town .seg[data-key="mode"] button[data-v="attack"] { display:none; }
+  body:not(.town) .townonly { display:none; }
   #loading { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; flex-direction:column; gap:10px; background:#05080e; color:#fff; z-index:30; font-size:16px; letter-spacing:.06em; }
   #loading small { opacity:.55; font-size:12px; }
   #speed { position:absolute; bottom:max(10px,env(safe-area-inset-bottom)); left:50%; transform:translateX(-50%); font-size:20px; font-weight:700; font-variant-numeric:tabular-nums; opacity:.85; }
@@ -124,6 +124,14 @@
         <button data-v="free">フリードライブ</button>
         <button data-v="attack">タイムアタック</button>
         <button data-v="drift">ドリフト</button>
+      </div></div>
+    <div class="row townonly"><label>峠アタックのコース</label>
+      <div class="seg" data-key="course">
+        <button data-v="w-up">西峠 上り</button><button data-v="w-down">西峠 下り</button><button data-v="e-up">東峠 上り</button><button data-v="e-down">東峠 下り</button>
+      </div></div>
+    <div class="row townonly"><label>ほかの車</label>
+      <div class="seg" data-key="traffic">
+        <button data-v="normal">ふつう</button><button data-v="few">少なめ</button><button data-v="off">なし</button>
       </div></div>
     <div class="row"><label>走行アシスト(ドリフト=自動カウンター)</label>
       <div class="seg" data-key="assist">

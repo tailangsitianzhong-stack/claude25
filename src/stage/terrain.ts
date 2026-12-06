@@ -94,7 +94,7 @@ export function buildTerrain(layout: TownLayout, net: RoadNetwork, sites?: Sites
   }
 
   // 3) 切土・盛土: 頂点ごとに「いちばん強く効く道路」を選ぶ
-  const wv = new Float32Array(nx * nz).fill(1), tv = new Float32Array(nx * nz), rv = new Int8Array(nx * nz).fill(-1), dv = new Float32Array(nx * nz).fill(1e9);
+  const wv = new Float32Array(nx * nz).fill(1), tv = new Float32Array(nx * nz), rv = new Int8Array(nx * nz).fill(-1), ri = new Int16Array(nx * nz).fill(-1), dv = new Float32Array(nx * nz).fill(1e9);
   const kind = new Uint8Array(nx * nz);
   let maxCut = 0, maxFill = 0;
   const sortedRoads = [...net.roads].sort((a, b) => b.rank - a.rank);
@@ -125,7 +125,7 @@ export function buildTerrain(layout: TownLayout, net: RoadNetwork, sites?: Sites
         else { w = sstep(0, L, pr.d - inner); tgt = hr; }
         const k = j * nx + i;
         // 最も強く効く道路 (同じ強さなら順位の高い道路、さらに同じなら近い区間)
-        if (w < wv[k] - 1e-6 || (w <= wv[k] + 1e-6 && (r.rank > rv[k] || (r.rank === rv[k] && pr.d < dv[k])))) { wv[k] = w; tv[k] = tgt; rv[k] = r.rank; dv[k] = pr.d; }
+        if (w < wv[k] - 1e-6 || (w <= wv[k] + 1e-6 && (r.rank > rv[k] || (r.rank === rv[k] && pr.d < dv[k])))) { wv[k] = w; tv[k] = tgt; rv[k] = r.rank; dv[k] = pr.d; ri[k] = r.index; }
       }
     }
   }
@@ -182,7 +182,7 @@ export function buildTerrain(layout: TownLayout, net: RoadNetwork, sites?: Sites
       if (pr.d > R) continue;
       const k = j * nx + i, hr = r.h[s] + (r.h[s + 1] - r.h[s]) * pr.t;
       if (st === 1) { h[k] = Math.max(h[k], hr + 9.5); cover[k] = 1; }
-      else h[k] = Math.min(h[k], hr - 4.0);
+      else if (wv[k] >= 0 || ri[k] === r.index) h[k] = Math.min(h[k], hr - 4.0);      // 下を通る他の道路の舗装 (造成済み) はそのまま
     }
   }
 

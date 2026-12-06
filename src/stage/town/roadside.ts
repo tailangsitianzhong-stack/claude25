@@ -221,6 +221,7 @@ export function furnishRoadside(layout: TownLayout, net: RoadNetwork, terrain: T
     // 片側 (進行方向の車線の上) をまたぐ: 分離帯の端から路肩の外まで
     const inner = exp.sec.median / 2, outer = exp.hw + 1.2, H = 6.2;
     const a = side(exp, i, -dir * inner), b = side(exp, i, -dir * outer);
+    if (nearJunction(exp, b.x, b.z, 2)) return;
     const ya = exp.surfaceH(i, 0, -dir * inner), yb = b.y;
     const top = Math.max(ya, exp.surfaceH(i, 0, -dir * exp.hw)) + H;
     posts.push({ x: a.x, z: a.z, y0: ya - 0.2, y1: top + 0.6, r: 0.22, color: 0x8a9096 }, { x: b.x, z: b.z, y0: yb - 0.5, y1: top + 0.6, r: 0.22, color: 0x8a9096 });
@@ -235,12 +236,17 @@ export function furnishRoadside(layout: TownLayout, net: RoadNetwork, terrain: T
     const pa = sites.pads.find((p) => p.id === 'pa'), sa = sites.pads.find((p) => p.id === 'sa');
     // 東行き (+方向)
     gantry(sIC - 1000, 1, '潮見 IC  1km', 'SHIOMI  中央大通り');
-    gantry(sIC - 250, 1, '出口  潮見', 'EXIT  SHIOMI');
+    // 出口の標識は減速車線の始まる手前 (A・B の半径で少し変わる)
+    gantry(sIC - 450, 1, '出口  潮見', 'EXIT  SHIOMI');
+    gantry(sE - 450, 1, '出口  東峠', 'EXIT  HIGASHI');
+    gantry(sW - 450, 1, '出口  西峠', 'EXIT  NISHI');
     gantry(sE - 900, 1, '東 IC  1km', 'HIGASHI  東峠 東連絡道');
     if (pa?.i0 !== undefined) gantry(exp.s[pa.i0] - 800, 1, '湾岸 PA  1km', 'WANGAN PA  P  WC');
     // 西行き (−方向)
     gantry(sIC + 1000, -1, '潮見 IC  1km', 'SHIOMI  中央大通り');
-    gantry(sIC + 250, -1, '出口  潮見', 'EXIT  SHIOMI');
+    gantry(sIC + 260, -1, '出口  潮見', 'EXIT  SHIOMI');
+    gantry(sW + 260, -1, '出口  西峠', 'EXIT  NISHI');
+    gantry(sE + 260, -1, '出口  東峠', 'EXIT  HIGASHI');
     gantry(sW + 900, -1, '西 IC  1km', 'NISHI  西峠 西連絡道');
     if (sa?.i1 !== undefined) gantry(exp.s[sa.i1] + 800, -1, '湾岸 SA  1km', 'WANGAN SA  P  GS  WC');
   }

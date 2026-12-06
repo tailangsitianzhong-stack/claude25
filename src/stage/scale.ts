@@ -33,7 +33,7 @@ export const SCALE = {
   bridge: { deck: 1.0, parapet: 1.0 },
 } as const;
 
-export type RoadType = 'expressway' | 'avenue' | 'arterial' | 'collector' | 'local' | 'coast' | 'touge' | 'touge-wide' | 'link' | 'railway';
+export type RoadType = 'ramp' | 'expressway' | 'avenue' | 'arterial' | 'collector' | 'local' | 'coast' | 'touge' | 'touge-wide' | 'link' | 'railway';
 
 /** 道路の断面と設計の限度 */
 export interface Section {
@@ -64,6 +64,8 @@ export interface Section {
   maxBank: number;
   /** 交差点で優先される順位 (大きいほど優先。高さと描画もこちらに合わせる) */
   rank: number;
+  /** 一方通行 (ランプ)。中心線が車線の中心で、車線は laneWidth × 2 (左右に半分ずつ) */
+  oneWay?: boolean;
 }
 
 export const SECTIONS: Record<RoadType, Section> = {
@@ -72,6 +74,8 @@ export const SECTIONS: Record<RoadType, Section> = {
   coast: { name: '海岸線ロード', lanesPerSide: 1, laneWidth: 3.0, median: 0, innerShoulder: 0, outerShoulder: 0.75, sidewalk: 0, centerLine: 'white', laneLine: 'none', edgeLine: true, rails: 'dropoff', designSpeed: 60, minRadius: 100, maxGrade: 8, maxBank: 0.05, rank: 7 },
   touge: { name: '峠 (テクニカル)', lanesPerSide: 1, laneWidth: 2.75, median: 0, innerShoulder: 0, outerShoulder: 0.5, sidewalk: 0, centerLine: 'yellow', laneLine: 'none', edgeLine: true, rails: 'both', designSpeed: 50, minRadius: 20, maxGrade: 10, maxBank: 0.06, rank: 6 },
   'touge-wide': { name: '峠 (ハイスピード)', lanesPerSide: 1, laneWidth: 3.25, median: 0, innerShoulder: 0, outerShoulder: 0.5, sidewalk: 0, centerLine: 'yellow', laneLine: 'none', edgeLine: true, rails: 'both', designSpeed: 80, minRadius: 45, maxGrade: 10, maxBank: 0.06, rank: 6 },
+  /** IC のランプ: 1 車線 3.5 m (中心線の左右に 1.75 m) + 両側の路肩 1.25 m。一方通行 */
+  ramp: { name: 'ランプ', lanesPerSide: 1, laneWidth: 1.75, median: 0, innerShoulder: 0, outerShoulder: 1.25, sidewalk: 0, centerLine: 'none', laneLine: 'none', edgeLine: true, rails: 'both', designSpeed: 50, minRadius: 45, maxGrade: 7, maxBank: 0.06, rank: 5, oneWay: true },
   link: { name: '連絡道', lanesPerSide: 1, laneWidth: 3.25, median: 0, innerShoulder: 0, outerShoulder: 1.25, sidewalk: 0, centerLine: 'white', laneLine: 'none', edgeLine: true, rails: 'dropoff', designSpeed: 60, minRadius: 60, maxGrade: 8, maxBank: 0.05, rank: 5 },
   arterial: { name: '幹線街路', lanesPerSide: 2, laneWidth: 3.25, median: 0, innerShoulder: 0, outerShoulder: 3.5, sidewalk: 3.5, centerLine: 'yellow', laneLine: 'general', edgeLine: true, rails: 'none', designSpeed: 50, minRadius: 0, maxGrade: 8, maxBank: 0, rank: 4 },
   collector: { name: '補助幹線', lanesPerSide: 1, laneWidth: 3.25, median: 0, innerShoulder: 0, outerShoulder: 2.75, sidewalk: 2.5, centerLine: 'white', laneLine: 'none', edgeLine: true, rails: 'none', designSpeed: 40, minRadius: 0, maxGrade: 10, maxBank: 0, rank: 3 },

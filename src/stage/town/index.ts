@@ -8,6 +8,7 @@ import { furnish, planLots, type TownData } from './blocks';
 import { padAt, padGround, planSites, type Sites } from './sites';
 import { furnishRoadside, type Roadside } from './roadside';
 import type { GroundInfo, Pose, Stage } from '../stage';
+import { KIND_SIZE, TrafficGraph, TrafficSim, townSignalized } from './traffic';
 
 const GROUND_MU: Record<number, [number, number]> = {
   [Ground.Grass]: [0.7, 2.5], [Ground.Sand]: [0.55, 4.5], [Ground.Lot]: [0.95, 0.3], [Ground.River]: [0.5, 6],
@@ -24,6 +25,12 @@ export class TownStage implements Stage {
   readonly roadside: Roadside;
   readonly buildMs: number;
   private g = { gx: 0, gz: 0 };
+  /** 車のいまの高さ (立体交差で上下どちらの路面かを選ぶ)。null = いちばん上 */
+  level: number | null = null;
+  /** ほかの車 */
+  readonly traffic: TrafficSim;
+  /** この相対速度 [m/s] を超えてぶつかった車 (game が音などに使う) */
+  lastCarHit = 0;
 
   constructor() {
     const t0 = Date.now();
@@ -35,11 +42,12 @@ export class TownStage implements Stage {
     this.town = furnish(this.layout, this.net, this.terrain);
     this.roadside = furnishRoadside(this.layout, this.net, this.terrain, this.sites, this.town);
     this.net.buildWalls((x, z) => this.terrain.hf.sample(x, z), [...this.town.walls, ...this.roadside.walls], (x, z) => padAt(this.sites, x, z) !== null);
+    this.traffic = new TrafficSim(new TrafficGraph(this.net, townSignalized), (Date.now() & 0xffff) + 1);
     this.buildMs = Date.now() - t0;
   }
 
   ground(x: number, z: number, out: GroundInfo) {
-    const hit = this.net.query(x, z, 4.5);
+    const hit = this.net.query(x, z, 4.5, this.level ?? undefined);
     // 舗装の上は道路
     if (hit && hit.edge <= 0) return this.roadGround(hit, out);
     // 平らな場所 (PA・駐車場・岸壁・防波堤)
@@ -81,20 +89,36 @@ export class TownStage implements Stage {
 
   collide(car: Car) {
     let hit = 0;
-    this.net.wallsAt(car.x, car.z, (w) => { hit = Math.max(hit, car.collideSegment(w.ax, w.az, w.bx, w.bz)); });
+    const y = this.level;
+    this.net.wallsAt(car.x, car.z, (w) => {
+      if (y !== null && w.y0 !== undefined && (y < w.y0 || y > w.y1!)) return;      // 立体交差の上や下の壁
+      hit = Math.max(hit, car.collideSegment(w.ax, w.az, w.bx, w.bz));
+    });
+    // ほかの車 (動いている箱)
+    for (const a of this.traffic.agents) {
+      const dx = a.x - car.x, dz = a.z - car.z;
+      if (dx * dx + dz * dz > 100 || (y !== null && Math.abs(a.y - y) > 2.5)) continue;
+      const fx = -Math.sin(a.heading), fz = -Math.cos(a.heading), [L, W] = KIND_SIZE[a.kind];
+      const h = car.collideBox(a.x, a.z, fx, fz, L / 2, W / 2, fx * a.v, fz * a.v);
+      if (h > 0) { hit = Math.max(hit, h); if (h > 1.2) this.traffic.bump(a); }
+    }
     return hit;
   }
 
   start(): Pose { const s = this.layout.start; return this.respawn(s.x, s.z, s.heading); }
 
+  setLevel(y: number | null) { this.level = y; }
+
   respawn(x: number, z: number, heading: number): Pose {
-    const nr = this.net.nearest(x, z), r = nr.r, i = Math.min(nr.i, r.n - 2), t = nr.t;
+    const nr = this.net.nearest(x, z, this.level ?? undefined), r = nr.r, i = Math.min(nr.i, r.n - 2), t = nr.t;
+    this.level = r.h[i] + (r.h[i + 1] - r.h[i]) * t;
     const cx = r.x[i] + (r.x[i + 1] - r.x[i]) * t, cz = r.z[i] + (r.z[i + 1] - r.z[i]) * t;
     let dx = r.tx[i], dz = r.tz[i];
     const fx = -Math.sin(heading), fz = -Math.cos(heading);
     if (dx * fx + dz * fz < 0) { dx = -dx; dz = -dz; }
     // 左側通行: 進行方向の左端の車線へ
-    const s = r.sec, off = s.median / 2 + s.innerShoulder + (s.lanesPerSide - 0.5) * s.laneWidth;
+    const s = r.sec, off = s.oneWay ? 0 : s.median / 2 + s.innerShoulder + (s.lanesPerSide - 0.5) * s.laneWidth;
+    if (s.oneWay) { dx = r.tx[i]; dz = r.tz[i]; }          // 一方通行 (ランプ) は道路の向きへ
     return { x: cx + dz * off, z: cz - dx * off, heading: Math.atan2(-dx, -dz) };
   }
 }

@@ -224,11 +224,11 @@ export class TownScene implements Scenery {
       const sec = r.sec, hw = r.hw;
       const P = (i: number, off: number, dy = 0) => [r.x[i] - r.tz[i] * off, r.surfaceH(i, 0, off) + lift + dy, r.z[i] + r.tx[i] * off];
       // 区画線の位置 [offset, 実線?, 色, 種類]
-      const lines: { off: number; solid: boolean; color: THREE.Color; dash: number; gap: number }[] = [];
+      const lines: { off: number; solid: boolean; color: THREE.Color; dash: number; gap: number; edge?: boolean }[] = [];
       const carriage = sec.lanesPerSide * sec.laneWidth, inner = sec.median / 2 + sec.innerShoulder;
       const gen = { dash: SCALE.line.dash, gap: SCALE.line.gap }, exp = { dash: SCALE.line.expDash, gap: SCALE.line.expGap };
       for (const s of [-1, 1]) {
-        if (sec.edgeLine) lines.push({ off: s * (inner + carriage), solid: true, color: WHITE, ...gen });
+        if (sec.edgeLine) lines.push({ off: s * (inner + carriage), solid: true, color: WHITE, edge: true, ...gen });
         if (sec.median > 0) lines.push({ off: s * inner, solid: true, color: r.type === 'expressway' ? WHITE : YELLOW, ...gen });
         for (let k = 1; k < sec.lanesPerSide; k++) lines.push({ off: s * (inner + k * sec.laneWidth), solid: false, color: WHITE, ...(sec.laneLine === 'expressway' ? exp : gen) });
       }
@@ -277,11 +277,13 @@ export class TownScene implements Scenery {
             return [x - (tz / tl) * off, r.surfaceH(i, u, off) + lift + 0.02, z + (tx / tl) * off];
           };
           const seg = (u0: number, u1: number) => b.line.quad(Q(u0, L.off - w), Q(u0, L.off + w), Q(u1, L.off + w), Q(u1, L.off - w), L.color);
-          if (L.solid) { seg(0, 1); continue; }
+          // 外側線: ランプが合流・分流する所 (線の外に他の道路の舗装がある) は太めの破線
+          const merge = L.edge && net.onOtherRoad(r, mx - r.tz[i] * (L.off + Math.sign(L.off) * 2), mz + r.tx[i] * (L.off + Math.sign(L.off) * 2), 0);
+          if (L.solid && !merge) { seg(0, 1); continue; }
           // 破線: 区間 [s0,s1] と重なる線の部分だけ
-          const per = L.dash + L.gap;
+          const per = merge ? 9 : L.dash + L.gap;
           for (let d0 = Math.floor(s0 / per) * per; d0 < s1; d0 += per) {
-            const a0 = Math.max(s0, d0), a1 = Math.min(s1, d0 + L.dash);
+            const a0 = Math.max(s0, d0), a1 = Math.min(s1, d0 + (merge ? 6 : L.dash));
             if (a1 > a0 + 0.05) seg((a0 - s0) / (s1 - s0), (a1 - s0) / (s1 - s0));
           }
         }

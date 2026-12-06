@@ -210,6 +210,9 @@ export class RoadsideScene {
           const buf = this.bin((r.x[k] + r.x[k + 1]) / 2, (r.z[k] + r.z[k + 1]) / 2, 'conc');
           buf.quad(P(k, E, -DECK), P(k, -E, -DECK), P(k + 1, -E, -DECK), P(k + 1, E, -DECK), C.deck);        // 床版の下面
           for (const s of [-1, 1]) {
+            // ランプの合流・分流で他の道路の舗装と重なる側は、床版がつながっているので側面を作らない
+            const sx = (r.x[k] + r.x[k + 1]) / 2 - r.tz[k] * s * E, sz = (r.z[k] + r.z[k + 1]) / 2 + r.tx[k] * s * E;
+            if (net.onOtherRoad(r, sx, sz, 0) || net.onOtherRoad(r, sx + r.tz[k] * s * 1.2, sz - r.tx[k] * s * 1.2, 0)) continue;
             buf.quad(P(k, s * E, -DECK), P(k + 1, s * E, -DECK), P(k + 1, s * E, 0.05), P(k, s * E, 0.05), C.conc);   // 側面 (地覆)
             buf.quad(P(k, s * r.hw, 0.02), P(k + 1, s * r.hw, 0.02), P(k + 1, s * E, 0.05), P(k, s * E, 0.05), C.concOld);
           }
@@ -227,7 +230,7 @@ export class RoadsideScene {
             const pts = offs.map((o) => ({ x: cx - r.tz[k] * o, z: cz + r.tx[k] * o }));
             const g = pts.map((p) => hf.sample(p.x, p.z));
             const top = cy - DECK - 1.0;
-            if (pts.some((p, q) => top - g[q] < 2.5 || net.onOtherRoad(r, p.x, p.z, 2.5) || padAt(this.stage.sites, p.x, p.z))) continue;
+            if (pts.some((p, q) => top - g[q] < 2.5 || net.overOtherRoad(r, p.x, p.z, 2.5) || padAt(this.stage.sites, p.x, p.z))) continue;
             const buf = this.bin(cx, cz, 'conc');
             pts.forEach((p, q) => this.column(buf, p.x, p.z, g[q] - 1.5, top - 1.4, 1.1, C.pier));
             // 横梁 (橋軸方向 2.4 m)

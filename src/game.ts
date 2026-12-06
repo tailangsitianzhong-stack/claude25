@@ -17,6 +17,9 @@ import { QualityManager, type Tier } from './quality';
 import { loadSettings, saveSettings, loadBest, saveBest, loadBestDrift, saveBestDrift, ASSIST_VALUE, DRIFT_ASSIST_VALUE, type Settings } from './settings';
 import { DriftScore } from './drift';
 import { StanceFollower } from './stage/stance';
+import { TrafficScene } from './stage/town/traffic-scene';
+import { TougeAttack, tougeCourses } from './stage/town/touge';
+import { buildTougeGates } from './stage/town/touge-scene';
 
 const $ = (id: string) => document.getElementById(id)!;
 const canvas = $('c') as HTMLCanvasElement;
@@ -38,8 +41,35 @@ const scenery = stage instanceof TownStage ? new TownScene(stage, world.aniso) :
 world.setScenery(scenery);
 const minimap = stage instanceof TownStage ? new Minimap($('minimap') as HTMLCanvasElement, stage) : null;
 document.body.classList.toggle('town', stage.kind === 'town');
-/** タイムアタックはサーキットだけ (街ではフリードライブ扱い) */
-const mode = () => (stage.kind === 'town' && settings.mode === 'attack' ? 'free' : settings.mode);
+/** タイムアタック: サーキットは周回、潮見は峠アタック */
+const mode = () => settings.mode;
+const town = stage instanceof TownStage ? stage : null;
+// ほかの車 (潮見)
+const trafficScene = town ? new TrafficScene() : null;
+if (trafficScene) world.scene.add(trafficScene.group);
+// 峠アタック (潮見のタイムアタック)
+const courses = town ? tougeCourses(town.net) : [];
+let touge: TougeAttack | null = null;
+let tougeGates: THREE.Group | null = null;
+if (town) document.querySelector<HTMLElement>('.seg[data-key="mode"] button[data-v="attack"]')!.textContent = '峠アタック';
+function setupTouge() {
+  if (tougeGates) { world.scene.remove(tougeGates); tougeGates = null; }
+  touge = null;
+  if (!town) return;
+  town.traffic.closed.clear();
+  if (mode() !== 'attack') return;
+  const c = courses.find((q) => q.id === settings.course) ?? courses[0];
+  if (!c) return;
+  touge = new TougeAttack(c);
+  tougeGates = buildTougeGates(c);
+  world.scene.add(tougeGates);
+  town.traffic.closed.add(c.road);       // コースの道路には車を走らせない
+}
+function trafficCount() {
+  if (!town || !tier) return 0;
+  const base = tier.drawDist <= 750 ? 20 : tier.drawDist <= 1100 ? 36 : 56;
+  return settings.traffic === 'off' ? 0 : settings.traffic === 'few' ? Math.round(base * 0.5) : base;
+}
 const gnd = newGround();        // 物理ステップごとの路面
 const gndView = newGround();    // 描画用 (車の位置)
 const gndCam = newGround();     // 車外カメラの足元
@@ -93,6 +123,7 @@ const quality = new QualityManager((t) => {
   mirrorRT.setSize(t.mirrorW, h);
   world.applyQuality(t);
   updatePixelRatio();
+  if (town) town.traffic.maxAgents = trafficCount();
 }, isTouch);
 
 function updatePixelRatio() {
@@ -105,6 +136,8 @@ function applyTod() {
   cockpit.setLight({ day: 0.22, sunset: 0.15, night: 0.06 }[settings.tod]);
   cockpit.setEnvMap(world.envMap);
   body.setEnvMap(world.envMap);
+  trafficScene?.setNight(settings.tod === 'night');
+  trafficScene?.setEnvMap(world.envMap);
 }
 function resize() {
   updatePixelRatio();
@@ -179,7 +212,8 @@ function fmt(t: number | null) {
   return `${m}:${s.toFixed(2).padStart(5, '0')}`;
 }
 function resetCar() {
-  const p = stage.start();
+  if (touge) stage.setLevel?.(null);
+  const p = touge ? touge.startPose() : stage.start();
   car.reset(p.x, p.z, p.heading);
   if (track) prevS = track.query(p.x, p.z, false).s;
   snapGround();
@@ -191,6 +225,8 @@ function snapGround() {
   carY = stance.y; groundPitch = stance.pitch; groundRoll = stance.roll; waterT = 0;
 }
 function respawn() {
+  // 峠アタック中は最初からやり直す
+  if (touge && state !== 'menu') { resetGame(); return; }
   const p = stage.respawn(car.x, car.z, car.heading);
   car.reset(p.x, p.z, p.heading);
   drift.fail('RESET');
@@ -198,6 +234,8 @@ function respawn() {
   snapGround();
 }
 function resetGame() {
+  setupTouge();
+  touge?.reset();
   resetCar();
   lapTime = 0; lapCount = 1; lastLap = null; sectorMask = 1; wrongWay = 0;
   needsReset = false;
@@ -224,7 +262,8 @@ document.querySelectorAll<HTMLElement>('.seg').forEach((seg) => {
     const key = seg.dataset.key as keyof Settings;
     (settings as unknown as Record<string, string>)[key] = b.dataset.v!;
     saveSettings(settings);
-    if (key === 'mode') needsReset = true;
+    if (key === 'mode' || key === 'course') needsReset = true;
+    if (key === 'traffic' && town) town.traffic.maxAgents = trafficCount();
     if (key === 'stage') {
       // ステージは作り直しが重いので、読み込み直す
       $('loading').style.display = 'flex';
@@ -307,7 +346,34 @@ function updateLap(dt: number) {
   prevS = q.s;
 }
 
+function updateTouge(dt: number) {
+  if (!touge) return;
+  const ev = touge.update(state === 'run' ? dt : 0, car.x, car.z);
+  if (!ev) return;
+  const d = (x: number | null) => (x === null ? '' : `  ${x <= 0 ? '−' : '+'}${Math.abs(x).toFixed(2)}`);
+  if (ev.type === 'split') showMsg(`区間 ${ev.k + 1}  ${fmt(ev.time)}${d(ev.delta)}`, 2200, false, true);
+  else if (ev.type === 'finish') showMsg(ev.best ? `BEST ${fmt(ev.time)}${d(ev.delta)}` : `GOAL ${fmt(ev.time)}${d(ev.delta)}`, 4000);
+  else if (ev.type === 'dnf') showMsg(ev.reason === 'off' ? 'コースアウト ― R でやり直し' : '逆走 ― R でやり直し', 4000, true);
+  else if (ev.type === 'wrong' && msgTimer <= 0) showMsg('逆走しています', 300, true);
+}
+
+// ---------- traffic ----------
+const visPt = new THREE.Vector3();
+const trafficVisible = (x: number, y: number, z: number) => frustum.containsPoint(visPt.set(x, y, z)) && Math.hypot(x - camWorld.x, z - camWorld.z) < (tier?.drawDist ?? 900);
+const player = { x: 0, z: 0, y: 0, vx: 0, vz: 0, heading: 0 };
+function updateTraffic(dt: number, now: number) {
+  if (!town || !trafficScene) return;
+  if (state !== 'menu') {
+    projView.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    frustum.setFromProjectionMatrix(projView);
+    player.x = car.x; player.z = car.z; player.y = carY; player.vx = car.vx; player.vz = car.vz; player.heading = car.heading;
+    town.traffic.update(dt, now / 1000, player, trafficVisible);
+  }
+  trafficScene.update(town.traffic, now);
+}
+
 // ---------- frame ----------
+let debugCam: number[] | null = null;
 let headX = 0, headPitch = 0, shakeT = 0, dist = 0, roll = 0, pitch = 0;
 let hudT = 0;
 let last = performance.now();
@@ -334,12 +400,14 @@ function frame(now: number) {
       countdown -= dt;
       const after = Math.ceil(countdown);
       if (after !== before && after > 0) showMsg(String(after), 900);
-      if (countdown <= 0) { state = 'run'; showMsg('GO!', 900); }
+      if (countdown <= 0) { state = 'run'; showMsg('GO!', 900); touge?.go(); }
     }
-    // 固定ステップで積分 (フレームレートに依存しない挙動)
+    // 固定ステップで積分 (フレームレートに依存しない挙動)。立体交差では いまの高さに近い路面を使う
+    stage.setLevel?.(carY);
     physAcc = Math.min(physAcc + dt, 0.1);
     while (physAcc >= PHYS_DT) { stepPhysics(); physAcc -= PHYS_DT; }
     updateLap(dt);
+    updateTouge(dt);
     // 海に落ちたら少し待って道路へ戻す
     waterT = gnd.water ? waterT + dt : 0;
     if (waterT > 0.6) { respawn(); showMsg('海に落ちました', 1200, true); }
@@ -403,6 +471,11 @@ function frame(now: number) {
     camera.position.set(cx, Math.max(floor, carY + THREE.MathUtils.clamp(1.7 - input.lookPitch * 3, 0.5, 4.5)), cz);
     camera.lookAt(car.x - bx * 1.2, carY + 0.8, car.z - bz * 1.2);
   }
+  if (debugCam) {      // 検証用の自由なカメラ (window.__game.setDebugCam)
+    if (camera.parent !== world.scene) world.scene.add(camera);
+    camera.position.set(debugCam[0], debugCam[1], debugCam[2]);
+    camera.lookAt(debugCam[3], debugCam[4], debugCam[5]);
+  }
   // 車内: ハンドルは実舵角 × ステアリングギア比 (ロック to ロック 約1.5回転)、針、ペダル、手足
   cockpit.update({
     dt, wheelAngle: THREE.MathUtils.clamp(car.delta * 9, -4.7, 4.7),
@@ -416,7 +489,11 @@ function frame(now: number) {
   if (hudT > 0.1) {
     hudT = 0;
     $('speed').textContent = `${car.gear === -1 ? 'R' : car.gear === 0 ? 'N' : car.gear}  ${Math.round(Math.abs(car.speed) * 3.6)} km/h`;
-    if (mode() === 'attack') {
+    if (touge) {
+      const st = touge.state === 'done' ? 'GOAL' : touge.state === 'dnf' ? 'DNF' : `${Math.max(0, Math.min(100, (touge.progress / touge.course.length) * 100)).toFixed(0)}%`;
+      $('lapinfo').innerHTML = `${touge.course.name} ・ ${st}<div class="big">${fmt(touge.time)}</div>BEST ${fmt(touge.best)}`;
+      cockpit.drawInfo([`峠アタック ${touge.course.name}`, fmt(touge.time)]);
+    } else if (mode() === 'attack') {
       $('lapinfo').innerHTML = `LAP ${lapCount}<div class="big">${fmt(lapTime)}</div>LAST ${fmt(lastLap)} ／ BEST ${fmt(bestLap)}`;
       cockpit.drawInfo([`TIME ATTACK  LAP ${lapCount}`, fmt(lapTime)]);
     } else if (mode() === 'drift') {
@@ -440,6 +517,7 @@ function frame(now: number) {
   world.headlight.target.updateMatrixWorld();
 
   // ---- 描画 ----
+  updateTraffic(dt, now);
   carRoot.updateMatrixWorld(true);
   camera.updateMatrixWorld(true);
   camera.getWorldPosition(camWorld);
@@ -477,4 +555,7 @@ QualityManager.calibrate().then((hz) => {
 });
 
 // デバッグ/テスト用
-(window as unknown as { __game: unknown }).__game = { car, audio, drift, track, stage, scenery, world, settings, quality, input, cockpit, body, camera, setView, renderer, get state() { return state; } };
+(window as unknown as { __game: unknown }).__game = { car, audio, drift, track, stage, scenery, world, settings, quality, input, cockpit, body, camera, setView, renderer, get state() { return state; },
+  setDebugCam: (c: number[] | null) => { debugCam = c; if (!c) setView(view); },
+  place: (x: number, z: number, heading: number, y: number) => { car.reset(x, z, heading); stage.setLevel?.(y); snapGround(); },
+  get touge() { return touge; }, traffic: town?.traffic };

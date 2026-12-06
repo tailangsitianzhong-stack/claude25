@@ -525,6 +525,39 @@ export class Car {
     return this.contact(pen, px, pz, nx, nz);
   }
 
+  /**
+   * 動いている箱 (ほかの車) との衝突。中心 (cx,cz)、前向き (ux,uz)、半長・半幅、速度 (vx,vz)。
+   * 相手の速度を引いた相対速度で撃力を計算する (追突なら速度差ぶんだけ当たる)。戻り値は衝突の相対速度
+   */
+  collideBox(cx: number, cz: number, ux: number, uz: number, hl: number, hw: number, vx: number, vz: number) {
+    const dx = this.x - cx, dz = this.z - cz;
+    if (dx * dx + dz * dz > (hl + HALF_LENGTH + 1) ** 2) return 0;
+    this.vx -= vx; this.vz -= vz;
+    let hit = 0;
+    const rx = -uz, rz = ux;
+    const C = [[1, 1], [1, -1], [-1, -1], [-1, 1]].map(([a, b]) => [cx + ux * a * hl + rx * b * hw, cz + uz * a * hl + rz * b * hw]);
+    // 1) 自分の角が相手の箱に入った: 相手の4辺を壁として
+    for (let k = 0; k < 4; k++) {
+      const a = C[k], b = C[(k + 1) % 4];
+      // 自分の中心がこの辺の外側にあるときだけ (内側の辺で押し返さない)
+      const ex = b[0] - a[0], ez = b[1] - a[1], nx = ez, nz = -ex;
+      const side = (this.x - a[0]) * nx + (this.z - a[1]) * nz, inner = (cx - a[0]) * nx + (cz - a[1]) * nz;
+      if (side * inner > 0) continue;
+      hit = Math.max(hit, this.collideSegment(a[0], a[1], b[0], b[1]));
+    }
+    // 2) 相手の角が自分の箱に入った: 自分の側面か前後の面に平行な壁として押し返す
+    const sh = Math.sin(this.heading), ch = Math.cos(this.heading), fx = -sh, fz = -ch, px = ch, pz = -sh;
+    for (const [qx, qz] of C) {
+      const lf = (qx - this.x) * fx + (qz - this.z) * fz, lr = (qx - this.x) * px + (qz - this.z) * pz;
+      const pf = HALF_LENGTH - Math.abs(lf), pr = HALF_WIDTH - Math.abs(lr);
+      if (pf <= 0 || pr <= 0) continue;
+      if (pr < pf) hit = Math.max(hit, this.collideSegment(qx - fx * (HALF_LENGTH + 1), qz - fz * (HALF_LENGTH + 1), qx + fx * (HALF_LENGTH + 1), qz + fz * (HALF_LENGTH + 1)));
+      else hit = Math.max(hit, this.collideSegment(qx - px * (HALF_WIDTH + 1), qz - pz * (HALF_WIDTH + 1), qx + px * (HALF_WIDTH + 1), qz + pz * (HALF_WIDTH + 1)));
+    }
+    this.vx += vx; this.vz += vz;
+    return hit;
+  }
+
   /** 角 (px,pz: 車の中心からの位置) が法線 (n1,n2) 向きに pen だけ食い込んだ接触の撃力 */
   private contact(pen: number, px: number, pz: number, n1: number, n2: number) {
     this.x += n1 * pen; this.z += n2 * pen;

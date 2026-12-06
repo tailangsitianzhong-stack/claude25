@@ -10,6 +10,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { makeCanvas, mulberry32 } from '../../textures';
 import { SCALE } from '../scale';
 import type { Building, Prop, Signal, TownData } from './blocks';
+import { signalPhase } from './signals';
 
 // ---------- アトラス (1024 x 1024) ----------
 const A = 1024;
@@ -347,9 +348,8 @@ export class TownProps {
   }
 
   update(cam: THREE.Vector3, now: number) {
-    // 信号の周期 60 秒: 東西 青25 黄3 赤32 / 南北 赤30 青25 黄3 赤2
-    const t = (now / 1000) % 60;
-    const ph = (axis: number) => axis === 0 ? (t < 25 ? 0 : t < 28 ? 1 : 2) : (t < 30 ? 2 : t < 55 ? 0 : t < 58 ? 1 : 2);
+    // 信号の周期 (signals.ts。交通と同じ時計)
+    const ph = (axis: number) => signalPhase(axis, now / 1000);
     const key = ph(0) * 3 + ph(1);
     if (key !== this.phase) {
       this.phase = key;

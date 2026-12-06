@@ -79,6 +79,7 @@ export interface TownLayout {
   lots: Lot[];
   pois: Poi[];
   start: { x: number; z: number; heading: number };
+  interchanges: Interchange[];
 }
 
 const STEP = 2;          // 道路の中心線の間隔 [m]
@@ -110,9 +111,9 @@ export function autoProfile(pts: P2[], opts: { window: number; gmax: number; fix
   return h;
 }
 
-function nearestIndex(pts: P2[], p: P2) {
+function nearestIndex(pts: P2[], p: P2, xOnly = false) {
   let b = Infinity, bi = 0;
-  pts.forEach((q, i) => { const d = (q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2; if (d < b) { b = d; bi = i; } });
+  pts.forEach((q, i) => { const d = (q[0] - p[0]) ** 2 + (xOnly ? 0 : (q[1] - p[1]) ** 2); if (d < b) { b = d; bi = i; } });
   return bi;
 }
 
@@ -181,6 +182,163 @@ function structOf(pts: P2[], hs: number[]) {
   return st;
 }
 
+
+/**
+ * トランペット型の IC (左側通行)。高速は x の増える向きが東行き (北側の車線)、本線から見て
+ * 交わる道路 (取付道路) は北から来る。
+ *
+ * 高速に沿った局所座標 (a = 高速の延長方向、b = 東行きの左 = 北向きの法線) で線形を作り、
+ * 高速の実際の中心線に巻き付けて世界座標にする (平行な区間が本線と正確に並ぶ)。
+ *
+ *          取付道路 (2車線)
+ *               │
+ *     B ────╮   │   ╭──── A        A: 取付道路 → 東行き (北側で左折して合流)
+ *  ═════════╪═══╪═══╪═════════    B: 東行き → 取付道路 (北側で分流して左折)
+ *  ═════════════╪═══╪═════════    C: 取付道路 → 西行き (本線を越え、ループの外側を回って合流)
+ *   C ──╮  ╭─D──╯   │             D: 西行き → 取付道路 (分流してループで 270° 左折し、本線を越える)
+ *        ╰─╯ (ループ)│
+ *
+ * 取付道路の端 (b = FORK) で C (南行き) と D (北行き) に分かれ、2本とも本線と立体交差する。
+ * 高速が高架なら下を、切土なら上を通る (stemLevel で決まる)。
+ */
+const IC = {
+  lo: 1.625,            // 取付道路 (連絡道の断面) の車線の中心
+  fork: 40,             // 取付道路が C と D に分かれる位置 (本線の中心から)
+  rAB: 120,             // A・B の左折の半径
+  rLoop: 50,            // D のループの半径
+  par: 140,             // 加速・減速車線 (本線と平行) の長さ
+  tapR: 352, tapDeg: 5.7, // 本線の外側車線へのすりつけ (反向曲線)
+  accel: 15.0,          // 加速・減速車線の中心 (本線の中心から。外側車線の外)
+  outer: 11.5,          // 本線の外側車線の中心
+};
+
+export interface Interchange {
+  id: string; name: string;
+  /** 本線上の中心 (a = 0) の位置 */
+  s: number; x: number; z: number;
+  /** 局所座標 → 世界座標 */
+  map: (a: number, b: number) => P2;
+  ramps: string[];
+  stemLevel: number;
+  /** A・B が取付道路につながる位置のうち遠い方 (b) */
+  junction: number;
+}
+
+function buildTrumpet(id: string, name: string, expPts: P2[], expHs: number[], xc: number, stemLevel: number) {
+  const cum = cumLength(expPts), n = expPts.length;
+  const ic = nearestIndex(expPts, [xc, expPts[0][1]] as P2, true), s0 = cum[ic];
+  const at = (s: number) => {
+    let k = 0, hi = n - 1;
+    while (hi - k > 1) { const m = (k + hi) >> 1; if (cum[m] <= s) k = m; else hi = m; }
+    const u = clamp((s - cum[k]) / (cum[k + 1] - cum[k] || 1), 0, 1);
+    const tx = expPts[k + 1][0] - expPts[k][0], tz = expPts[k + 1][1] - expPts[k][1], tl = Math.hypot(tx, tz) || 1;
+    return { x: expPts[k][0] + tx * u, z: expPts[k][1] + tz * u, tx: tx / tl, tz: tz / tl, h: expHs[k] + (expHs[k + 1] - expHs[k]) * u };
+  };
+  const map = (a: number, b: number): P2 => { const p = at(s0 + a); return [p.x + p.tz * b, p.z - p.tx * b]; };
+  const expH = (a: number) => at(s0 + a).h;
+  const tl = 2 * IC.tapR * Math.sin(IC.tapDeg * Math.PI / 180);
+  const D2R = Math.PI / 180;
+  type Seg = { prims: Prim[]; a: number; b: number; th: number };
+  const make = (sg: Seg) => {
+    const t = turtle(sg.a, sg.b, sg.th * D2R, sg.prims, 2);
+    return { local: t.pts, pts: t.pts.map(([a, b]) => map(a, b)) };
+  };
+  // 高さ: 決めた2点の間を (なだらかな S 字 35% + 直線 65%) でつなぐ
+  const blend = (s: number, s1: number, s2: number) => { const u = clamp((s - s1) / (s2 - s1), 0, 1); return 0.35 * u * u * (3 - 2 * u) + 0.65 * u; };
+  const ramps: RoadDef[] = [];
+  const { lo, fork, rAB, rLoop, par } = IC;
+  const taperIn: Prim[] = [['C', IC.tapR, -IC.tapDeg, 0], ['C', IC.tapR, IC.tapDeg, 0]];    // 右へ寄せる (外 → 本線)
+  const taperOut: Prim[] = [['C', IC.tapR, IC.tapDeg, 0], ['C', IC.tapR, -IC.tapDeg, 0]];   // 左へ寄せる (本線 → 外)
+  const add = (rid: string, rname: string, r: { local: P2[]; pts: P2[] }, hOf: (s: number, a: number) => number) => {
+    const cl = cumLength(r.local);      // 局所座標での長さ (半径・長さの設計値どおり)
+    const hs = movingAverage(r.pts.map((_, i) => hOf(cl[i], r.local[i][0])), 6);
+    ramps.push({ id: rid, name: rname, type: 'ramp', pts: r.pts, hs });
+  };
+  // A・B の左折の半径: 取付道路と本線の高さの差を、勾配 6% 程度で上り下りできる長さにする (120 m 以上)
+  // 取付道路の舗装から離れるまでの長さ (中心線どうしが 8 m 離れるまで。そこまでは取付道路と同じ高さ)
+  const free = (r: number) => r * Math.acos(1 - 8 / r) + 8;
+  const radius = (side: number) => {
+    let r = rAB;
+    for (let it = 0; it < 3; it++) {
+      const dh = Math.abs(stemLevel - expH(side * (lo + r)));
+      r = Math.max(rAB, Math.min(280, (dh * 1.2 / 0.056 + free(r) + 25) / (Math.PI / 2)));
+    }
+    return r;
+  };
+  const rA = radius(1), rB = radius(-1), jA = 15 + rA, jB = 15 + rB;
+  // A: 取付道路 (南行き) → 東行き
+  {
+    const r = make({ a: lo, b: jA, th: -90, prims: [['C', rA, 90, 0], ['S', par, 0], ...taperIn] });
+    const sArc = rA * Math.PI / 2;
+    add(`${id}-a`, `${name} 東行き入口`, r, (s, a) => stemLevel + (expH(a) - stemLevel) * blend(s, free(rA), sArc - 25));
+  }
+  // B: 東行き → 取付道路
+  {
+    const a0 = -lo - rB - par - tl;
+    const r = make({ a: a0, b: IC.outer, th: 0, prims: [...taperOut, ['S', par, 0], ['C', rB, 90, 0]] });
+    const L = tl + par + rB * Math.PI / 2;
+    add(`${id}-b`, `${name} 東行き出口`, r, (s, a) => expH(a) + (stemLevel - expH(a)) * blend(s, tl + par + 25, L - free(rB)));
+  }
+  // D: 西行き → 取付道路 (ループ)。ループの終わりで取付道路の高さになり、まっすぐ北へ本線を越える
+  const aD = -3.5, e = aD - rLoop;
+  {
+    const parD = 140, a0 = e + parD + tl, shift = -IC.lo - aD, len = fork + 20;
+    const th = 2 * Math.atan(shift / len) / D2R, R = len / (2 * Math.sin(th * D2R));
+    const r = make({ a: a0, b: -IC.outer, th: 180, prims: [...taperOut, ['S', parD, 0], ['C', rLoop, 270, 0], ['S', IC.accel + rLoop - 20, 0], ['C', R, -th, 0], ['C', R, th, 0]] });
+    const s1 = tl + parD, s2 = s1 + rLoop * Math.PI * 1.5;
+    add(`${id}-d`, `${name} 西行き出口`, r, (s, a) => expH(a) + (stemLevel - expH(a)) * blend(s, s1, s2));
+  }
+  // C: 取付道路 → 西行き。本線を越えてから、ループの外側を半周して合流
+  {
+    const aC = 7, len = fork + 20, shift = aC - lo;
+    const th = 2 * Math.atan(shift / len) / D2R, R = len / (2 * Math.sin(th * D2R));
+    const rC = aC - e, rM = 50;
+    const r = make({ a: lo, b: fork, th: -90, prims: [['C', R, th, 0], ['C', R, -th, 0], ['S', -20 + IC.accel + rLoop, 0], ['C', rC, -180, 0], ['C', rM, 90, 0], ['S', par, 0], ...taperIn] });
+    const s1 = len + 25, s2 = len + (rLoop - 5) + rC * Math.PI + rM * Math.PI / 2;
+    add(`${id}-c`, `${name} 西行き入口`, r, (s, a) => stemLevel + (expH(a) - stemLevel) * blend(s, s1, s2));
+  }
+  const p0 = at(s0);
+  const def: Interchange = { id, name, s: s0, x: p0.x, z: p0.z, map, ramps: ramps.map((r) => r.id), stemLevel, junction: Math.max(jA, jB) };
+  return { def, ramps, map };
+}
+
+/**
+ * 立体交差の構造: ランプが他の道路の上を LEVEL 以上高く通る所 (前後 12 m) と、地面より 5 m 以上高い所は高架。
+ * 短い区間 (40 m 未満) は土工のまま
+ */
+function rampStruct(r: RoadDef, others: RoadDef[]) {
+  const n = r.pts.length, st = new Uint8Array(n), fill = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    const [x, z] = r.pts[i];
+    let high = r.hs[i] - naturalHeight(x, z) > 5, over = false, onFill = false;
+    for (const o of others) {
+      if (o === r) continue;
+      const hw = o.type === 'expressway' ? 15.75 : o.type === 'ramp' ? 3 : 4.5;
+      for (let k = 0; k < o.pts.length; k += 2) {
+        const d = Math.hypot(o.pts[k][0] - x, o.pts[k][1] - z);
+        if (d < hw + 12 && r.hs[i] - o.hs[k] > 3.5) over = true;
+        // 同じ高さの土工の道路と重なる所 (取付道路との分岐・合流) は土工
+        if (d < hw + 12 && Math.abs(r.hs[i] - o.hs[k]) < 1.5 && !(o.struct && o.struct[k])) onFill = true;
+      }
+    }
+    if (over || (high && !onFill)) st[i] = 2;
+    if (onFill && !over) fill[i] = 1;
+  }
+  const cum = cumLength(r.pts);
+  // 高架にはさまれた短い土工 (60 m 未満) は高架に、短い高架 (40 m 未満) は土工に
+  for (const [kind, minLen, to] of [[0, 60, 2], [2, 40, 0]] as const) {
+    let i = 0;
+    while (i < n) {
+      if (st[i] !== kind) { i++; continue; }
+      let j = i; while (j < n && st[j] === kind) j++;
+      const inner = kind === 2 || (i > 0 && j < n);
+      if (inner && cum[j - 1] - cum[i] < minLen) for (let k = i; k < j; k++) if (!(kind === 0 && fill[k])) st[k] = to;
+      i = j;
+    }
+  }
+  return st;
+}
+
 export function buildTownLayout(): TownLayout {
   const roads: RoadDef[] = [];
   const add = (r: RoadDef) => { roads.push(r); return r; };
@@ -220,38 +378,55 @@ export function buildTownLayout(): TownLayout {
     const i0 = nearestIndex(expPts, [0, 1510]);
     const hs = autoProfile(expPts, { window: 400, gmax: 0.036, base, fixed: [{ i: i0, h: base(expPts[i0][0], expPts[i0][1]) }] });
     for (let i = 0; i < hs.length; i++) hs[i] += EXP_LIFT * viaductW(expPts[i][0]);
-    // 潮見IC (中央大通りが取り付く所) の前後 50 m は盛土 (橋台)
-    const struct = structOf(expPts, hs), cum = cumLength(expPts);
-    for (let i = 0; i < hs.length; i++) if (struct[i] === 2 && Math.abs(cum[i] - cum[i0]) < 50) struct[i] = 0;
+    const struct = structOf(expPts, hs);
     add({ id: 'exp', name: '湾岸高速', type: 'expressway', pts: expPts, hs, struct });
   }
-  const expH = (p: P2) => { const r = roads.find((q) => q.id === 'exp')!; return r.hs[nearestIndex(r.pts, p)]; };
-  const snapExp = (p: P2): P2 => { const i = nearestIndex(expPts, p); return [expPts[i][0], expPts[i][1]]; };
+  const exp = roads.find((q) => q.id === 'exp')!;
 
-  // ---- 中央大通り (南北): 浜から高速の潮見ICまで ----
+  // ---- IC (トランペット型)。潮見ICは高架の高速の下を、西IC・東ICは切土の高速の上を取付道路が通る ----
+  const interchanges: Interchange[] = [];
+  const rampDefs: RoadDef[] = [];
+  const trumpet = (id: string, name: string, x: number, level: (expH: number, nat: number) => number) => {
+    const i = nearestIndex(expPts, [x, 0], true);
+    const t = buildTrumpet(id, name, expPts, exp.hs, x, level(exp.hs[i], naturalHeight(expPts[i][0], expPts[i][1])));
+    interchanges.push(t.def); rampDefs.push(...t.ramps);
+    return t;
+  };
+  const shiomi = trumpet('ic0', '潮見IC', 0, (_e, nat) => nat);
+  const west = trumpet('icw', '西IC', -1250, (e) => e + 7.0);
+  const east = trumpet('ice', '東IC', 1300, (e) => e + 7.0);
+
+  // ---- 中央大通り (南北): 浜から潮見ICの手前まで。その先は2車線の取付道路 ----
   {
-    const z0 = coastZ(0) + 70, ic = snapExp([0, 1510]);
+    const z0 = coastZ(0) + 70, zA = 1080;
     const pts: P2[] = [];
-    for (let z = z0; z < ic[1] - 1; z += STEP) pts.push([0, z]);
-    pts.push(ic);
-    // 高架の高速へ: 最後の 280 m で 8.5 m 上る (盛土)
-    const zEnd = ic[1];
-    add({ id: 'avenue', name: '中央大通り', type: 'avenue', pts, hs: pts.map(([x, z]) => naturalHeight(x, z) + EXP_LIFT * sstep(zEnd - 290, zEnd - 10, z)) });
+    for (let z = z0; z <= zA + 0.01; z += STEP) pts.push([0, z]);
+    add({ id: 'avenue', name: '中央大通り', type: 'avenue', pts, hs: pts.map(([x, z]) => naturalHeight(x, z)) });
+    const m = shiomi.map, JB = shiomi.def.junction;
+    const st = catmull([[0, zA - 14], [0, zA - 4], m(0, JB + 40), m(0, JB), m(0, IC.fork)], STEP);
+    add({ id: 'ic0-stem', name: '潮見IC 取付道路', type: 'link', pts: st, hs: st.map(([x, z]) => naturalHeight(x, z)) });
   }
 
-  // ---- 連絡道 (高速IC ↔ 峠の麓) と、街から峠の麓への接続路 ----
+  // ---- 連絡道 (西IC・東IC ↔ 峠の麓) と、街から峠の麓への接続路 ----
   {
-    const ws = snapExp([-1250, 1580]);
-    const w = catmull([ws, [-1280, 1200], [-1240, 700], [-1180, 330], W_START], STEP);
-    add({ id: 'wlink', name: '西連絡道', type: 'link', pts: w, hs: autoProfile(w, { window: 400, gmax: 0.06, fixed: [{ i: 0, h: expH(ws) }, { i: w.length - 1, h: TOUGE_BASE }] }) });
-    const es = snapExp([1300, 1610]);
-    const e = catmull([es, [1330, 1200], [1250, 700], [1180, 330], E_START], STEP);
-    add({ id: 'elink', name: '東連絡道', type: 'link', pts: e, hs: autoProfile(e, { window: 400, gmax: 0.06, fixed: [{ i: 0, h: expH(es) }, { i: e.length - 1, h: TOUGE_BASE }] }) });
+    const link = (rid: string, rname: string, t: typeof west, via: P2[], end: P2) => {
+      const m = t.map, lv = t.def.stemLevel, JB = t.def.junction;
+      const pts = catmull([m(0, IC.fork), m(0, JB), m(0, JB + 80), ...via, end], STEP);
+      // 取付道路 (分岐から A・B の取り付きの先まで) は平ら
+      const iJ = nearestIndex(pts, m(0, JB + 80)), fixed = [{ i: pts.length - 1, h: TOUGE_BASE }];
+      for (let i = 0; i <= iJ; i += 5) fixed.push({ i, h: lv });
+      add({ id: rid, name: rname, type: 'link', pts, hs: autoProfile(pts, { window: 400, gmax: 0.06, fixed }) });
+    };
+    link('wlink', '西連絡道', west, [[-1228, 1020], [-1240, 700], [-1180, 330]], W_START);
+    link('elink', '東連絡道', east, [[1330, 1200], [1250, 700], [1180, 330]], E_START);
     const wc = catmull([[-960, 120], [-1000, 121], [-1060, 136], W_START], STEP);
     add({ id: 'wconn', name: '西峠入口', type: 'touge-wide', pts: wc, hs: autoProfile(wc, { window: 40, gmax: 0.08, fixed: [{ i: 0, h: townGrade(-960, 120) }, { i: wc.length - 1, h: TOUGE_BASE }] }) });
     const ec = catmull([[960, 120], [1000, 121], [1060, 147], E_START], STEP);
     add({ id: 'econn', name: '東峠入口', type: 'touge-wide', pts: ec, hs: autoProfile(ec, { window: 40, gmax: 0.08, fixed: [{ i: 0, h: townGrade(960, 120) }, { i: ec.length - 1, h: TOUGE_BASE }] }) });
   }
+  // ランプは取付道路より後に足す (同じ順位のとき、交差点の高さは先の道路に合わせる)
+  for (const r of rampDefs) r.struct = rampStruct(r, [...roads, ...rampDefs]);
+  for (const r of rampDefs) add(r);
 
   // ---- 街 (120 m 格子) ----
   const town = { x0: -960, x1: 960, z0: -840, z1: 840, cell: 120, cbd: [60, -100] as P2 };
@@ -322,5 +497,5 @@ export function buildTownLayout(): TownLayout {
     { name: '東IC', x: 1300, z: 1610, kind: 'ic', desc: '東連絡道の入口' },
   ];
 
-  return { roads, river, rail, town, lots, pois, start: { x: 0, z: 640, heading: 0 } };
+  return { roads, river, rail, town, lots, pois, start: { x: 0, z: 640, heading: 0 }, interchanges };
 }

@@ -23,6 +23,8 @@ export interface Stage {
   start(): Pose;
   /** いちばん近い道路の上へ。向きは今の向きに近い方 */
   respawn(x: number, z: number, heading: number): Pose;
+  /** 車のいまの高さを知らせる (立体交差のあるステージだけ) */
+  setLevel?(y: number | null): void;
 }
 
 export const newGround = (): GroundInfo => ({ mu: 1.1, rolling: 0, y: 0, gx: 0, gz: 0, onRoad: true, water: false, road: '' });

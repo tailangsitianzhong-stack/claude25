@@ -155,7 +155,7 @@ export function planSites(layout: TownLayout, net: RoadNetwork): Sites {
   // ---- 高速の PA (東行き = 北側) と SA (西行き = 南側) ----
   {
     const exp = road('exp');
-    for (const [id, name, kind, x, side, len, depth] of [['pa', '湾岸PA', 'pa', -1450, -1, 220, 40], ['sa', '湾岸SA', 'sa', 1690, 1, 260, 52]] as const) {
+    for (const [id, name, kind, x, side, len, depth] of [['pa', '湾岸PA', 'pa', -1720, -1, 220, 40], ['sa', '湾岸SA', 'sa', 1690, 1, 260, 52]] as const) {
       const ic = idxAtX(exp, x), i0 = idxAtS(exp, exp.s[ic] - len / 2), i1 = idxAtS(exp, exp.s[ic] + len / 2);
       // 両端 45 m は本線からのすりつけ (奥行きが 0 → depth)
       const taper = (i: number) => { const s = exp.s[i]; return depth * Math.min(sstep(exp.s[i0], exp.s[i0] + 45, s), 1 - sstep(exp.s[i1] - 45, exp.s[i1], s)); };

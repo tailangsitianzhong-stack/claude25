@@ -9,11 +9,13 @@
 import { Car } from '../src/car';
 import { SECTIONS, sectionWidth, SCALE, type RoadType } from '../src/stage/scale';
 import { maxGrade, minRadius, type P2 } from '../src/stage/geom';
-import type { Road } from '../src/stage/roads';
+import { LEVEL_SEP, type Road } from '../src/stage/roads';
 import { TownStage } from '../src/stage/town/index';
 import { newGround } from '../src/stage/stage';
 import { StanceFollower, wheelGaps } from '../src/stage/stance';
 import { padContains, padH } from '../src/stage/town/sites';
+import { KIND_SIZE, TrafficSim, type Agent } from '../src/stage/town/traffic';
+import { TougeAttack, tougeCourses } from '../src/stage/town/touge';
 
 let failed = 0;
 function check(name: string, ok: boolean, detail: string) {
@@ -60,7 +62,7 @@ for (const r of net.roads) {
     // 相手の道路ごとに最も近い区間の路面と比べる
     const near = new Map<Road, { d: number; h: number }>();
     net.forEachNear(r.x[e], r.z[e], 40, (o, k, t, d, side) => {
-      if (o === r || d > o.hw) return;
+      if (o === r || d > o.hw || Math.abs(o.level(k, t) - r.h0[e]) > LEVEL_SEP) return;   // 立体交差は除く
       const c = near.get(o);
       if (!c || d < c.d) near.set(o, { d, h: o.surfaceH(k, t, side * d) });
     });
@@ -94,6 +96,7 @@ for (const r of net.roads) {
       if (edge) continue;
       for (const o of [-r.hw, 0, r.hw]) {
         const x = r.x[i] - r.tz[i] * o, z = r.z[i] + r.tx[i] * o, g = hf.sample(x, z), y = r.surfaceH(i, 0, o);
+        if (st === 2 && net.onOtherRoad(r, x, z, 0.5)) continue;     // ランプが合流する所 (床版が広がる)
         if (st === 1) { nT++; if (g - (y + 8) < cover) { cover = g - (y + 8); coverAt = `${r.id} (${x.toFixed(0)}, ${z.toFixed(0)})`; } }
         else { nV++; if (y - 2.5 - g < clear) { clear = y - 2.5 - g; clearAt = `${r.id} (${x.toFixed(0)}, ${z.toFixed(0)})`; } }
       }
@@ -260,8 +263,9 @@ for (const LAT of [0.7, 0.9]) {
   const stf = new StanceFollower();
   for (const r of net.roads) for (const dir of [1, -1]) {
     if (r.type === 'railway') continue;
+    if (r.sec.oneWay && dir < 0) continue;            // ランプは一方通行
     // 左側通行: 進行方向の左側の車線の中心を走る
-    const sec = r.sec, off = sec.median / 2 + sec.innerShoulder + (sec.lanesPerSide - 0.5) * sec.laneWidth;
+    const sec = r.sec, off = sec.oneWay ? 0 : sec.median / 2 + sec.innerShoulder + (sec.lanesPerSide - 0.5) * sec.laneWidth;
     const idx = Array.from({ length: r.n }, (_, k) => (dir > 0 ? k : r.n - 1 - k));
     const px: number[] = [], pz: number[] = [], ps: number[] = [];
     for (const i of idx) {
@@ -287,6 +291,7 @@ for (const LAT of [0.7, 0.9]) {
 
     const c = new Car(); c.assist = 0.45;
     c.reset(px[0], pz[0], Math.atan2(-(px[1] - px[0]), -(pz[1] - pz[0])));
+    st.setLevel(r.h[idx[0]]);
     stf.snap(st, c.x, c.z, c.heading);
     let stepN = 0, k = 0, t = 0, hits = 0, hitPrev = false, spin = false, water = false, offT = 0, maxBeta = 0;
     const limit = L / 4 + 40;
@@ -304,6 +309,7 @@ for (const LAT of [0.7, 0.9]) {
       const vt = Math.max(4, vmax[k]);
       const ease = Math.max(0, 1 - Math.max(0, Math.abs(c.beta) - 0.06) * 5);
       st.ground(c.x, c.z, g);
+      st.setLevel(g.y);
       c.update(DT, { throttle: (spd < vt - 1 ? 1 : spd < vt ? 0.4 : 0) * ease, brake: spd > vt + 0.5 ? Math.min(1, (spd - vt) / 3) : 0,
         steer: Math.max(-1, Math.min(1, steerFF * 1.15 + s * 1.5 + c.beta * 2.5)), handbrake: 0 }, g);
       const hit = st.collide(c) > 0;
@@ -336,6 +342,93 @@ for (const LAT of [0.7, 0.9]) {
   check(`走行中のタイヤと路面の隙間 (4輪の接地点から当てはめた車体の面との差、全道路)`, gapAll.length > 0 && (gapAll.filter(v => v > 0.03).length / gapAll.length) < 0.0005, `3cm超 ${(gapAll.filter(v => v > 0.03).length / gapAll.length * 100).toFixed(3)}% / p99 ${((gapAll.sort((a, b) => a - b)[Math.floor(gapAll.length * 0.99)] ?? 0) * 100).toFixed(1)}cm 最大 ${(gapMax * 100).toFixed(1)}cm (${gapAt}) 3cm超の道路: ${[...gapBad].join(',')}`);
   check(`全道路を自動操縦で両方向に走破 (${total}本)`, results.length === 0,
     results.length ? '\n    ' + results.join('\n    ') : `走行 ${(simT / 60).toFixed(0)}分ぶん (計算 ${((Date.now() - tw) / 1000).toFixed(1)}s)`);
+}
+
+// ---- 交通 (M3) ----
+{
+  const g = st.traffic.g;
+  const sig = g.nodes.filter((n) => n.signal).length;
+  // 交差点の数と、どの流入にも行き先があること
+  const dead = g.nodes.flatMap((n) => n.approaches.filter((a) => !(n.moves.get(a) ?? []).length).map((a) => `${a.road.id}@(${n.x.toFixed(0)},${n.z.toFixed(0)})`));
+  check('交通: 交差点のつながり', g.nodes.length > 200 && sig >= 20 && dead.length === 0, `交差点 ${g.nodes.length} (信号 ${sig})、行き先のない流入 ${dead.length}${dead.length ? ': ' + dead.slice(0, 6).join(' ') : ''}`);
+  // IC: 本線 → ランプ (分流) と ランプ → 本線 (合流) が全部あること
+  const icMoves: string[] = [];
+  for (const ic of st.layout.interchanges) for (const rid of ic.ramps) {
+    const has = g.nodes.some((n) => [...n.moves.values()].some((l) => l.some((m) => m.from.road.id === rid || m.to.road.id === rid)));
+    if (!has) icMoves.push(rid);
+  }
+  check('交通: IC のランプが道路網につながっている', icMoves.length === 0, icMoves.length ? icMoves.join(', ') : `${st.layout.interchanges.length} か所 × 4 本`);
+  // 自車のいない街で 4 か所 × 3 分ずつ動かす: 重なり・信号無視・動けない車
+  const obb = (a: Agent, b: Agent) => {
+    const box = (c: Agent) => { const L = KIND_SIZE[c.kind][0] / 2 * 0.85, W = KIND_SIZE[c.kind][1] / 2 * 0.85, fx = -Math.sin(c.heading), fz = -Math.cos(c.heading); return { L, W, ax: [[fx, fz], [-fz, fx]] }; };
+    const A = box(a), B = box(b), dx = b.x - a.x, dz = b.z - a.z;
+    for (const [ux, uz] of [...A.ax, ...B.ax]) {
+      const ra = A.L * Math.abs(A.ax[0][0] * ux + A.ax[0][1] * uz) + A.W * Math.abs(A.ax[1][0] * ux + A.ax[1][1] * uz);
+      const rb = B.L * Math.abs(B.ax[0][0] * ux + B.ax[0][1] * uz) + B.W * Math.abs(B.ax[1][0] * ux + B.ax[1][1] * uz);
+      if (Math.abs(dx * ux + dz * uz) > ra + rb) return false;
+    }
+    return true;
+  };
+  const tr0 = Date.now();
+  let overlaps = 0, stuckMax = 0, entered = 0, red = 0, vSum = 0, vN = 0;
+  const ovAt: string[] = [];
+  for (const [px, pz, seed] of [[0, 400, 1], [0, 1300, 2], [-1250, 1500, 3], [400, -700, 4], [0, 400, 5], [0, 1300, 6], [-1250, 1500, 7], [1300, 1400, 8]]) {
+    const sim = new TrafficSim(g, seed);
+    sim.maxAgents = 56;
+    for (const n of g.nodes) n.occupants.clear();
+    const y = (net.query(px, pz, 4.5)?.h ?? 0) + 60;      // 自車は道路の上にいない扱い
+    const pl = { x: px, z: pz, y, vx: 0, vz: 0, heading: 0 };
+    const s0 = { ...sim.stats };
+    let t = 1000;
+    for (let k = 0; k < 3600; k++) {
+      sim.update(0.05, t, pl, () => false); t += 0.05;
+      if (k % 4) continue;
+      const A = sim.agents;
+      for (let i = 0; i < A.length; i++) {
+        stuckMax = Math.max(stuckMax, A[i].stuckT); vSum += A[i].v; vN++;
+        for (let j = i + 1; j < A.length; j++) {
+          const a = A[i], b = A[j];
+          if (Math.abs(a.y - b.y) > 3 || Math.hypot(a.x - b.x, a.z - b.z) > 12 || !obb(a, b)) continue;
+          overlaps++; if (ovAt.length < 4) ovAt.push(`${a.road.id}/${b.road.id}`);
+        }
+      }
+    }
+    entered += sim.stats.entered - s0.entered; red += sim.stats.redRun - s0.redRun;
+  }
+  for (const n of g.nodes) n.occupants.clear();
+  check('交通: 街・IC の 8 場面 × 3 分の模擬 (56 台)', overlaps === 0 && red === 0 && stuckMax < 60 && entered > 500,
+    `交差点の通過 ${entered} 回、車どうしの重なり ${overlaps}${ovAt.length ? ' (' + ovAt.join(' ') + ')' : ''}、赤信号で進入 ${red}、最長の停止 ${stuckMax.toFixed(0)}s、平均 ${(vSum / Math.max(1, vN) * 3.6).toFixed(0)}km/h (計算 ${((Date.now() - tr0) / 1000).toFixed(1)}s)`);
+}
+
+// ---- 峠アタック (M3) ----
+{
+  const cs = tougeCourses(net);
+  const res: string[] = [];
+  const mem: Record<string, string> = {};
+  (globalThis as unknown as { localStorage: unknown }).localStorage = { getItem: (k: string) => mem[k] ?? null, setItem: (k: string, v: string) => { mem[k] = v; } };
+  for (const c of cs) {
+    const ta = new TougeAttack(c);
+    ta.reset();
+    const sp = ta.startPose();
+    const g0 = st.ground(sp.x, sp.z, newGround());
+    if (!g0.onRoad) res.push(`${c.id} スタート位置が道路の外`);
+    ta.go();
+    // 中心線を 20 m/s で進む
+    const r = c.road;
+    let s = c.s0, splits = 0, fin = false;
+    for (let k = 0; k < 20000 && !fin; k++) {
+      s += c.dir * 20 * 0.05;
+      const i = Math.max(0, Math.min(r.n - 2, Math.round(s / (r.length / (r.n - 1)))));
+      const ev = ta.update(0.05, r.x[i], r.z[i]);
+      if (ev?.type === 'split') splits++;
+      if (ev?.type === 'finish') fin = true;
+      if (ev?.type === 'dnf') { res.push(`${c.id} DNF ${ev.reason} at ${s.toFixed(0)}`); break; }
+    }
+    const expT = c.length / 20;
+    if (!fin || splits !== 3 || Math.abs(ta.time - expT) > 2) res.push(`${c.id} ゴール${fin} 区間${splits} ${ta.time.toFixed(1)}s (想定 ${expT.toFixed(1)}s)`);
+    if (!ta.best) res.push(`${c.id} ベストが保存されない`);
+  }
+  check('峠アタック: 4 コースを完走・区間 3 つ・ベスト保存', cs.length === 4 && res.length === 0, res.length ? res.join(', ') : cs.map((c) => `${c.name} ${(c.length / 1000).toFixed(2)}km ${(c.length && Math.abs(c.road.h[0])) >= 0 ? '' : ''}`).join(' / '));
 }
 
 console.log(failed ? `\n${failed} 件失敗` : '\nすべてOK');
