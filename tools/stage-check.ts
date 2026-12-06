@@ -1,0 +1,159 @@
+/**
+ * 潮見ステージ (街・峠・高速) の検査 (ブラウザ不要)。  npm run check:stage
+ * - 道路の寸法 (車線幅・全幅) が規格どおりか
+ * - 各道路の最小半径・最大勾配が規格の範囲か
+ * - 交差点・合流で路面の高さがつながっているか
+ * - 道路が海に沈んでいないか / 地形に埋もれていないか
+ * - 全道路を自動操縦で両方向に走り切れるか (壁への接触・スピン・水没なし)
+ */
+import { Car } from '../src/car';
+import { SECTIONS, sectionWidth, SCALE, type RoadType } from '../src/stage/scale';
+import { maxGrade, minRadius, type P2 } from '../src/stage/geom';
+import type { Road } from '../src/stage/roads';
+import { TownStage } from '../src/stage/town/index';
+import { newGround } from '../src/stage/stage';
+
+let failed = 0;
+function check(name: string, ok: boolean, detail: string) {
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}: ${detail}`);
+  if (!ok) failed++;
+}
+
+// ---- 規格 (幅員) ----
+{
+  const want: Record<RoadType, number> = { expressway: 31.5, avenue: 24, coast: 7.5, touge: 6.5, 'touge-wide': 7.5, link: 9, arterial: 20, collector: 12, local: 7 };
+  const bad: string[] = [];
+  for (const k of Object.keys(want) as RoadType[]) {
+    const s = SECTIONS[k], w = sectionWidth(s);
+    if (Math.abs(w - want[k]) > 1e-6 || s.laneWidth < 2.75 || s.laneWidth > 3.5) bad.push(`${k} ${w}m 車線${s.laneWidth}m`);
+  }
+  check('道路の幅員が規格どおり', bad.length === 0, bad.join(', ') || '9種類すべて一致 (車線 2.75〜3.5m)');
+  check('車の寸法', SCALE.car.length === 4.6 && SCALE.car.width === 1.78, `${SCALE.car.length}×${SCALE.car.width}m`);
+}
+
+const t0 = Date.now();
+const st = new TownStage();
+const buildMs = Date.now() - t0;
+const net = st.net, hf = st.terrain.hf;
+check('ステージ生成時間', buildMs < 3000, `${buildMs}ms (地形 ${st.terrain.stats.ms.toFixed(0)}ms)`);
+
+const isStreet = (r: Road) => r.type === 'arterial' || r.type === 'collector' || r.type === 'local';
+
+// ---- 線形 (半径・勾配) ----
+for (const r of net.roads) {
+  const pts: P2[] = Array.from({ length: r.n }, (_, i) => [r.x[i], r.z[i]]);
+  const g = maxGrade(r.h, r.s, 50).grade;
+  const R = isStreet(r) ? Infinity : minRadius(pts, 14).R;
+  const sec = r.sec;
+  const okR = isStreet(r) || R >= sec.minRadius * 0.95;
+  const okG = g <= sec.maxGrade + 0.3;
+  if (!isStreet(r) || !okR || !okG)
+    check(`線形 ${r.id} (${r.name})`, okR && okG, `${(r.length / 1000).toFixed(2)}km 最小R ${isStreet(r) ? '-' : R.toFixed(0)}m (規格 ${sec.minRadius}) 最大勾配 ${g.toFixed(1)}% (規格 ${sec.maxGrade})`);
+}
+
+// ---- 交差点の段差 / 海・地形 ----
+{
+  let worst = 0, where = '', joins = 0;
+  for (const r of net.roads) for (const e of [0, r.n - 1]) {
+    // 相手の道路ごとに最も近い区間の路面と比べる
+    const near = new Map<Road, { d: number; h: number }>();
+    net.forEachNear(r.x[e], r.z[e], 40, (o, k, t, d, side) => {
+      if (o === r || d > o.hw) return;
+      const c = near.get(o);
+      if (!c || d < c.d) near.set(o, { d, h: o.surfaceH(k, t, side * d) });
+    });
+    joins += near.size;
+    for (const [o, c] of near) {
+      const dh = Math.abs(c.h - r.h[e]);
+      if (dh > worst) { worst = dh; where = `${r.id}→${o.id}`; }
+    }
+  }
+  check('交差点・合流で路面がつながる', joins > 50 && worst < 0.1, `${joins}か所 最大段差 ${worst.toFixed(3)}m ${where}`);
+
+  let lowest = Infinity, lowId = '', buried = 0, buriedAt = '';
+  for (const r of net.roads) for (let i = 0; i < r.n; i++) {
+    if (r.h[i] < lowest) { lowest = r.h[i]; lowId = r.id; }
+    const d = hf.sample(r.x[i], r.z[i]) - r.h[i];
+    if (d > buried) { buried = d; buriedAt = `${r.id} (${r.x[i].toFixed(0)}, ${r.z[i].toFixed(0)})`; }
+  }
+  check('道路が海面より上', lowest > 1, `最低 ${lowest.toFixed(1)}m (${lowId})`);
+  check('道路が地形に埋もれない', buried < 0.05, `地形が路面より最大 ${buried.toFixed(3)}m 上 ${buriedAt}`);
+}
+
+// ---- 全道路を自動操縦で両方向に ----
+{
+  const DT = 1 / 240;
+  const g = newGround();
+  const results: string[] = [];
+  let total = 0, simT = 0;
+  const tw = Date.now();
+  for (const r of net.roads) for (const dir of [1, -1]) {
+    // 左側通行: 進行方向の左側の車線の中心を走る
+    const sec = r.sec, off = sec.median / 2 + sec.innerShoulder + (sec.lanesPerSide - 0.5) * sec.laneWidth;
+    const idx = Array.from({ length: r.n }, (_, k) => (dir > 0 ? k : r.n - 1 - k));
+    const px: number[] = [], pz: number[] = [], ps: number[] = [];
+    for (const i of idx) {
+      const lx = dir * r.tz[i], lz = -dir * r.tx[i];
+      px.push(r.x[i] + lx * off); pz.push(r.z[i] + lz * off);
+      ps.push(ps.length ? ps[ps.length - 1] + Math.hypot(px[px.length - 1] - px[px.length - 2], pz[pz.length - 1] - pz[pz.length - 2]) : 0);
+    }
+    const N = px.length, L = ps[N - 1];
+    // 速度計画: 曲率から上限 (横G 0.6g・設計速度の1.3倍まで)、後ろから減速 4.5m/s² で間に合うように
+    const vmax = new Float64Array(N);
+    for (let k = 0; k < N; k++) {
+      const a = Math.max(0, k - 1), b = Math.min(N - 1, k + 1);
+      let ka = 0;
+      if (b - a === 2) {
+        const h1 = Math.atan2(pz[k] - pz[a], px[k] - px[a]), h2 = Math.atan2(pz[b] - pz[k], px[b] - px[k]);
+        let dh = h2 - h1; dh = Math.atan2(Math.sin(dh), Math.cos(dh));
+        ka = Math.abs(dh) / Math.max(1, (ps[b] - ps[a]) / 2);
+      }
+      vmax[k] = Math.min((sec.designSpeed * 1.3) / 3.6, Math.sqrt((0.6 * 1.1 * 9.81) / Math.max(ka, 1e-4)));
+    }
+    vmax[N - 1] = 0;
+    for (let k = N - 2; k >= 0; k--) vmax[k] = Math.min(vmax[k], Math.sqrt(vmax[k + 1] ** 2 + 2 * 4.5 * (ps[k + 1] - ps[k])));
+
+    const c = new Car(); c.assist = 0.45;
+    c.reset(px[0], pz[0], Math.atan2(-(px[1] - px[0]), -(pz[1] - pz[0])));
+    let k = 0, t = 0, hits = 0, hitPrev = false, spin = false, water = false, offT = 0, maxBeta = 0;
+    const limit = L / 4 + 40;
+    while (t < limit) {
+      // 最寄りの経路点を前方へ探す
+      while (k < N - 1 && (px[k + 1] - c.x) ** 2 + (pz[k + 1] - c.z) ** 2 <= (px[k] - c.x) ** 2 + (pz[k] - c.z) ** 2) k++;
+      if (ps[k] > L - 12) break;
+      const spd = Math.hypot(c.vx, c.vz);
+      const look = 3 + spd * 0.3;
+      let j = k; while (j < N - 1 && ps[j] - ps[k] < look) j++;
+      const dx = px[j] - c.x, dz = pz[j] - c.z, Ld = Math.max(1e-3, Math.hypot(dx, dz));
+      const s = (dx * Math.cos(c.heading) - dz * Math.sin(c.heading)) / Ld;
+      // ピュアパシュート: 目標点を通る円の曲率 → 舵 (フル舵 ≒ グリップ限界の曲率 μg/v²)
+      const kap = (2 * s) / Ld, steerFF = (kap * Math.max(spd * spd, 30)) / (1.1 * 9.81);
+      const vt = Math.max(4, vmax[k]);
+      const ease = Math.max(0, 1 - Math.max(0, Math.abs(c.beta) - 0.06) * 5);
+      st.ground(c.x, c.z, g);
+      c.update(DT, { throttle: (spd < vt - 1 ? 1 : spd < vt ? 0.4 : 0) * ease, brake: spd > vt + 0.5 ? Math.min(1, (spd - vt) / 3) : 0,
+        steer: Math.max(-1, Math.min(1, steerFF * 1.15 + s * 1.5 + c.beta * 2.5)), handbrake: 0 }, g);
+      const hit = st.collide(c) > 0;
+      if (hit && !hitPrev) {
+        hits++;
+        if (process.env.STAGE_DEBUG) { const q = net.query(c.x, c.z, 20); console.log('  接触', r.id, dir, c.x.toFixed(1), c.z.toFixed(1), 'off', q?.off.toFixed(2), 'hw', r.hw, 'v', (Math.hypot(c.vx, c.vz) * 3.6).toFixed(0), 'road', q?.road.id); }
+      }
+      hitPrev = hit;
+      if (!g.onRoad) offT += DT;
+      maxBeta = Math.max(maxBeta, Math.abs(c.beta));
+      if (Math.abs(c.beta) > 1.2) spin = true;
+      if (g.water) water = true;
+      t += DT;
+      if (spin || water || !Number.isFinite(c.x)) break;
+    }
+    const done = ps[k] > L - 12;
+    simT += t; total++;
+    const ok = done && hits === 0 && !spin && !water && offT < 1;
+    if (!ok) results.push(`${r.id}${dir > 0 ? '→' : '←'} ${done ? '完走' : `${ps[k].toFixed(0)}/${L.toFixed(0)}m で停止`} 接触${hits} 路外${offT.toFixed(1)}s β最大${(maxBeta * 57.3).toFixed(0)}°${spin ? ' スピン' : ''}${water ? ' 水没' : ''}`);
+  }
+  check(`全道路を自動操縦で両方向に走破 (${total}本)`, results.length === 0,
+    results.length ? '\n    ' + results.join('\n    ') : `走行 ${(simT / 60).toFixed(0)}分ぶん (計算 ${((Date.now() - tw) / 1000).toFixed(1)}s)`);
+}
+
+console.log(failed ? `\n${failed} 件失敗` : '\nすべてOK');
+process.exit(failed ? 1 : 0);

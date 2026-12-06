@@ -182,6 +182,42 @@ for (const assist of [1, 0.45]) {
     `離した後に増えた向き ${(maxAfter * 57.3).toFixed(0)}°, 直進に戻るまで ${back.toFixed(2)}s`);
 }
 
+// ---- 坂道 (heading 0 は −z 向き。gz = dh/dz なので、前が上りは gz < 0) ----
+{
+  const up10: Surface = { mu: 1.1, rolling: 0, gx: 0, gz: -0.1 };
+  const dn10: Surface = { mu: 1.1, rolling: 0, gx: 0, gz: 0.1 };
+  // サイドブレーキを引いていれば10%の坂で止まっていられる (停止中のブレーキ長押しはバックになる仕様)
+  let c = new Car(); c.reset(0, 0, 0); let t = 0;
+  while (t < 3) { c.update(DT, { ...none, handbrake: 1 }, up10); t += DT; }
+  check('10%の上り坂でサイドブレーキ停止を保つ', Math.abs(c.z) < 0.3 && kmh(c) < 1, `3秒で ${c.z.toFixed(3)}m`);
+  c = new Car(); c.reset(0, 0, 0); t = 0;
+  while (t < 3) { c.update(DT, none, up10); t += DT; }
+  check('10%の上り坂でブレーキを離すと後ろへ下がる', c.z > 1 && finite(c), `3秒で後退 ${c.z.toFixed(1)}m`);
+  // 10%を全開で登れる (平地より遅い)
+  c = new Car(); c.reset(0, 0, 0); t = 0; let tu = 0;
+  while (t < 30 && !tu) { c.update(DT, { ...none, throttle: 1 }, up10); t += DT; if (kmh(c) >= 100) tu = t; }
+  const f = new Car(); f.reset(0, 0, 0); t = 0; let tf = 0;
+  while (t < 30 && !tf) { f.update(DT, { ...none, throttle: 1 }, ROAD); t += DT; if (kmh(f) >= 100) tf = t; }
+  check('10%の上りを全開で登れる', tu > tf && tu < 15, `0-100 上り ${tu.toFixed(2)}s / 平地 ${tf.toFixed(2)}s`);
+  // 惰性 (アクセルオフ) の下り: 平地との加速度の差 ≈ g·sinθ
+  const coast = (s: Surface) => { const b = new Car(); b.reset(0, 0, 0); b.vz = -60 / 3.6; let tt = 0; while (tt < 2) { b.update(DT, none, s); tt += DT; } return (kmh(b) - 60) / 3.6 / 2; };
+  const acc = coast(dn10) - coast(ROAD), gs = 9.81 * 0.1 / Math.sqrt(1.01);
+  check('10%の下りで重力ぶん加速', Math.abs(acc - gs) < gs * 0.1, `平地との差 ${acc.toFixed(2)}m/s² (g·sinθ=${gs.toFixed(2)})`);
+  // 制動距離: 下り > 平地 > 上り
+  const brakeDist = (s: Surface) => {
+    const b = new Car(); b.reset(0, 0, 0); b.vz = -80 / 3.6; let d = 0, tt = 0;
+    while (kmh(b) > 0.5 && tt < 15) { const z0 = b.z; b.update(DT, { ...none, brake: 1 }, s); d += Math.abs(b.z - z0); tt += DT; }
+    return d;
+  };
+  const du = brakeDist(up10), d0 = brakeDist(ROAD), dd = brakeDist(dn10);
+  check('制動距離 上り < 平地 < 下り', du < d0 && d0 < dd && dd < d0 * 1.4, `80→0: 上り ${du.toFixed(1)}m / 平地 ${d0.toFixed(1)}m / 下り ${dd.toFixed(1)}m`);
+  // バンク (右が低い 6%): 直進のまま手放しだと低い側へ少しずつ流れるが、発散しない
+  const bank: Surface = { mu: 1.1, rolling: 0, gx: 0.06, gz: 0 };
+  c = new Car(); c.reset(0, 0, 0); c.vz = -60 / 3.6; t = 0;
+  while (t < 3) { c.update(DT, { ...none, throttle: 0.3 }, bank); t += DT; }
+  check('横傾斜で低い側へ流れるが安定', c.x < -0.05 && Math.abs(c.omega) < 0.3 && finite(c), `3秒で横 ${c.x.toFixed(2)}m, ヨー ${c.omega.toFixed(3)}rad/s`);
+}
+
 // ---- コースを自動操縦で2周 ----
 for (const assist of [1, 0.45, 0]) {
   const tr = new Track(); const c = new Car(); c.assist = assist;

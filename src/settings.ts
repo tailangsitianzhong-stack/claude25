@@ -4,6 +4,7 @@ export type TimeOfDay = 'day' | 'sunset' | 'night';
 export type Mode = 'free' | 'attack' | 'drift';
 export type Assist = 'high' | 'low' | 'off' | 'drift';
 export type SteerUI = 'wheel' | 'button';
+export type StageKey = 'circuit' | 'town';
 export const ASSIST_VALUE: Record<Assist, number> = { high: 1, low: 0.45, off: 0, drift: 0 };
 /** ドリフトアシスト (カウンターステア自動 + 駆動維持) は「ドリフト」設定のときだけ */
 export const DRIFT_ASSIST_VALUE: Record<Assist, number> = { high: 0, low: 0, off: 0, drift: 1 };
@@ -14,12 +15,13 @@ export interface Settings {
   mode: Mode;
   assist: Assist;
   steerUI: SteerUI;     // タッチのハンドル: 円形ハンドル / ◀▶ボタン
+  stage: StageKey;      // サーキット / 潮見 (街)
 }
 
 const KEY = 'cockpit-drive-settings-v1';
 
 export function loadSettings(): Settings {
-  const d: Settings = { quality: 'auto', tod: 'day', mode: 'free', assist: 'high', steerUI: 'wheel' };
+  const d: Settings = { quality: 'auto', tod: 'day', mode: 'free', assist: 'high', steerUI: 'wheel', stage: 'town' };
   try {
     const s = JSON.parse(localStorage.getItem(KEY) || '{}');
     const m = { ...d, ...s } as Settings;
@@ -27,6 +29,7 @@ export function loadSettings(): Settings {
     if (!(m.assist in ASSIST_VALUE)) m.assist = d.assist;
     if (m.steerUI !== 'wheel' && m.steerUI !== 'button') m.steerUI = d.steerUI;
     if (m.mode !== 'free' && m.mode !== 'attack' && m.mode !== 'drift') m.mode = d.mode;
+    if (m.stage !== 'circuit' && m.stage !== 'town') m.stage = d.stage;
     return m;
   } catch {
     return d;

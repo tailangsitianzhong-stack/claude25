@@ -1,0 +1,482 @@
+import * as THREE from 'three';
+import { Track } from './track';
+import { World } from './world';
+import { Car } from './car';
+import type { Stage } from './stage/stage';
+import { newGround } from './stage/stage';
+import { CircuitStage } from './stage/circuit';
+import { CircuitScenery } from './stage/circuit-scene';
+import { TownStage } from './stage/town/index';
+import { TownScene } from './stage/town/scene';
+import { Minimap } from './minimap';
+import { Cockpit, EYE, MIRROR_W, MIRROR_H } from './cockpit';
+import { CarBody } from './carbody';
+import { Input } from './input';
+import { EngineAudio } from './audio';
+import { QualityManager, type Tier } from './quality';
+import { loadSettings, saveSettings, loadBest, saveBest, loadBestDrift, saveBestDrift, ASSIST_VALUE, DRIFT_ASSIST_VALUE, type Settings } from './settings';
+import { DriftScore } from './drift';
+
+const $ = (id: string) => document.getElementById(id)!;
+const canvas = $('c') as HTMLCanvasElement;
+const isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
+if (isTouch) document.body.classList.add('touch');
+
+const settings: Settings = loadSettings();
+
+// ---------- renderer / scene ----------
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: !isTouch, powerPreference: 'high-performance' });
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.shadowMap.autoUpdate = false;          // 影は1フレーム1回だけ更新 (ミラー描画で二重に作らない)
+
+// ---------- stage ----------
+const stage: Stage = settings.stage === 'town' ? new TownStage() : new CircuitStage(new Track());
+const track: Track | null = stage instanceof CircuitStage ? stage.track : null;
+const world = new World(renderer);
+const scenery = stage instanceof TownStage ? new TownScene(stage, world.aniso) : new CircuitScenery(track!, world.aniso);
+world.setScenery(scenery);
+const minimap = stage instanceof TownStage ? new Minimap($('minimap') as HTMLCanvasElement, stage) : null;
+document.body.classList.toggle('town', stage.kind === 'town');
+/** タイムアタックはサーキットだけ (街ではフリードライブ扱い) */
+const mode = () => (stage.kind === 'town' && settings.mode === 'attack' ? 'free' : settings.mode);
+const gnd = newGround();        // 物理ステップごとの路面
+const gndView = newGround();    // 描画用 (車の位置)
+const gndCam = newGround();     // 車外カメラの足元
+let carY = 0, groundPitch = 0, groundRoll = 0, waterT = 0;
+const camera = new THREE.PerspectiveCamera(65, 16 / 9, 0.08, 2600);
+camera.rotation.order = 'YXZ';
+const BASE_PITCH = -0.06;                        // 自然な視線はやや下向き
+
+// carRoot: 車の位置と向き。chassis: その中でロール・ピッチする車体 (車内・カメラも一緒に傾く)
+const carRoot = new THREE.Group();
+const chassis = new THREE.Group();
+world.scene.add(carRoot);
+carRoot.add(chassis);
+chassis.add(camera);
+
+const mirrorRT = new THREE.WebGLRenderTarget(256, 75, { depthBuffer: true });
+mirrorRT.texture.colorSpace = THREE.SRGBColorSpace;
+const mirrorCam = new THREE.PerspectiveCamera();
+mirrorCam.matrixAutoUpdate = false;
+chassis.add(mirrorCam);
+
+const cockpit = new Cockpit(mirrorRT.texture);
+chassis.add(cockpit.group);
+const body = new CarBody();
+chassis.add(body.group);
+carRoot.add(body.wheels);
+
+// ---------- 視点 (車内 / 車外追従) ----------
+type View = 'cockpit' | 'chase';
+let view: View = 'cockpit';
+let chaseYaw = 0;
+function setView(v: View) {
+  view = v;
+  if (v === 'chase') { world.scene.add(camera); chaseYaw = car.heading; } else { chassis.add(camera); camera.rotation.set(0, 0, 0); }
+  cockpit.head.visible = v === 'chase';
+  audio.setView(v === 'cockpit');
+  resize();
+}
+
+const car = new Car();
+const input = new Input(canvas);
+const audio = new EngineAudio();
+
+// ---------- quality ----------
+let tier: Tier;
+let frameCounter = 0;
+const quality = new QualityManager((t) => {
+  tier = t;
+  const h = Math.round(t.mirrorW * (MIRROR_H / MIRROR_W));
+  mirrorRT.setSize(t.mirrorW, h);
+  world.applyQuality(t);
+  updatePixelRatio();
+}, isTouch);
+
+function updatePixelRatio() {
+  if (!tier) return;
+  renderer.setPixelRatio(Math.min(devicePixelRatio, tier.pixelRatio));
+  renderer.setSize(innerWidth, innerHeight, false);
+}
+function applyTod() {
+  world.applyTimeOfDay(settings.tod);
+  cockpit.setLight({ day: 0.22, sunset: 0.15, night: 0.06 }[settings.tod]);
+  cockpit.setEnvMap(world.envMap);
+  body.setEnvMap(world.envMap);
+}
+function resize() {
+  updatePixelRatio();
+  camera.aspect = innerWidth / innerHeight;
+  const hfov = ((view === 'chase' ? 74 : 86) * Math.PI) / 180;
+  camera.fov = THREE.MathUtils.clamp((2 * Math.atan(Math.tan(hfov / 2) / camera.aspect) * 180) / Math.PI, 52, 88);
+  camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize);
+addEventListener('orientationchange', () => setTimeout(resize, 200));
+
+// ---------- mirror ----------
+/**
+ * ルームミラー: 運転者の目を鏡面で反転した位置に仮想カメラを置き、
+ * 鏡の四隅を通る非対称視錐台で描く → 頭の位置・鏡の角度どおりの映り方になる。
+ * 実際の平面鏡はかなり狭いので、遊びやすさのため少し広角にしている (WIDEN)。
+ */
+const WIDEN = 1.35;
+const mEye = new THREE.Vector3(), mTmp = new THREE.Vector3(), mMat = new THREE.Matrix4(), mInv = new THREE.Matrix4();
+const mCorners = [[-1, -1], [1, -1], [-1, 1], [1, 1]].map(([x, y]) => new THREE.Vector3(x, y, 0));
+const frustum = new THREE.Frustum(), projView = new THREE.Matrix4();
+
+function updateMirrorCamera() {
+  const M = cockpit.mirrorCenter, n = cockpit.mirrorNormal;
+  // 目 (カメラの車ローカル位置) を鏡面で反転
+  const e = camera.position;
+  mEye.copy(e).addScaledVector(n, -2 * mTmp.subVectors(e, M).dot(n));
+  // 仮想目から鏡の中心を見る姿勢
+  mMat.lookAt(mEye, M, cockpit.mirrorUp);
+  mMat.setPosition(mEye);
+  mirrorCam.matrix.copy(mMat);
+  mirrorCam.matrixWorldNeedsUpdate = true;
+  mInv.copy(mMat).invert();
+  // 鏡の四隅をカメラ空間へ。近平面 = 鏡のいちばん手前の角 (鏡より手前=車内側は映さない)
+  const pts = mCorners.map((c) => new THREE.Vector3().copy(M)
+    .addScaledVector(cockpit.mirrorRight, (c.x * MIRROR_W) / 2)
+    .addScaledVector(cockpit.mirrorUp, (c.y * MIRROR_H) / 2)
+    .applyMatrix4(mInv));
+  const near = Math.max(0.05, Math.min(...pts.map((p) => -p.z)) * 0.98);
+  let l = Infinity, r = -Infinity, b = Infinity, t = -Infinity;
+  for (const p of pts) {
+    const k = near / -p.z;
+    l = Math.min(l, p.x * k); r = Math.max(r, p.x * k); b = Math.min(b, p.y * k); t = Math.max(t, p.y * k);
+  }
+  const cx = (l + r) / 2, cy = (b + t) / 2, hw = ((r - l) / 2) * WIDEN, hh = ((t - b) / 2) * WIDEN;
+  mirrorCam.projectionMatrix.makePerspective(cx - hw, cx + hw, cy + hh, cy - hh, near, 900);
+  mirrorCam.projectionMatrixInverse.copy(mirrorCam.projectionMatrix).invert();
+}
+
+function mirrorVisible() {
+  projView.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+  frustum.setFromProjectionMatrix(projView);
+  return frustum.intersectsObject(cockpit.mirror);
+}
+
+// ---------- game state ----------
+type State = 'menu' | 'countdown' | 'run';
+let state: State = 'menu';
+let pausedFrom: State = 'run';
+let needsReset = true;
+let startedOnce = false;
+let countdown = 0;
+const drift = new DriftScore();
+let bestDrift = loadBestDrift();
+let driftCrash = false;
+let lapTime = 0, lapCount = 1, lastLap: number | null = null, bestLap: number | null = loadBest();
+let prevS = 0, sectorMask = 1, wrongWay = 0, msgTimer = 0;
+
+function fmt(t: number | null) {
+  if (t === null) return '--:--.--';
+  const m = Math.floor(t / 60), s = t - m * 60;
+  return `${m}:${s.toFixed(2).padStart(5, '0')}`;
+}
+function resetCar() {
+  const p = stage.start();
+  car.reset(p.x, p.z, p.heading);
+  if (track) prevS = track.query(p.x, p.z, false).s;
+  snapGround();
+}
+/** 車を置き直したときに 高さ・傾きを即座に合わせる */
+function snapGround() {
+  stage.ground(car.x, car.z, gndView);
+  carY = gndView.y; groundPitch = groundRoll = 0; waterT = 0;
+}
+function respawn() {
+  const p = stage.respawn(car.x, car.z, car.heading);
+  car.reset(p.x, p.z, p.heading);
+  drift.fail('RESET');
+  if (track) prevS = track.query(p.x, p.z, false).s;
+  snapGround();
+}
+function resetGame() {
+  resetCar();
+  lapTime = 0; lapCount = 1; lastLap = null; sectorMask = 1; wrongWay = 0;
+  needsReset = false;
+  drift.reset();
+  if (mode() === 'attack') { state = 'countdown'; countdown = 3.99; } else state = 'run';
+}
+function showMsg(text: string, ms = 1200, warn = false, small = false) {
+  const el = $('msg'); el.textContent = text; el.className = warn ? 'warn' : small ? 'small' : ''; msgTimer = ms / 1000;
+}
+
+// ---------- menu ----------
+function applySteerUI() { document.body.classList.toggle('steer-btn', settings.steerUI === 'button'); }
+applySteerUI();
+function syncSeg() {
+  document.querySelectorAll<HTMLElement>('.seg').forEach((seg) => {
+    const key = seg.dataset.key as keyof Settings;
+    seg.querySelectorAll('button').forEach((b) => b.classList.toggle('sel', b.dataset.v === settings[key]));
+  });
+}
+document.querySelectorAll<HTMLElement>('.seg').forEach((seg) => {
+  seg.addEventListener('click', (e) => {
+    const b = (e.target as HTMLElement).closest('button');
+    if (!b) return;
+    const key = seg.dataset.key as keyof Settings;
+    (settings as unknown as Record<string, string>)[key] = b.dataset.v!;
+    saveSettings(settings);
+    if (key === 'mode') needsReset = true;
+    if (key === 'stage') {
+      // ステージは作り直しが重いので、読み込み直す
+      $('loading').style.display = 'flex';
+      setTimeout(() => location.reload(), 50);
+      return;
+    }
+    if (key === 'quality') quality.setMode(settings.quality);
+    if (key === 'tod') applyTod();
+    if (key === 'steerUI') applySteerUI();
+    if (key === 'assist') { car.assist = ASSIST_VALUE[settings.assist]; car.driftAssist = DRIFT_ASSIST_VALUE[settings.assist]; }
+    syncSeg();
+  });
+});
+$('help').innerHTML = isTouch
+  ? '左: ハンドルを回す か ◀▶ボタン(メニューで切替・離すとまっすぐ戻る) ／ 右: アクセル・ブレーキ(止まって長押しでバック) ／ 画面ドラッグで見回し<br>HAND=サイドブレーキ KICK=クラッチキック(ドリフトのきっかけ) ⟲=コースに戻る 視点=車内/車外の切替'
+  : 'W/↑ アクセル ・ S/↓ ブレーキ(止まって長押しでバック) ・ A D/←→ ハンドル(押し続けるほど切れる・高速ほどゆっくり) ・ Space サイドブレーキ ・ Shift/K クラッチキック(テールを出す)<br>ドラッグで見回し ・ C 視点切替(車内/車外) ・ R コースに戻る ・ Esc メニュー';
+
+async function enterPlay(restart: boolean) {
+  audio.start(); audio.resume();
+  document.body.classList.add('playing');
+  $('menu').style.display = 'none';
+  if (isTouch) {
+    try { await document.documentElement.requestFullscreen?.(); } catch { /* ignore */ }
+    try { await (screen.orientation as unknown as { lock?: (o: string) => Promise<void> }).lock?.('landscape'); } catch { /* ignore */ }
+    try { await (navigator as unknown as { wakeLock?: { request: (t: string) => Promise<unknown> } }).wakeLock?.request('screen'); } catch { /* ignore */ }
+  }
+  if (restart || needsReset || !startedOnce) { resetGame(); startedOnce = true; audio.ignite(); }
+  else state = pausedFrom;
+  resize();
+}
+function openMenu() {
+  if (state === 'menu') return;
+  pausedFrom = state;
+  state = 'menu';
+  audio.suspend();
+  $('menu').style.display = 'flex';
+  $('restart').style.display = 'block';
+  $('start').textContent = '再開';
+  document.body.classList.remove('playing');
+}
+$('start').addEventListener('click', () => void enterPlay(false));
+$('restart').addEventListener('click', () => void enterPlay(true));
+document.addEventListener('visibilitychange', () => { if (document.hidden) openMenu(); });
+
+// ---------- physics ----------
+const PHYS_DT = 1 / 240;
+let physAcc = 0;
+let impact = 0;
+let lastImpactSound = 0;
+
+function stepPhysics() {
+  stage.ground(car.x, car.z, gnd);
+  if (state === 'countdown') {
+    car.idle(PHYS_DT, input.throttle);
+  } else {
+    car.update(PHYS_DT, input, gnd);
+  }
+  const hit = stage.collide(car);
+  if (hit > 0) impact = Math.max(impact, Math.min(1, hit / 12));
+  if (hit > 2.5) driftCrash = true;
+  if (hit > 1.5 && performance.now() - lastImpactSound > 250) { lastImpactSound = performance.now(); audio.impact(Math.min(1, hit / 14)); }
+}
+
+function updateLap(dt: number) {
+  if (!track) return;
+  const q = track.query(car.x, car.z);
+  const fwd = car.vx * q.tx + car.vz * q.tz;
+  wrongWay = fwd < -3 ? wrongWay + dt : 0;
+  if (mode() !== 'attack' || state !== 'run') { prevS = q.s; return; }
+  lapTime += dt;
+  const L = track.length;
+  if (fwd > 0) sectorMask |= 1 << Math.min(3, Math.floor((q.s / L) * 4));
+  if (prevS > L * 0.75 && q.s < L * 0.25 && sectorMask === 15) {
+    lastLap = lapTime;
+    const best = bestLap === null || lapTime < bestLap;
+    if (best) { bestLap = lapTime; saveBest(lapTime); }
+    showMsg(best ? `BEST ${fmt(lapTime)}` : fmt(lapTime), 2500);
+    lapTime = 0; lapCount++; sectorMask = 1;
+  }
+  prevS = q.s;
+}
+
+// ---------- frame ----------
+let headX = 0, headPitch = 0, shakeT = 0, dist = 0, roll = 0, pitch = 0;
+let hudT = 0;
+let last = performance.now();
+const camWorld = new THREE.Vector3();
+const noise = (t: number) => Math.sin(t * 1.7) * 0.5 + Math.sin(t * 3.9 + 1.3) * 0.3 + Math.sin(t * 8.3 + 0.4) * 0.2;
+
+function frame(now: number) {
+  const dt = Math.min(0.1, (now - last) / 1000);
+  last = now;
+  frameCounter++;
+  quality.frame(dt, state !== 'menu');
+
+  if (input.pauseRequested) { input.pauseRequested = false; openMenu(); }
+  if (input.viewRequested) { input.viewRequested = false; setView(view === 'cockpit' ? 'chase' : 'cockpit'); }
+  if (input.resetRequested) {
+    input.resetRequested = false;
+    if (state !== 'menu') respawn();
+  }
+
+  if (state !== 'menu') {
+    input.update(dt, Math.abs(car.speed) * 3.6);
+    if (state === 'countdown') {
+      const before = Math.ceil(countdown);
+      countdown -= dt;
+      const after = Math.ceil(countdown);
+      if (after !== before && after > 0) showMsg(String(after), 900);
+      if (countdown <= 0) { state = 'run'; showMsg('GO!', 900); }
+    }
+    // 固定ステップで積分 (フレームレートに依存しない挙動)
+    physAcc = Math.min(physAcc + dt, 0.1);
+    while (physAcc >= PHYS_DT) { stepPhysics(); physAcc -= PHYS_DT; }
+    updateLap(dt);
+    // 海に落ちたら少し待って道路へ戻す
+    waterT = gnd.water ? waterT + dt : 0;
+    if (waterT > 0.6) { respawn(); showMsg('海に落ちました', 1200, true); }
+    dist += Math.abs(car.speed) * dt;
+    if (mode() === 'drift' && state === 'run') {
+      const onRoad = gnd.onRoad;
+      let ev = driftCrash ? drift.fail('CRASH') : drift.update(dt, car.beta, Math.abs(car.speed) * 3.6, onRoad);
+      driftCrash = false;
+      if (ev?.type === 'bank') {
+        showMsg(`+${ev.points}${ev.combo > 1 ? `  COMBO ×${drift.multiplier.toFixed(1)}` : ''}`, 1600, false, true);
+        if (drift.total > bestDrift) { bestDrift = drift.total; saveBestDrift(bestDrift); }
+      } else if (ev?.type === 'fail') showMsg(ev.reason === 'OFF' ? 'コース外' : ev.reason === 'SPIN' ? 'スピン' : 'クラッシュ', 1200, true);
+      else if (ev?.type === 'switch') showMsg(`切り返し +${ev.points}`, 700, false, true);
+      ev = null;
+    } else driftCrash = false;
+    audio.update({
+      rpm: car.rpm,
+      throttle: state === 'countdown' ? input.throttle : car.gear === -1 ? input.brake : input.throttle,
+      load: car.load, boost: car.boost, speed: car.speed, slip: car.slip,
+      offroad: gnd.onRoad ? 0 : 1,
+      gear: car.gear, limiter: car.limiter, shifting: car.shifting,
+    });
+  }
+
+  // 車の姿勢: 路面の高さと傾き (坂・バンク) に合わせる
+  stage.ground(car.x, car.z, gndView);
+  carY = gndView.y;
+  {
+    const fxh = -Math.sin(car.heading), fzh = -Math.cos(car.heading);
+    const sF = gndView.gx * fxh + gndView.gz * fzh, sR = gndView.gx * -fzh + gndView.gz * fxh;
+    const k = Math.min(1, dt * 12);
+    groundPitch += (Math.atan(sF) - groundPitch) * k;
+    groundRoll += (Math.atan(sR) - groundRoll) * k;
+  }
+  carRoot.position.set(car.x, carY, car.z);
+  carRoot.rotation.set(groundPitch, car.heading, groundRoll);
+
+  // 頭の動き (加速度で振られる) + 路面振動
+  const offroad = gndView.onRoad ? 0 : 1;
+  shakeT += dt * (6 + Math.abs(car.speed) * 0.6);
+  const amp = (0.0012 + Math.abs(car.speed) * 0.00003) * (1 + offroad * 7);
+  const sx = noise(shakeT) * amp * 0.6, sy = noise(shakeT * 1.31 + 9) * amp;
+  impact *= Math.exp(-dt * 6);
+  const tx = THREE.MathUtils.clamp(-car.latAcc * 0.0055, -0.07, 0.07);
+  const tp = THREE.MathUtils.clamp(car.longAcc * 0.0028, -0.04, 0.03);
+  headX += (tx - headX) * Math.min(1, dt * 5);
+  headPitch += (tp - headPitch) * Math.min(1, dt * 5);
+  // 車体のロール・ピッチ (サスペンションの動き。GT系の固めの足: 1G で約1.5°)
+  roll += (THREE.MathUtils.clamp(car.latAcc * 0.0027, -0.04, 0.04) - roll) * Math.min(1, dt * 7);
+  pitch += (THREE.MathUtils.clamp(car.longAcc * 0.0016, -0.025, 0.02) - pitch) * Math.min(1, dt * 7);
+  chassis.rotation.set(pitch, 0, roll);
+  body.update(dt, car.vf, car.delta);
+  body.setLights(settings.tod === 'night', state === 'run' && car.gear !== -1 ? input.brake : 0);
+
+  if (view === 'cockpit') {
+    camera.position.set(EYE.x + headX + sx, EYE.y + sy + impact * 0.03 * Math.sin(now * 0.05), EYE.z - headPitch * 1.2);
+    camera.rotation.set(BASE_PITCH + input.lookPitch + headPitch + sy * 0.6 + impact * 0.04, input.lookYaw + sx * 0.5, -headX * 0.25);
+  } else {
+    // 車外: 少し遅れて車の後ろへ回り込む。ドラッグで周囲を見回せる
+    const want = car.heading + input.lookYaw;
+    chaseYaw += Math.atan2(Math.sin(want - chaseYaw), Math.cos(want - chaseYaw)) * Math.min(1, dt * 3.5);
+    const bx = Math.sin(chaseYaw), bz = Math.cos(chaseYaw), D = 5.8;
+    const cx = car.x + bx * D, cz = car.z + bz * D;
+    // 坂の下から見上げても地面に潜らないように
+    const floor = stage.ground(cx, cz, gndCam).y + 0.5;
+    camera.position.set(cx, Math.max(floor, carY + THREE.MathUtils.clamp(1.7 - input.lookPitch * 3, 0.5, 4.5)), cz);
+    camera.lookAt(car.x - bx * 1.2, carY + 0.8, car.z - bz * 1.2);
+  }
+  // 車内: ハンドルは実舵角 × ステアリングギア比 (ロック to ロック 約1.5回転)、針、ペダル、手足
+  cockpit.update({
+    dt, wheelAngle: THREE.MathUtils.clamp(car.delta * 9, -4.7, 4.7),
+    throttle: state === 'run' || state === 'countdown' ? input.throttle : 0,
+    brake: state === 'run' ? input.brake : 0,
+    gear: car.gear, rpm: car.rpm, boost: car.boost, kmh: Math.abs(car.speed) * 3.6, headX,
+  });
+
+  // HUD (10Hz)
+  hudT += dt;
+  if (hudT > 0.1) {
+    hudT = 0;
+    $('speed').textContent = `${car.gear === -1 ? 'R' : car.gear === 0 ? 'N' : car.gear}  ${Math.round(Math.abs(car.speed) * 3.6)} km/h`;
+    if (mode() === 'attack') {
+      $('lapinfo').innerHTML = `LAP ${lapCount}<div class="big">${fmt(lapTime)}</div>LAST ${fmt(lastLap)} ／ BEST ${fmt(bestLap)}`;
+      cockpit.drawInfo([`TIME ATTACK  LAP ${lapCount}`, fmt(lapTime)]);
+    } else if (mode() === 'drift') {
+      $('lapinfo').innerHTML = `DRIFT SCORE<div class="big">${drift.total.toLocaleString()}</div>BEST ${bestDrift.toLocaleString()}`;
+      cockpit.drawInfo(['DRIFT SCORE', drift.total.toLocaleString()]);
+    } else {
+      $('lapinfo').textContent = gndView.road;
+      cockpit.drawInfo(['FREE DRIVE  ODO', `${(dist / 1000).toFixed(1)} km`]);
+    }
+    $('drift').innerHTML = mode() === 'drift' && drift.active
+      ? `<div class="chain">+${Math.round(drift.chain).toLocaleString()}</div><div class="sub">${Math.round(drift.angle)}° ・ ×${drift.multiplier.toFixed(1)}</div>` : '';
+    if (wrongWay > 1.5 && msgTimer <= 0) showMsg('逆走しています', 300, true);
+    $('dbg').textContent = `${Math.round(quality.lastFps)}fps ${quality.current.label}${quality.auto ? '(自動)' : ''} ${quality.refreshHz}Hz`;
+  }
+  if (msgTimer > 0) { msgTimer -= dt; if (msgTimer <= 0) $('msg').textContent = ''; }
+
+  // ヘッドライト
+  const fx = -Math.sin(car.heading), fz = -Math.cos(car.heading);
+  world.headlight.position.set(car.x + fx * 2.32, carY + 0.66, car.z + fz * 2.32);   // ノーズの少し前 (車体の内側を照らさない)
+  world.headlight.target.position.set(car.x + fx * 30, carY + Math.tan(groundPitch) * 30, car.z + fz * 30);
+  world.headlight.target.updateMatrixWorld();
+
+  // ---- 描画 ----
+  carRoot.updateMatrixWorld(true);
+  camera.updateMatrixWorld(true);
+  camera.getWorldPosition(camWorld);
+  world.update(carRoot.position, fx, fz, camWorld);
+  if (minimap && frameCounter % 2 === 0) minimap.draw(car.x, car.z, car.heading, car.speed);
+  if (tier.shadows) renderer.shadowMap.needsUpdate = true;
+
+  // ミラー: 視界に入っている時だけ、ティアの間隔で描く
+  if (view === 'cockpit' && frameCounter % tier.mirrorEvery === 0 && mirrorVisible()) {
+    updateMirrorCamera();
+    mirrorCam.updateMatrixWorld(true);
+    cockpit.mirrorAssembly.visible = false; // 車内も映すが、ミラー自身は除く
+    renderer.setRenderTarget(mirrorRT);
+    renderer.render(world.scene, mirrorCam);
+    renderer.setRenderTarget(null);
+    cockpit.mirrorAssembly.visible = true;
+  }
+  renderer.render(world.scene, camera);
+}
+
+// ---------- boot ----------
+car.assist = ASSIST_VALUE[settings.assist];
+car.driftAssist = DRIFT_ASSIST_VALUE[settings.assist];
+applyTod();
+cockpit.head.visible = false;
+resetCar();
+$('loading').style.display = 'none';
+syncSeg();
+QualityManager.calibrate().then((hz) => {
+  quality.refreshHz = hz;
+  quality.setMode(settings.quality);
+  resize();
+  last = performance.now();
+  renderer.setAnimationLoop(frame);
+});
+
+// デバッグ/テスト用
+(window as unknown as { __game: unknown }).__game = { car, audio, drift, track, stage, scenery, settings, quality, input, cockpit, body, camera, setView, renderer, get state() { return state; } };

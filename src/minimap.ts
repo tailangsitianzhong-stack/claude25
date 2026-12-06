@@ -1,0 +1,84 @@
+/**
+ * ミニマップ (街のステージ): 地形と道路を一度だけ画像に描いておき、
+ * 毎フレームは車の位置を中心に「進行方向が上」に回して切り出す。
+ */
+import type { TownStage } from './stage/town/index';
+import { Ground } from './stage/terrain';
+
+const MPP = 3;   // 下絵の 1 px = 3 m
+
+const ROAD_COLOR: Record<string, string> = {
+  expressway: '#5a63d8', avenue: '#ff8a5c', coast: '#4fc3e8', touge: '#ff5c8a', 'touge-wide': '#ffb547', link: '#c9d2dc',
+  arterial: '#f2f2f2', collector: '#e6e6e6', local: '#cfcfcf',
+};
+
+export class Minimap {
+  private base: HTMLCanvasElement;
+  private ctx: CanvasRenderingContext2D;
+  private size = 0;
+  private x0: number; private z0: number;
+
+  constructor(private canvas: HTMLCanvasElement, stage: TownStage) {
+    const hf = stage.terrain.hf, kind = stage.terrain.kind;
+    this.x0 = hf.x0; this.z0 = hf.z0;
+    const W = Math.ceil(((hf.nx - 1) * hf.step) / MPP), H = Math.ceil(((hf.nz - 1) * hf.step) / MPP);
+    this.base = document.createElement('canvas');
+    this.base.width = W; this.base.height = H;
+    const g = this.base.getContext('2d')!;
+    const img = g.createImageData(W, H);
+    for (let py = 0; py < H; py++) for (let px = 0; px < W; px++) {
+      const x = hf.x0 + px * MPP, z = hf.z0 + py * MPP;
+      const i = Math.min(hf.nx - 1, Math.round((x - hf.x0) / hf.step)), j = Math.min(hf.nz - 1, Math.round((z - hf.z0) / hf.step));
+      const k = j * hf.nx + i, h = hf.h[k];
+      let r: number, gg: number, b: number;
+      const kd = kind[k];
+      if (kd === Ground.Sea || h < -0.2) { r = 28; gg = 66; b = 92; }
+      else if (kd === Ground.Lot) { r = 92; gg = 92; b = 88; }
+      else if (kd === Ground.Sand) { r = 120; gg = 112; b = 86; }
+      else if (kd === Ground.River) { r = 40; gg = 90; b = 110; }
+      else { const t = Math.min(1, Math.max(0, h / 160)); r = 44 + 30 * t; gg = 66 + 14 * t; b = 42 + 22 * t; }
+      const o = (py * W + px) * 4; img.data[o] = r; img.data[o + 1] = gg; img.data[o + 2] = b; img.data[o + 3] = 255;
+    }
+    g.putImageData(img, 0, 0);
+    g.lineCap = 'round'; g.lineJoin = 'round';
+    const order = [...stage.net.roads].sort((a, b) => a.rank - b.rank);
+    for (const r of order) {
+      g.strokeStyle = ROAD_COLOR[r.type] ?? '#ccc';
+      g.lineWidth = Math.max(1.6, (r.hw * 2) / MPP);
+      g.beginPath();
+      for (let i = 0; i < r.n; i++) { const X = (r.x[i] - hf.x0) / MPP, Y = (r.z[i] - hf.z0) / MPP; if (i) g.lineTo(X, Y); else g.moveTo(X, Y); }
+      g.stroke();
+    }
+    this.ctx = canvas.getContext('2d')!;
+  }
+
+  draw(x: number, z: number, heading: number, speed: number) {
+    const c = this.canvas, dpr = Math.min(2, devicePixelRatio || 1), css = c.clientWidth;
+    if (!css) return;
+    const px = Math.round(css * dpr);
+    if (px !== this.size) { c.width = c.height = px; this.size = px; }
+    const g = this.ctx, R = px / 2;
+    // 速いほど広く (半径 180 m → 420 m)
+    const metersR = 180 + Math.min(1, Math.abs(speed) / 40) * 240, s = R / metersR * MPP;
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.clearRect(0, 0, px, px);
+    g.save();
+    g.beginPath(); g.arc(R, R, R - 1, 0, Math.PI * 2); g.clip();
+    g.fillStyle = '#14202a'; g.fillRect(0, 0, px, px);
+    g.translate(R, R);
+    g.rotate(heading);           // 進行方向が上
+    g.scale(s, s);
+    g.translate(-(x - this.x0) / MPP, -(z - this.z0) / MPP);
+    g.imageSmoothingEnabled = true;
+    g.drawImage(this.base, 0, 0);
+    g.restore();
+    // 自車
+    g.fillStyle = '#fff'; g.strokeStyle = 'rgba(0,0,0,.6)'; g.lineWidth = 1.5 * dpr;
+    g.beginPath(); g.moveTo(R, R - 7 * dpr); g.lineTo(R + 5 * dpr, R + 6 * dpr); g.lineTo(R, R + 3 * dpr); g.lineTo(R - 5 * dpr, R + 6 * dpr); g.closePath(); g.fill(); g.stroke();
+    // 北
+    const nx = Math.sin(-heading) * -(R - 9 * dpr), ny = -Math.cos(-heading) * (R - 9 * dpr);
+    g.fillStyle = '#ff6b4a'; g.font = `700 ${10 * dpr}px sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText('N', R + nx, R + ny);
+    g.strokeStyle = 'rgba(255,255,255,.35)'; g.lineWidth = 1 * dpr; g.beginPath(); g.arc(R, R, R - 1, 0, Math.PI * 2); g.stroke();
+  }
+}

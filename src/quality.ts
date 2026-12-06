@@ -19,16 +19,20 @@ export interface Tier {
   mirrorW: number;      // ミラー描画幅 (高さは自動)
   mirrorEvery: number;  // 何フレームに1回ミラーを描くか
   trees: number;
+  /** 街のステージ: 描画距離 / 細かい地形の範囲 / 区画線・ガードレールの範囲 [m] */
+  drawDist: number;
+  nearDist: number;
+  detailDist: number;
   label: string;
 }
 
 export const TIERS: Tier[] = [
-  { pixelRatio: 0.75, shadows: false, shadowSize: 512, softShadows: false, mirrorW: 160, mirrorEvery: 4, trees: 150, label: '最低' },
-  { pixelRatio: 1.0, shadows: false, shadowSize: 512, softShadows: false, mirrorW: 192, mirrorEvery: 3, trees: 300, label: '低' },
-  { pixelRatio: 1.25, shadows: false, shadowSize: 1024, softShadows: false, mirrorW: 256, mirrorEvery: 2, trees: 500, label: '中-' },
-  { pixelRatio: 1.5, shadows: true, shadowSize: 1024, softShadows: false, mirrorW: 256, mirrorEvery: 2, trees: 700, label: '中' },
-  { pixelRatio: 2.0, shadows: true, shadowSize: 1024, softShadows: false, mirrorW: 384, mirrorEvery: 1, trees: 1000, label: '高-' },
-  { pixelRatio: 2.0, shadows: true, shadowSize: 2048, softShadows: true, mirrorW: 512, mirrorEvery: 1, trees: 1300, label: '高' },
+  { pixelRatio: 0.75, shadows: false, shadowSize: 512, softShadows: false, mirrorW: 160, mirrorEvery: 4, trees: 150, drawDist: 600, nearDist: 200, detailDist: 220, label: '最低' },
+  { pixelRatio: 1.0, shadows: false, shadowSize: 512, softShadows: false, mirrorW: 192, mirrorEvery: 3, trees: 300, drawDist: 750, nearDist: 250, detailDist: 280, label: '低' },
+  { pixelRatio: 1.25, shadows: false, shadowSize: 1024, softShadows: false, mirrorW: 256, mirrorEvery: 2, trees: 500, drawDist: 900, nearDist: 300, detailDist: 340, label: '中-' },
+  { pixelRatio: 1.5, shadows: true, shadowSize: 1024, softShadows: false, mirrorW: 256, mirrorEvery: 2, trees: 700, drawDist: 1100, nearDist: 350, detailDist: 400, label: '中' },
+  { pixelRatio: 2.0, shadows: true, shadowSize: 1024, softShadows: false, mirrorW: 384, mirrorEvery: 1, trees: 1000, drawDist: 1300, nearDist: 400, detailDist: 450, label: '高-' },
+  { pixelRatio: 2.0, shadows: true, shadowSize: 2048, softShadows: true, mirrorW: 512, mirrorEvery: 1, trees: 1300, drawDist: 1500, nearDist: 450, detailDist: 520, label: '高' },
 ];
 
 export type QualityKey = 'auto' | 'low' | 'medium' | 'high';

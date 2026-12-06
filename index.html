@@ -24,6 +24,12 @@
   #drift { position:absolute; top:max(118px,calc(env(safe-area-inset-top) + 108px)); left:0; right:0; text-align:center; font-variant-numeric:tabular-nums; }
   #drift .chain { font-size:min(9vw,48px); font-weight:800; color:#ffd24a; }
   #drift .sub { font-size:16px; font-weight:700; opacity:.9; }
+  #minimap { position:absolute; display:none; left:max(10px,env(safe-area-inset-left)); top:calc(max(8px,env(safe-area-inset-top)) + 18px);
+    width:min(30vh,132px); height:min(30vh,132px); border-radius:50%; box-shadow:0 2px 10px rgba(0,0,0,.45); }
+  body.town #minimap { display:block; }
+  body.town .seg[data-key="mode"] button[data-v="attack"] { display:none; }
+  #loading { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; flex-direction:column; gap:10px; background:#05080e; color:#fff; z-index:30; font-size:16px; letter-spacing:.06em; }
+  #loading small { opacity:.55; font-size:12px; }
   #speed { position:absolute; bottom:max(10px,env(safe-area-inset-bottom)); left:50%; transform:translateX(-50%); font-size:20px; font-weight:700; font-variant-numeric:tabular-nums; opacity:.85; }
 
   #touch { position:fixed; inset:0; pointer-events:none; display:none; }
@@ -72,6 +78,7 @@
 
 <div id="hud">
   <div class="dbg" id="dbg"></div>
+  <canvas id="minimap"></canvas>
   <div class="top" id="lapinfo"></div>
   <div id="drift"></div>
   <div id="msg"></div>
@@ -107,6 +114,11 @@
   <div class="card">
     <h1>COCKPIT DRIVE</h1>
     <p class="sub">一人称・車内視点ドライブ</p>
+    <div class="row"><label>ステージ</label>
+      <div class="seg" data-key="stage">
+        <button data-v="town">潮見 (街・峠・高速)</button>
+        <button data-v="circuit">サーキット</button>
+      </div></div>
     <div class="row"><label>モード</label>
       <div class="seg" data-key="mode">
         <button data-v="free">フリードライブ</button>
@@ -135,6 +147,7 @@
   </div>
 </div>
 <div id="rotate">📱 横向きにしてください</div>
+<div id="loading">ステージを読み込んでいます…<small>地形を生成中 (数秒かかることがあります)</small></div>
 <script type="module" src="/src/main.ts"></script>
 </body>
 </html>

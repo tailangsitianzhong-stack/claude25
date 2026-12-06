@@ -1,0 +1,72 @@
+/** 潮見ステージ (物理側): 道路網 + 地形 + 壁。描画は scene.ts */
+import type { Car } from '../../car';
+import { SCALE } from '../scale';
+import { RoadNetwork } from '../roads';
+import { buildTerrain, Ground, type Terrain } from '../terrain';
+import { BOUNDS, buildTownLayout, type TownLayout } from './layout';
+import type { GroundInfo, Pose, Stage } from '../stage';
+
+const GROUND_MU: Record<number, [number, number]> = {
+  [Ground.Grass]: [0.7, 2.5], [Ground.Sand]: [0.55, 4.5], [Ground.Lot]: [0.95, 0.3], [Ground.River]: [0.5, 6],
+  [Ground.Verge]: [0.8, 1.5], [Ground.Rock]: [0.75, 1.5], [Ground.Sea]: [0.3, 10],
+};
+
+export class TownStage implements Stage {
+  readonly kind = 'town' as const;
+  readonly layout: TownLayout;
+  readonly net: RoadNetwork;
+  readonly terrain: Terrain;
+  readonly buildMs: number;
+  private g = { gx: 0, gz: 0 };
+
+  constructor() {
+    const t0 = Date.now();
+    this.layout = buildTownLayout();
+    this.net = new RoadNetwork(this.layout.roads, BOUNDS);
+    this.terrain = buildTerrain(this.layout, this.net);
+    this.net.buildWalls((x, z) => this.terrain.hf.sample(x, z));
+    this.buildMs = Date.now() - t0;
+  }
+
+  ground(x: number, z: number, out: GroundInfo) {
+    const hit = this.net.query(x, z, SCALE.verge);
+    if (hit) {
+      const tx = hit.tx, tz = hit.tz;
+      out.y = hit.h;
+      out.gx = hit.grade * tx - hit.bank * tz;
+      out.gz = hit.grade * tz + hit.bank * tx;
+      out.onRoad = hit.edge <= 0.1;
+      out.mu = out.onRoad ? 1.1 : 0.8; out.rolling = out.onRoad ? 0 : 1.5;
+      out.water = false; out.road = hit.road.name;
+      return out;
+    }
+    const hf = this.terrain.hf;
+    out.y = hf.sample(x, z);
+    hf.gradient(x, z, this.g); out.gx = this.g.gx; out.gz = this.g.gz;
+    const i = Math.round((x - hf.x0) / hf.step), j = Math.round((z - hf.z0) / hf.step);
+    const k = Math.min(hf.nx - 1, Math.max(0, i)) + Math.min(hf.nz - 1, Math.max(0, j)) * hf.nx;
+    const [mu, rolling] = GROUND_MU[this.terrain.kind[k]] ?? GROUND_MU[Ground.Grass];
+    out.mu = mu; out.rolling = rolling; out.onRoad = false;
+    out.water = out.y < -0.4; out.road = '';
+    return out;
+  }
+
+  collide(car: Car) {
+    let hit = 0;
+    this.net.wallsAt(car.x, car.z, (w) => { hit = Math.max(hit, car.collideSegment(w.ax, w.az, w.bx, w.bz)); });
+    return hit;
+  }
+
+  start(): Pose { const s = this.layout.start; return this.respawn(s.x, s.z, s.heading); }
+
+  respawn(x: number, z: number, heading: number): Pose {
+    const nr = this.net.nearest(x, z), r = nr.r, i = Math.min(nr.i, r.n - 2), t = nr.t;
+    const cx = r.x[i] + (r.x[i + 1] - r.x[i]) * t, cz = r.z[i] + (r.z[i + 1] - r.z[i]) * t;
+    let dx = r.tx[i], dz = r.tz[i];
+    const fx = -Math.sin(heading), fz = -Math.cos(heading);
+    if (dx * fx + dz * fz < 0) { dx = -dx; dz = -dz; }
+    // 左側通行: 進行方向の左端の車線へ
+    const s = r.sec, off = s.median / 2 + s.innerShoulder + (s.lanesPerSide - 0.5) * s.laneWidth;
+    return { x: cx + dz * off, z: cz - dx * off, heading: Math.atan2(-dx, -dz) };
+  }
+}

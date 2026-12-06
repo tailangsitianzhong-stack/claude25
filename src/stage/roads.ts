@@ -1,0 +1,353 @@
+/**
+ * 道路ネットワーク: 中心線 + 縦断 (標高) + 断面 + 種別 で道路を表し、
+ * 空間グリッドで「この位置はどの道路の上か」を素早く引く。
+ * 交差点では順位 (rank) の高い道路の路面に、低い道路の高さを合わせる。
+ * three.js に依存しない (物理・検査ツールからも使う)。
+ */
+import { SCALE, SECTIONS, sectionWidth, type RoadType, type Section } from './scale';
+import { clamp, movingAverage, segProject, sstep, type P2 } from './geom';
+
+export interface RoadDef { id: string; name: string; type: RoadType; pts: P2[]; hs: number[] }
+
+export class Road {
+  readonly sec: Section;
+  /** 舗装の半幅 */
+  readonly hw: number;
+  readonly rank: number;
+  readonly n: number;
+  readonly x: Float64Array; readonly z: Float64Array;
+  readonly h: Float64Array;
+  /** 横断勾配 dh/d(右向き offset)。カーブの外側が高い */
+  readonly bank: Float64Array;
+  readonly tx: Float64Array; readonly tz: Float64Array;
+  readonly s: Float64Array;
+  readonly length: number;
+
+  constructor(readonly def: RoadDef, readonly index: number) {
+    this.sec = SECTIONS[def.type];
+    this.hw = sectionWidth(this.sec) / 2;
+    this.rank = this.sec.rank;
+    const n = (this.n = def.pts.length);
+    this.x = new Float64Array(n); this.z = new Float64Array(n); this.h = new Float64Array(n);
+    this.bank = new Float64Array(n); this.tx = new Float64Array(n); this.tz = new Float64Array(n); this.s = new Float64Array(n);
+    for (let i = 0; i < n; i++) { this.x[i] = def.pts[i][0]; this.z[i] = def.pts[i][1]; this.h[i] = def.hs[i]; }
+    for (let i = 0; i < n; i++) {
+      if (i) this.s[i] = this.s[i - 1] + Math.hypot(this.x[i] - this.x[i - 1], this.z[i] - this.z[i - 1]);
+      const a = Math.max(0, i - 1), b = Math.min(n - 1, i + 1);
+      const dx = this.x[b] - this.x[a], dz = this.z[b] - this.z[a], l = Math.hypot(dx, dz) || 1;
+      this.tx[i] = dx / l; this.tz[i] = dz / l;
+    }
+    this.length = this.s[n - 1];
+    this.computeBank();
+  }
+
+  get id() { return this.def.id; }
+  get name() { return this.def.name; }
+  get type() { return this.def.type; }
+
+  /** カーブの曲率と設計速度から片勾配 (バンク) を決める */
+  private computeBank() {
+    const n = this.n, v = this.sec.designSpeed / 3.6, raw: number[] = [];
+    for (let i = 0; i < n; i++) {
+      const a = Math.max(0, i - 2), b = Math.min(n - 1, i + 2);
+      const ds = this.s[b] - this.s[a];
+      if (ds <= 0 || this.sec.maxBank === 0) { raw.push(0); continue; }
+      // 右向き (−tz, tx) への接線の変化 = 右カーブなら +
+      const kR = ((this.tx[b] - this.tx[a]) * -this.tz[i] + (this.tz[b] - this.tz[a]) * this.tx[i]) / ds;
+      const e = Math.min(this.sec.maxBank, (v * v * Math.abs(kR)) / 9.81 * 0.5);
+      raw.push(-Math.sign(kR) * e);
+    }
+    const st = this.length / Math.max(1, n - 1);
+    const sm = movingAverage(raw, Math.max(1, Math.round(15 / st)));
+    for (let i = 0; i < n; i++) this.bank[i] = sm[i];
+  }
+
+  /** 区間 i (i..i+1) の位置 t、横位置 off における路面の高さ */
+  surfaceH(i: number, t: number, off: number) {
+    const j = Math.min(i + 1, this.n - 1);
+    const hc = this.h[i] + (this.h[j] - this.h[i]) * t;
+    const b = this.bank[i] + (this.bank[j] - this.bank[i]) * t;
+    return hc + b * clamp(off, -this.hw, this.hw);
+  }
+}
+
+export interface RoadHit {
+  road: Road;
+  i: number; t: number;
+  /** 中心線からの横位置 (右 +) */
+  off: number;
+  /** 舗装端からの距離 (負 = 舗装の上) */
+  edge: number;
+  s: number;
+  /** 路面の高さ */
+  h: number;
+  /** 縦断勾配 dh/ds */
+  grade: number;
+  /** 横断勾配 (舗装の上だけ) */
+  bank: number;
+  tx: number; tz: number;
+}
+
+/** 線分の集まり (ガードレール・壁) */
+export interface Wall { ax: number; az: number; bx: number; bz: number }
+export interface RailLine { road: Road; kind: 'rail' | 'barrier'; side: number; pts: { x: number; z: number; y: number }[] }
+
+const CELL = 32;
+
+/** 線分を空間グリッドに登録する CSR 形式のインデックス */
+class SegGrid {
+  readonly nx: number; readonly nz: number;
+  start!: Int32Array; items!: Int32Array;
+  constructor(readonly x0: number, readonly z0: number, x1: number, z1: number, readonly cell: number) {
+    this.nx = Math.ceil((x1 - x0) / cell); this.nz = Math.ceil((z1 - z0) / cell);
+  }
+  build(count: number, bbox: (k: number) => [number, number, number, number]) {
+    const cnt = new Int32Array(this.nx * this.nz + 1);
+    const span = (k: number) => {
+      const [a, b, c, d] = bbox(k);
+      return [Math.max(0, Math.floor((a - this.x0) / this.cell)), Math.min(this.nx - 1, Math.floor((c - this.x0) / this.cell)),
+        Math.max(0, Math.floor((b - this.z0) / this.cell)), Math.min(this.nz - 1, Math.floor((d - this.z0) / this.cell))];
+    };
+    for (let k = 0; k < count; k++) { const [i0, i1, j0, j1] = span(k); for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) cnt[j * this.nx + i + 1]++; }
+    for (let c = 0; c < this.nx * this.nz; c++) cnt[c + 1] += cnt[c];
+    this.start = cnt.slice();
+    const fill = cnt.slice();
+    this.items = new Int32Array(cnt[this.nx * this.nz]);
+    for (let k = 0; k < count; k++) { const [i0, i1, j0, j1] = span(k); for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) this.items[fill[j * this.nx + i]++] = k; }
+  }
+  cellOf(x: number, z: number) {
+    const i = Math.floor((x - this.x0) / this.cell), j = Math.floor((z - this.z0) / this.cell);
+    if (i < 0 || j < 0 || i >= this.nx || j >= this.nz) return -1;
+    return j * this.nx + i;
+  }
+}
+
+export class RoadNetwork {
+  readonly roads: Road[];
+  private grid: SegGrid;
+  /** グリッドの要素 → (道路番号, 区間番号) */
+  private segRoad!: Int32Array; private segIdx!: Int32Array;
+  rails: RailLine[] = [];
+  walls: Wall[] = [];
+  private wallGrid: SegGrid | null = null;
+  private maxHw = 0;
+
+  constructor(defs: RoadDef[], readonly bounds: { x0: number; x1: number; z0: number; z1: number }) {
+    this.roads = defs.map((d, i) => new Road(d, i));
+    this.maxHw = Math.max(...this.roads.map((r) => r.hw));
+    this.grid = new SegGrid(bounds.x0 - 64, bounds.z0 - 64, bounds.x1 + 64, bounds.z1 + 64, CELL);
+    this.buildGrid();
+    this.fadeBankAtJunctions();
+    this.conformJunctions();
+  }
+
+  private buildGrid() {
+    const sr: number[] = [], si: number[] = [];
+    for (const r of this.roads) for (let i = 0; i < r.n - 1; i++) { sr.push(r.index); si.push(i); }
+    this.segRoad = Int32Array.from(sr); this.segIdx = Int32Array.from(si);
+    this.grid.build(sr.length, (k) => {
+      const r = this.roads[sr[k]], i = si[k], m = r.hw + SCALE.verge + 2;
+      return [Math.min(r.x[i], r.x[i + 1]) - m, Math.min(r.z[i], r.z[i + 1]) - m, Math.max(r.x[i], r.x[i + 1]) + m, Math.max(r.z[i], r.z[i + 1]) + m];
+    });
+  }
+
+  /** 位置 (x,z) から半径 rad 以内の道路区間すべて */
+  forEachNear(x: number, z: number, rad: number, cb: (r: Road, i: number, t: number, d: number, side: number) => void) {
+    const g = this.grid, seen = new Set<number>();
+    const i0 = Math.floor((x - rad - g.x0) / g.cell), i1 = Math.floor((x + rad - g.x0) / g.cell);
+    const j0 = Math.floor((z - rad - g.z0) / g.cell), j1 = Math.floor((z + rad - g.z0) / g.cell);
+    for (let j = Math.max(0, j0); j <= Math.min(g.nz - 1, j1); j++) for (let i = Math.max(0, i0); i <= Math.min(g.nx - 1, i1); i++) {
+      const c = j * g.nx + i;
+      for (let p = g.start[c]; p < g.start[c + 1]; p++) {
+        const k = g.items[p];
+        if (seen.has(k)) continue; seen.add(k);
+        const r = this.roads[this.segRoad[k]], si = this.segIdx[k];
+        const pr = segProject(x, z, r.x[si], r.z[si], r.x[si + 1], r.z[si + 1]);
+        if (pr.d <= rad) cb(r, si, pr.t, pr.d, pr.side);
+      }
+    }
+  }
+
+  /**
+   * いちばん「乗っている」道路。舗装の上にいる道路が複数あれば順位の高い方、
+   * どれにも乗っていなければ舗装端がいちばん近い道路 (maxEdge まで)
+   */
+  query(x: number, z: number, maxEdge = SCALE.verge + 1.5): RoadHit | null {
+    const c = this.grid.cellOf(x, z);
+    if (c < 0) return null;
+    const g = this.grid;
+    let best = -1, bestT = 0, bestD = 0, bestSide = 1, bestScore = Infinity;
+    for (let p = g.start[c]; p < g.start[c + 1]; p++) {
+      const k = g.items[p];
+      const r = this.roads[this.segRoad[k]], si = this.segIdx[k];
+      const pr = segProject(x, z, r.x[si], r.z[si], r.x[si + 1], r.z[si + 1]);
+      const edge = pr.d - r.hw;
+      if (edge > maxEdge) continue;
+      // 舗装の上なら順位で、外なら端までの距離で選ぶ
+      const score = edge <= 0 ? -1000 - r.rank * 10 + pr.d / 100 : edge;
+      if (score < bestScore) { bestScore = score; best = k; bestT = pr.t; bestD = pr.d; bestSide = pr.side; }
+    }
+    if (best < 0) return null;
+    return this.hitOf(this.roads[this.segRoad[best]], this.segIdx[best], bestT, bestSide * bestD);
+  }
+
+  hitOf(r: Road, i: number, t: number, off: number): RoadHit {
+    const j = Math.min(i + 1, r.n - 1);
+    const ds = r.s[j] - r.s[i] || 1;
+    const onPave = Math.abs(off) <= r.hw;
+    let tx = r.tx[i] + (r.tx[j] - r.tx[i]) * t, tz = r.tz[i] + (r.tz[j] - r.tz[i]) * t;
+    const tl = Math.hypot(tx, tz) || 1; tx /= tl; tz /= tl;
+    return {
+      road: r, i, t, off, edge: Math.abs(off) - r.hw, s: r.s[i] + ds * t,
+      h: r.surfaceH(i, t, off), grade: (r.h[j] - r.h[i]) / ds,
+      bank: onPave ? r.bank[i] + (r.bank[j] - r.bank[i]) * t : 0, tx, tz,
+    };
+  }
+
+  /** 交差点の近くはバンクをなくす (交わる道路と高さを合わせるため) */
+  private fadeBankAtJunctions() {
+    for (const r of this.roads) {
+      if (r.sec.maxBank === 0) continue;
+      for (let i = 0; i < r.n; i++) {
+        let dmin = Infinity;
+        this.forEachNear(r.x[i], r.z[i], r.hw + this.maxHw + 30, (o, _k, _t, d) => { if (o !== r) dmin = Math.min(dmin, d - o.hw - r.hw); });
+        if (dmin < 30) r.bank[i] *= sstep(5, 30, dmin);
+      }
+    }
+  }
+
+  /**
+   * 交差点・合流点: 順位の低い道路は、高い道路の舗装の上ではその路面の高さに合わせ、
+   * 手前 40 m で なめらかにすりつける
+   */
+  private conformJunctions() {
+    const order = [...this.roads].sort((a, b) => b.rank - a.rank);
+    const BLEND = 40;
+    for (const r of order) {
+      const pin = new Float64Array(r.n).fill(NaN);
+      let any = false;
+      for (let i = 0; i < r.n; i++) {
+        // 覆っている道路のうち順位が最も高いもの、同じ道路なら最も近い区間
+        let best = NaN, bestRank = r.rank, bestD = Infinity;
+        this.forEachNear(r.x[i], r.z[i], this.maxHw + 1, (o, k, t, d, side) => {
+          if (o.rank < bestRank || (o.rank === bestRank && (o === r || d >= bestD)) || o.rank === r.rank || d > o.hw + 0.5) return;
+          bestRank = o.rank; bestD = d; best = o.surfaceH(k, t, side * d);
+        });
+        if (!Number.isNaN(best)) { pin[i] = best; any = true; }
+      }
+      if (!any) continue;
+      // 最寄りの固定点までの距離と、その点でのずれ
+      const near = new Float64Array(r.n).fill(Infinity), delta = new Float64Array(r.n);
+      let lastI = -1;
+      for (let i = 0; i < r.n; i++) {
+        if (!Number.isNaN(pin[i])) lastI = i;
+        if (lastI >= 0) { near[i] = r.s[i] - r.s[lastI]; delta[i] = pin[lastI] - r.h[lastI]; }
+      }
+      lastI = -1;
+      for (let i = r.n - 1; i >= 0; i--) {
+        if (!Number.isNaN(pin[i])) lastI = i;
+        if (lastI >= 0 && r.s[lastI] - r.s[i] < near[i]) { near[i] = r.s[lastI] - r.s[i]; delta[i] = pin[lastI] - r.h[lastI]; }
+      }
+      for (let i = 0; i < r.n; i++) {
+        if (!Number.isNaN(pin[i])) continue;
+        if (near[i] < BLEND) r.h[i] += delta[i] * (1 - sstep(0, BLEND, near[i]));
+      }
+      for (let i = 0; i < r.n; i++) if (!Number.isNaN(pin[i])) r.h[i] = pin[i];
+    }
+  }
+
+  /** (x,z) が自分以外の道路の舗装 (+ margin) の上か */
+  onOtherRoad(r: Road, x: number, z: number, margin: number) {
+    let hit = false;
+    this.forEachNear(x, z, this.maxHw + margin, (o, _k, _t, d) => { if (o !== r && d <= o.hw + margin) hit = true; });
+    return hit;
+  }
+
+  /**
+   * ガードレールと壁を作る。heightAt は地形の高さ (路肩の外が落ちているかの判定に使う)
+   */
+  buildWalls(heightAt: (x: number, z: number) => number) {
+    this.rails = []; this.walls = [];
+    const runs = (ok: boolean[], minLen: number) => {
+      // 短い切れ目は埋め、短い区間は消す
+      const out = ok.slice();
+      for (const want of [false, true]) {
+        let i = 0;
+        while (i < out.length) {
+          if (out[i] !== want) { i++; continue; }
+          let j = i; while (j < out.length && out[j] === want) j++;
+          if (j - i < minLen && i > 0 && j < out.length) for (let k = i; k < j; k++) out[k] = !want;
+          i = j;
+        }
+      }
+      return out;
+    };
+    for (const r of this.roads) {
+      const sec = r.sec;
+      if (sec.rails !== 'none') {
+        for (const side of [-1, 1]) {
+          const off = side * (r.hw + SCALE.guardrail.offset);
+          const want: boolean[] = [];
+          for (let i = 0; i < r.n; i++) {
+            const px = r.x[i] - r.tz[i] * off, pz = r.z[i] + r.tx[i] * off;
+            if (this.onOtherRoad(r, px, pz, 3)) { want.push(false); continue; }
+            if (sec.rails === 'both') { want.push(true); continue; }
+            const ox = r.x[i] - r.tz[i] * side * (r.hw + 8), oz = r.z[i] + r.tx[i] * side * (r.hw + 8);
+            want.push(r.surfaceH(i, 0, off) - heightAt(ox, oz) > 2.0);
+          }
+          const st = r.length / Math.max(1, r.n - 1);
+          const ok = runs(want, Math.max(2, Math.round(12 / st)));
+          let cur: RailLine | null = null;
+          for (let i = 0; i < r.n; i++) {
+            if (!ok[i]) { cur = null; continue; }
+            if (!cur) { cur = { road: r, kind: 'rail', side, pts: [] }; this.rails.push(cur); }
+            cur.pts.push({ x: r.x[i] - r.tz[i] * off, z: r.z[i] + r.tx[i] * off, y: r.surfaceH(i, 0, off) });
+          }
+        }
+      }
+      if (sec.median > 0 && r.type === 'expressway') {
+        let cur: RailLine | null = null;
+        for (let i = 0; i < r.n; i++) {
+          if (this.onOtherRoad(r, r.x[i], r.z[i], 6)) { cur = null; continue; }
+          if (!cur) { cur = { road: r, kind: 'barrier', side: 0, pts: [] }; this.rails.push(cur); }
+          cur.pts.push({ x: r.x[i], z: r.z[i], y: r.surfaceH(i, 0, 0) });
+        }
+      }
+    }
+    this.rails = this.rails.filter((l) => l.pts.length >= 2);
+    for (const l of this.rails) for (let k = 1; k < l.pts.length; k++) this.walls.push({ ax: l.pts[k - 1].x, az: l.pts[k - 1].z, bx: l.pts[k].x, bz: l.pts[k].z });
+    // 道路の行き止まり (地図の端) と地図の外周
+    const b = this.bounds;
+    this.walls.push({ ax: b.x0, az: b.z0, bx: b.x1, bz: b.z0 }, { ax: b.x1, az: b.z0, bx: b.x1, bz: b.z1 }, { ax: b.x1, az: b.z1, bx: b.x0, bz: b.z1 }, { ax: b.x0, az: b.z1, bx: b.x0, bz: b.z0 });
+    for (const r of this.roads) for (const end of [0, r.n - 1]) {
+      const x = r.x[end], z = r.z[end];
+      if (Math.min(x - b.x0, b.x1 - x, z - b.z0, b.z1 - z) > 60) continue;
+      const w = r.hw + 1, nx = -r.tz[end], nz = r.tx[end];
+      this.walls.push({ ax: x - nx * w, az: z - nz * w, bx: x + nx * w, bz: z + nz * w });
+    }
+    this.wallGrid = new SegGrid(this.grid.x0, this.grid.z0, b.x1 + 64, b.z1 + 64, 16);
+    this.wallGrid.build(this.walls.length, (k) => {
+      const w = this.walls[k], m = 4;
+      return [Math.min(w.ax, w.bx) - m, Math.min(w.az, w.bz) - m, Math.max(w.ax, w.bx) + m, Math.max(w.az, w.bz) + m];
+    });
+  }
+
+  /** 位置の近くの壁 (車の大きさ程度の範囲) */
+  wallsAt(x: number, z: number, cb: (w: Wall) => void) {
+    const g = this.wallGrid; if (!g) return;
+    const c = g.cellOf(x, z); if (c < 0) return;
+    for (let p = g.start[c]; p < g.start[c + 1]; p++) cb(this.walls[g.items[p]]);
+  }
+
+  /** 復帰用: いちばん近い道路の中心線上の点 (遠くても探す) */
+  nearest(x: number, z: number) {
+    for (const rad of [40, 160, 600]) {
+      let best: { r: Road; i: number; t: number; d: number } | null = null;
+      this.forEachNear(x, z, rad, (r, i, t, d) => { if (!best || d < best.d) best = { r, i, t, d }; });
+      if (best) return best as { r: Road; i: number; t: number; d: number };
+    }
+    let best = { r: this.roads[0], i: 0, t: 0, d: Infinity };
+    for (const r of this.roads) for (let i = 0; i < r.n; i++) { const d = Math.hypot(r.x[i] - x, r.z[i] - z); if (d < best.d) best = { r, i, t: 0, d }; }
+    return best;
+  }
+}

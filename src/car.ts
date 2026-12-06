@@ -28,6 +28,9 @@ export interface CarInput {
 export interface Surface {
   mu: number;       // 路面摩擦係数 (舗装 1.1)
   rolling: number;  // 追加転がり抵抗 [m/s^2]
+  /** 路面の勾配 dh/dx, dh/dz (坂・バンク)。省略 = 平坦 */
+  gx?: number;
+  gz?: number;
 }
 
 export const HALF_WIDTH = 0.9;
@@ -180,6 +183,11 @@ export class Car {
     let omega = this.omega;
     const mu = surf.mu;
     const sgnV = vf >= 0 ? 1 : -1;
+    // 坂: 重力の進行方向・横方向の成分 (登りで減速、バンクで低い側へ) と、法線方向の荷重 (cos)
+    const sgx = surf.gx ?? 0, sgz = surf.gz ?? 0;
+    const slopeF = sgx * fx + sgz * fz, slopeR = sgx * rx + sgz * rz;
+    const cosN = 1 / Math.sqrt(1 + sgx * sgx + sgz * sgz);
+    const gF = -G * slopeF * cosN, gL = -G * slopeR * cosN;
 
     // ---------- ステアリング ----------
     const target = inp.steer;
@@ -250,7 +258,7 @@ export class Car {
     // ---------- 荷重 ----------
     // 前後・左右とも、サスペンションの遅れ (ばね+ダンパー) を通した加速度で荷重移動させる。
     // アクセルを抜く/ブレーキ → 少し遅れてノーズが沈み、揺り戻しで一瞬リアが軽くなる (切り返しのきっかけ)
-    const W = MASS * G;
+    const W = MASS * G * cosN;
     let Nf = W * CG_REAR / WHEELBASE - MASS * this.pitchA * CG_HEIGHT / WHEELBASE;
     Nf = clamp(Nf, W * 0.2, W * 0.8);
     const Nr = W - Nf;
@@ -382,7 +390,7 @@ export class Car {
     const cd = Math.cos(delta), sd = Math.sin(delta);
 
     // ---------- 運動方程式 ----------
-    const FxActive = FxR + Fdf * cd - Fyf * sd;         // 駆動 + 舵角による抵抗
+    const FxActive = FxR + Fdf * cd - Fyf * sd + MASS * gF;   // 駆動 + 舵角による抵抗 + 坂
     const resist = Bf + Br + (C_RR * W + surf.rolling * MASS) + AERO * vf * vf;
     const FyBody = Fyf * cd + Fyr + Fdf * sd;           // 前輪駆動は切った方向へ横力も出す
     const yawTorque = CG_FRONT * (Fyf * cd + Fdf * sd) - CG_REAR * Fyr;
@@ -390,8 +398,8 @@ export class Car {
     // 旧座標系の成分で積分し、旧座標系でワールド速度に戻す (座標系の回転は次ステップの射影で自然に入る)
     let vfN = vf + (FxActive / MASS) * dt;
     const dv = (resist / MASS) * dt;                     // 抵抗は速度の符号を反転させない
-    if (Math.abs(vfN) <= dv && Math.abs(FxR + Fdf) < resist) vfN = 0; else vfN -= Math.sign(vfN || sgnV) * dv;
-    let vlN = vl + (FyBody / MASS) * dt;
+    if (Math.abs(vfN) <= dv && Math.abs(FxR + Fdf + MASS * gF) < resist) vfN = 0; else vfN -= Math.sign(vfN || sgnV) * dv;
+    let vlN = vl + (FyBody / MASS + gL) * dt;
     let omegaN = omega + (yawTorque / IZ) * dt;
 
     // 低速はキネマティックへブレンド (バック時も)
@@ -444,7 +452,7 @@ export class Car {
     this.z += this.vz * dt;
 
     // ---------- テレメトリ / サスペンション ----------
-    const axNow = clamp((vfN - vf) / dt, -15, 15);       // 乗員が感じる前後G
+    const axNow = clamp((vfN - vf) / dt - gF, -15, 15);  // 乗員が感じる前後G (重力ぶんを除いたタイヤの力 → 荷重移動にも使う)
     this.ax += (axNow - this.ax) * Math.min(1, dt * 10);
     this.longAcc = this.ax;
     this.latAcc += (FyBody / MASS - this.latAcc) * Math.min(1, dt * 10);
@@ -483,8 +491,42 @@ export class Car {
       if (p > pen) { pen = p; px = ox; pz = oz; side = Math.sign(off); }
     }
     if (pen <= 0) return 0;
-    // 内向き法線
-    const n1 = -side * nx, n2 = -side * nz;
+    return this.contact(pen, px, pz, -side * nx, -side * nz);
+  }
+
+  /**
+   * 線分の壁 (ガードレール等) との衝突。車の中心がある側を「こちら側」とし、
+   * 線分の範囲で反対側へはみ出した角を押し戻す。戻り値: 衝突速度 [m/s]
+   */
+  collideSegment(ax: number, az: number, bx: number, bz: number) {
+    const dx = bx - ax, dz = bz - az, L2 = dx * dx + dz * dz;
+    if (L2 < 1e-6) return 0;
+    const L = Math.sqrt(L2);
+    // 中心が線分の延長上で遠い・壁から遠いなら何もしない
+    const tc = ((this.x - ax) * dx + (this.z - az) * dz) / L2;
+    if (tc < -0.6 || tc > 1.6) return 0;
+    let nx = -dz / L, nz = dx / L;
+    const dc = (this.x - ax) * nx + (this.z - az) * nz;
+    if (Math.abs(dc) > 3.2) return 0;
+    if (dc < 0) { nx = -nx; nz = -nz; }
+    const sh = Math.sin(this.heading), ch = Math.cos(this.heading);
+    const fx = -sh, fz = -ch, rx = ch, rz = -sh;
+    let pen = 0, px = 0, pz = 0;
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+      const ox = rx * sx * HALF_WIDTH + fx * sz * HALF_LENGTH;
+      const oz = rz * sx * HALF_WIDTH + fz * sz * HALF_LENGTH;
+      const cx = this.x + ox, cz = this.z + oz;
+      const t = ((cx - ax) * dx + (cz - az) * dz) / L2;
+      if (t < 0 || t > 1) continue;
+      const d = (cx - ax) * nx + (cz - az) * nz;
+      if (d < 0 && -d > pen) { pen = -d; px = ox; pz = oz; }
+    }
+    if (pen <= 0) return 0;
+    return this.contact(pen, px, pz, nx, nz);
+  }
+
+  /** 角 (px,pz: 車の中心からの位置) が法線 (n1,n2) 向きに pen だけ食い込んだ接触の撃力 */
+  private contact(pen: number, px: number, pz: number, n1: number, n2: number) {
     this.x += n1 * pen; this.z += n2 * pen;
 
     // 接触点速度 (ワールドの角速度 ωy = -omega)

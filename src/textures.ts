@@ -103,3 +103,31 @@ export function checkerBanner(aniso: number) {
   ctx.fillText('START / GOAL', 256, 33);
   return finish(c, aniso, false);
 }
+
+/** 区画線なしの舗装 (UV はメートル単位で繰り返す) */
+export function roadTexture(aniso: number) {
+  const W = 256;
+  const { c, ctx } = makeCanvas(W, W);
+  const rnd = mulberry32(17);
+  noise(ctx, W, W, [70, 71, 74], 30, rnd);
+  for (let i = 0; i < 10; i++) {
+    ctx.fillStyle = `rgba(0,0,0,${0.04 + rnd() * 0.07})`;
+    ctx.fillRect(rnd() * W, rnd() * W, 16 + rnd() * 70, 6 + rnd() * 26);
+  }
+  const t = finish(c, aniso, true);
+  return t;
+}
+
+/** 地面の細かい模様 (白っぽい灰色。頂点色に掛けて使う) */
+export function groundDetailTexture(aniso: number) {
+  const W = 256;
+  const { c, ctx } = makeCanvas(W, W);
+  const rnd = mulberry32(31);
+  noise(ctx, W, W, [222, 222, 222], 46, rnd);
+  for (let i = 0; i < 120; i++) {
+    const v = 150 + rnd() * 90;
+    ctx.fillStyle = `rgba(${v},${v},${v},0.16)`;
+    ctx.beginPath(); ctx.arc(rnd() * W, rnd() * W, 4 + rnd() * 22, 0, 6.3); ctx.fill();
+  }
+  return finish(c, aniso, true);
+}
