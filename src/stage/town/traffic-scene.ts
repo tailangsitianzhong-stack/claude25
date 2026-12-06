@@ -1,137 +1,138 @@
 /**
- * ほかの車の描画。車種ごとに 車体 (塗装は instanceColor、ガラス・タイヤは頂点色) と
- * 前照灯・尾灯の板 (MeshBasic、明るさを instanceColor で) を InstancedMesh で描く (車種 4 × 3 = 12 回の描画)。
+ * ほかの車の描画。車種 × 詳細度 (近く / 中 / 遠く) ごとに InstancedMesh。
+ *  - 車体は car-model.ts で作る。塗装の色は instanceColor、灯火の明るさは インスタンスの lampOn 属性。
+ *  - タイヤは近く・中の車だけ、全車種で共通の InstancedMesh (回転と前輪の切れ角つき)。遠くは車体に焼き込み。
+ *  - 近く: カメラから 45 m 以内の近い順に 12 台、中: 120 m 以内、遠く: それより先。
  */
 import * as THREE from 'three';
-import { KIND_SIZE, type Agent, type TrafficSim } from './traffic';
+import { CAR_SPECS } from './car-types';
+import { buildCarGeometry, buildWheelGeometry, carMaterial, wheelSlots, type Lod, type WheelSlot } from './car-model';
+import type { Agent, TrafficSim } from './traffic';
 
-const MAX = 64;
-type Col = [number, number, number];
-const PAINT: Col = [1, 1, 1], GLASS: Col = [0.06, 0.07, 0.08], TIRE: Col = [0.05, 0.05, 0.05], DARK: Col = [0.16, 0.16, 0.17], CARGO: Col = [0.86, 0.87, 0.88];
+const CAP: Record<Lod, number> = { 0: 12, 1: 64, 2: 64 };
+const NEAR_D = 45, MID_D = 120;
 
-/** 底面と上面の長方形 (x0,x1,z0,z1) をつないだ六面体。前が −z */
-class Geo {
-  pos: number[] = []; col: number[] = [];
-  hexa(b: [number, number, number, number], y0: number, t: [number, number, number, number], y1: number, c: Col) {
-    const P = [
-      [b[0], y0, b[2]], [b[1], y0, b[2]], [b[1], y0, b[3]], [b[0], y0, b[3]],
-      [t[0], y1, t[2]], [t[1], y1, t[2]], [t[1], y1, t[3]], [t[0], y1, t[3]],
-    ];
-    const F = [[0, 1, 2, 3], [7, 6, 5, 4], [0, 4, 5, 1], [1, 5, 6, 2], [2, 6, 7, 3], [3, 7, 4, 0]];
-    for (const [a, b2, c2, d] of F) for (const k of [a, b2, c2, a, c2, d]) { this.pos.push(...P[k]); this.col.push(...c); }
-  }
-  box(x0: number, x1: number, y0: number, y1: number, z0: number, z1: number, c: Col) { this.hexa([x0, x1, z0, z1], y0, [x0, x1, z0, z1], y1, c); }
-  quad(x: number, y: number, z: number, w: number, h: number, facing: 1 | -1) {
-    const x0 = x - w / 2, x1 = x + w / 2, y0 = y - h / 2, y1 = y + h / 2;
-    const v = facing > 0 ? [[x0, y0], [x1, y0], [x1, y1], [x0, y0], [x1, y1], [x0, y1]] : [[x0, y0], [x1, y1], [x1, y0], [x0, y0], [x0, y1], [x1, y1]];
-    for (const [px, py] of v) { this.pos.push(px, py, z); this.col.push(1, 1, 1); }
-  }
-  build() {
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3));
-    g.setAttribute('color', new THREE.Float32BufferAttribute(this.col, 3));
-    g.computeVertexNormals();
-    return g;
-  }
-}
-
-function bodyGeo(kind: number) {
-  const [L, W] = KIND_SIZE[kind], g = new Geo(), hw = W / 2, hl = L / 2;
-  const wheels = (r: number, zf: number, zr: number) => {
-    for (const z of [zf, zr]) { g.box(-hw + 0.02, -hw + 0.28, 0, r * 2, z - r, z + r, TIRE); g.box(hw - 0.28, hw - 0.02, 0, r * 2, z - r, z + r, TIRE); }
-  };
-  if (kind === 0) {               // セダン
-    g.box(-hw, hw, 0.28, 0.78, -hl, hl, PAINT);
-    g.box(-hw + 0.05, hw - 0.05, 0.12, 0.3, -hl + 0.3, hl - 0.3, DARK);
-    g.hexa([-hw + 0.04, hw - 0.04, -0.85, 1.25], 0.78, [-hw + 0.2, hw - 0.2, -0.3, 0.85], 1.36, GLASS);
-    g.box(-hw + 0.21, hw - 0.21, 1.36, 1.43, -0.28, 0.83, PAINT);
-    wheels(0.31, -hl + 0.85, hl - 0.85);
-  } else if (kind === 1) {        // 軽 (背の高い箱)
-    g.box(-hw, hw, 0.26, 0.85, -hl, hl, PAINT);
-    g.box(-hw + 0.05, hw - 0.05, 0.12, 0.28, -hl + 0.25, hl - 0.25, DARK);
-    g.hexa([-hw + 0.03, hw - 0.03, -hl + 0.65, hl - 0.08], 0.85, [-hw + 0.1, hw - 0.1, -hl + 1.0, hl - 0.12], 1.56, GLASS);
-    g.box(-hw + 0.1, hw - 0.1, 1.56, 1.64, -hl + 1.0, hl - 0.12, PAINT);
-    wheels(0.27, -hl + 0.55, hl - 0.55);
-  } else if (kind === 2) {        // ミニバン
-    g.box(-hw, hw, 0.3, 0.92, -hl, hl, PAINT);
-    g.box(-hw + 0.05, hw - 0.05, 0.14, 0.32, -hl + 0.3, hl - 0.3, DARK);
-    g.hexa([-hw + 0.03, hw - 0.03, -hl + 1.0, hl - 0.1], 0.92, [-hw + 0.12, hw - 0.12, -hl + 1.55, hl - 0.15], 1.76, GLASS);
-    g.box(-hw + 0.12, hw - 0.12, 1.76, 1.85, -hl + 1.55, hl - 0.15, PAINT);
-    wheels(0.32, -hl + 0.9, hl - 0.85);
-  } else {                        // 小型トラック (箱車)
-    g.box(-hw + 0.05, hw - 0.05, 0.35, 0.65, -hl + 0.2, hl - 0.1, DARK);
-    g.box(-hw, hw, 0.6, 1.55, -hl, -hl + 1.75, PAINT);
-    g.hexa([-hw, hw, -hl + 0.05, -hl + 1.75], 1.55, [-hw + 0.08, hw - 0.08, -hl + 0.25, -hl + 1.75], 2.5, GLASS);
-    g.box(-hw + 0.08, hw - 0.08, 2.5, 2.6, -hl + 0.25, -hl + 1.75, PAINT);
-    g.box(-hw - 0.02, hw + 0.02, 0.75, 3.0, -hl + 1.9, hl, CARGO);
-    wheels(0.42, -hl + 1.05, hl - 1.5);
-  }
-  return g.build();
-}
-
-function lampGeo(kind: number, front: boolean) {
-  const [L, W] = KIND_SIZE[kind], g = new Geo(), hw = W / 2, hl = L / 2;
-  const y = kind === 3 ? (front ? 0.95 : 0.55) : kind === 1 ? 0.72 : 0.68;
-  const z = front ? -hl - 0.012 : hl + 0.012, w = front ? 0.34 : 0.3, h = front ? 0.14 : 0.16;
-  for (const s of [-1, 1]) g.quad(s * (hw - 0.27), y, z, w, h, front ? -1 : 1);
-  return g.build();
-}
+interface Slot { mesh: THREE.InstancedMesh; lamp: THREE.InstancedBufferAttribute; n: number }
+interface Track { heading: number; yaw: number; t: number }
 
 export class TrafficScene {
   readonly group = new THREE.Group();
-  private bodies: THREE.InstancedMesh[] = [];
-  private heads: THREE.InstancedMesh[] = [];
-  private tails: THREE.InstancedMesh[] = [];
+  private slots: Slot[][] = [];            // [車種][詳細度]
+  private wheels: THREE.InstancedMesh[] = [];
+  private wheelN = [0, 0];
+  private wheelSlots: WheelSlot[][];
   private night = false;
+  private mat = carMaterial();
+  private wheelMat = carMaterial();
+  private track = new Map<number, Track>();
   private m = new THREE.Matrix4(); private q = new THREE.Quaternion(); private e = new THREE.Euler(0, 0, 0, 'YXZ');
   private p = new THREE.Vector3(); private one = new THREE.Vector3(1, 1, 1); private c = new THREE.Color();
-  private bodyMat: THREE.MeshStandardMaterial;
+  private mw = new THREE.Matrix4(); private mt = new THREE.Matrix4(); private mr = new THREE.Matrix4(); private ms = new THREE.Matrix4();
+  private order: { a: Agent; d: number }[] = [];
 
   constructor() {
-    this.bodyMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.35, metalness: 0.25 });
-    const lampMat = new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false });
-    for (let k = 0; k < 4; k++) {
-      const b = new THREE.InstancedMesh(bodyGeo(k), this.bodyMat, MAX);
-      b.castShadow = true; b.receiveShadow = true;
-      const h = new THREE.InstancedMesh(lampGeo(k, true), lampMat, MAX), t = new THREE.InstancedMesh(lampGeo(k, false), lampMat, MAX);
-      for (const o of [b, h, t]) { o.frustumCulled = false; o.count = 0; o.instanceMatrix.setUsage(THREE.DynamicDrawUsage); this.group.add(o); }
-      // instanceColor を作っておく
-      b.setColorAt(0, this.c.set(0xffffff)); h.setColorAt(0, this.c); t.setColorAt(0, this.c);
-      this.bodies.push(b); this.heads.push(h); this.tails.push(t);
+    this.wheelSlots = CAR_SPECS.map((c) => wheelSlots(c));
+    for (const spec of CAR_SPECS) {
+      const row: Slot[] = [];
+      for (const lod of [0, 1, 2] as Lod[]) {
+        const g = buildCarGeometry(spec, lod), cap = CAP[lod];
+        const lamp = new THREE.InstancedBufferAttribute(new Float32Array(cap * 4), 4);
+        lamp.setUsage(THREE.DynamicDrawUsage);
+        g.setAttribute('lampOn', lamp);
+        const mesh = new THREE.InstancedMesh(g, this.mat, cap);
+        mesh.castShadow = lod < 2; mesh.receiveShadow = lod === 0;
+        this.prep(mesh);
+        mesh.setColorAt(0, this.c.set(0xffffff));
+        row.push({ mesh, lamp, n: 0 });
+      }
+      this.slots.push(row);
     }
+    for (const lod of [0, 1] as const) {
+      const cap = CAP[lod] * 6, w = new THREE.InstancedMesh(buildWheelGeometry(lod), this.wheelMat, cap);
+      w.castShadow = lod === 0;
+      this.prep(w);
+      this.wheels.push(w);
+    }
+  }
+
+  private prep(o: THREE.InstancedMesh) {
+    o.frustumCulled = false; o.count = 0; o.visible = false;
+    o.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.group.add(o);
   }
 
   setNight(on: boolean) { this.night = on; }
-  setEnvMap(env: THREE.Texture | null) { this.bodyMat.envMap = env; this.bodyMat.envMapIntensity = 0.6; this.bodyMat.needsUpdate = true; }
-
-  update(sim: TrafficSim | null, nowMs: number) {
-    const n = [0, 0, 0, 0];
-    const blink = Math.floor(nowMs / 400) % 2 === 0;
-    if (sim) for (const a of sim.agents) {
-      const k = a.kind;
-      if (n[k] >= MAX) continue;
-      this.pose(a);
-      const i = n[k]++;
-      this.bodies[k].setMatrixAt(i, this.m); this.heads[k].setMatrixAt(i, this.m); this.tails[k].setMatrixAt(i, this.m);
-      this.bodies[k].setColorAt(i, this.c.setHex(a.color));
-      // 前照灯: 夜は明るく、昼は消えた灯器の色。尾灯: 夜は点灯、ブレーキで明るく。止まった車はハザード
-      const hazard = a.crashT > 0 && blink;
-      if (hazard) this.heads[k].setColorAt(i, this.c.setRGB(1.0, 0.55, 0.1));
-      else if (this.night) this.heads[k].setColorAt(i, this.c.setRGB(1.6, 1.55, 1.35));
-      else this.heads[k].setColorAt(i, this.c.setRGB(0.55, 0.57, 0.6));
-      const tail = hazard ? [1.0, 0.5, 0.08] : a.brake ? [1.6, 0.08, 0.05] : this.night ? [0.75, 0.04, 0.03] : [0.32, 0.03, 0.03];
-      this.tails[k].setColorAt(i, this.c.setRGB(tail[0], tail[1], tail[2]));
-    }
-    for (let k = 0; k < 4; k++) for (const o of [this.bodies[k], this.heads[k], this.tails[k]]) {
-      o.count = n[k];
-      o.instanceMatrix.needsUpdate = true;
-      if (o.instanceColor) o.instanceColor.needsUpdate = true;
-    }
+  setEnvMap(env: THREE.Texture | null) {
+    for (const m of [this.mat, this.wheelMat]) { m.envMap = env; m.envMapIntensity = 0.7; m.needsUpdate = true; }
   }
 
-  private pose(a: Agent) {
-    this.e.set(a.pitch, a.heading, a.roll, 'YXZ');
-    this.q.setFromEuler(this.e);
-    this.m.compose(this.p.set(a.x, a.y, a.z), this.q, this.one);
+  /** cam: カメラの位置 (詳細度を決める)。vis: 見えるか (見えない車は描かない。近くの車は影のため描く) */
+  update(sim: TrafficSim | null, nowMs: number, cam?: THREE.Vector3, vis?: (x: number, y: number, z: number) => boolean) {
+    for (const row of this.slots) for (const s of row) s.n = 0;
+    this.wheelN[0] = this.wheelN[1] = 0;
+    const blink = Math.floor(nowMs / 380) % 2 === 0, t = nowMs / 1000;
+    const order = this.order; order.length = 0;
+    if (sim) for (const a of sim.agents) {
+      const d = cam ? Math.hypot(a.x - cam.x, a.y - cam.y, a.z - cam.z) : 100;
+      if (d > 30 && vis && !vis(a.x, a.y + 1, a.z)) continue;
+      order.push({ a, d });
+    }
+    order.sort((p, q) => p.d - q.d);
+    let nearN = 0;
+    const seen = new Set<number>();
+    for (const { a, d } of order) {
+      seen.add(a.id);
+      const k = a.kind, spec = CAR_SPECS[k];
+      let lod: Lod = d < NEAR_D && nearN < CAP[0] ? 0 : d < MID_D ? 1 : 2;
+      if (lod === 0) nearN++;
+      let sl = this.slots[k][lod];
+      if (sl.n >= CAP[lod]) { lod = 2; sl = this.slots[k][2]; if (sl.n >= CAP[2]) continue; }
+      const i = sl.n++;
+      // 曲がる速さ (前輪の切れ角とウインカーに使う)
+      let tr = this.track.get(a.id);
+      if (!tr) { tr = { heading: a.heading, yaw: 0, t }; this.track.set(a.id, tr); }
+      const dt = t - tr.t;
+      if (dt > 0.001) {
+        let dh = a.heading - tr.heading; dh = Math.atan2(Math.sin(dh), Math.cos(dh));
+        tr.yaw += (dh / dt - tr.yaw) * Math.min(1, dt * 6); tr.heading = a.heading; tr.t = t;
+      }
+      this.e.set(a.pitch, a.heading, a.roll, 'YXZ');
+      this.q.setFromEuler(this.e);
+      this.m.compose(this.p.set(a.x, a.y, a.z), this.q, this.one);
+      sl.mesh.setMatrixAt(i, this.m);
+      sl.mesh.setColorAt(i, this.c.setHex(a.color));
+      // 灯火: 前照灯 (夜)、尾灯 (夜 + ブレーキ)、ウインカー (曲がる所・車線変更)、止まった車はハザード
+      const hazard = a.crashT > 0;
+      const turnL = a.turn ? a.turn.move.turn === 'L' : a.next ? a.next.move.turn === 'L' && a.v < 9 : false;
+      const turnR = a.turn ? a.turn.move.turn === 'R' : a.next ? a.next.move.turn === 'R' && a.v < 9 : false;
+      const head = this.night ? 4.5 : 0;
+      const tail = (this.night ? 0.9 : 0) + (a.brake ? 2.6 : 0);
+      const ambL = blink && (hazard || turnL) ? 2.2 : 0, ambR = blink && (hazard || turnR) ? 2.2 : 0;
+      sl.lamp.setXYZW(i, head, tail, ambL, ambR);
+      // タイヤ
+      if (lod < 2) {
+        const wm = this.wheels[lod], spin = a.odo / spec.tireR;
+        const steer = Math.max(-0.55, Math.min(0.55, Math.atan((spec.wb * tr.yaw) / Math.max(2, a.v))));
+        for (const w of this.wheelSlots[k]) {
+          const j = this.wheelN[lod]++;
+          if (j >= wm.instanceMatrix.count) break;
+          const left = w.x < 0;
+          this.mt.makeTranslation(w.x, w.r, w.u - spec.L / 2);
+          this.mr.makeRotationY((w.steer ? steer : 0) + (left ? Math.PI : 0));
+          this.mw.multiplyMatrices(this.m, this.mt).multiply(this.mr);
+          this.mr.makeRotationX(left ? spin : -spin);
+          this.ms.makeScale(w.w, w.r, w.r);
+          this.mw.multiply(this.mr).multiply(this.ms);
+          wm.setMatrixAt(j, this.mw);
+        }
+      }
+    }
+    for (const id of this.track.keys()) if (!seen.has(id)) this.track.delete(id);
+    for (const row of this.slots) for (const s of row) {
+      const o = s.mesh;
+      o.count = s.n; o.visible = s.n > 0;
+      if (s.n) { o.instanceMatrix.needsUpdate = true; if (o.instanceColor) o.instanceColor.needsUpdate = true; s.lamp.needsUpdate = true; }
+    }
+    this.wheels.forEach((w, l) => { w.count = Math.min(this.wheelN[l], w.instanceMatrix.count); w.visible = w.count > 0; if (w.count) w.instanceMatrix.needsUpdate = true; });
   }
 }

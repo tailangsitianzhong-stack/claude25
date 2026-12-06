@@ -369,7 +369,7 @@ function updateTraffic(dt: number, now: number) {
     player.x = car.x; player.z = car.z; player.y = carY; player.vx = car.vx; player.vz = car.vz; player.heading = car.heading;
     town.traffic.update(dt, now / 1000, player, trafficVisible);
   }
-  trafficScene.update(town.traffic, now);
+  trafficScene.update(town.traffic, now, camWorld, trafficVisible);
 }
 
 // ---------- frame ----------

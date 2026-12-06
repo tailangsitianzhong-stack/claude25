@@ -24,6 +24,7 @@
 import { LEVEL_SEP, type Road, type RoadNetwork } from '../roads';
 import { segProject } from '../geom';
 import { signalPhase } from './signals';
+import { CAR_SPECS, type CarSpec } from './car-types';
 
 export type Turn = 'S' | 'L' | 'R';
 
@@ -41,11 +42,30 @@ export interface TNode {
   parallel: boolean;
 }
 
-export type CarKind = 0 | 1 | 2 | 3;      // 0 セダン, 1 軽, 2 ミニバン, 3 トラック
-export const KIND_SIZE: [number, number, number][] = [[4.6, 1.75, 1.45], [3.4, 1.48, 1.65], [4.75, 1.8, 1.85], [7.2, 2.2, 3.0]];
+/** 車種 = CAR_SPECS の番号 */
+export type CarKind = number;
+/** 車種ごとの 全長・全幅・全高 */
+export const KIND_SIZE: [number, number, number][] = CAR_SPECS.map((c) => [c.L, c.W, c.H]);
+/** 走らせる車種 (工程 2 では 3 車種だけ) */
+export const ENABLED_KINDS = ['kei-wagon', 'sedan', 'truck-2t'].map((id) => CAR_SPECS.findIndex((c) => c.id === id));
+/** 道路の種類 → 車種表の出やすさの区分 */
+function mixClass(t: string): keyof CarSpec['mix'] {
+  if (t === 'expressway' || t === 'link' || t === 'ramp') return 'exp';
+  if (t === 'avenue' || t === 'arterial' || t === 'collector') return 'town';
+  if (t === 'local') return 'local';
+  return 'rural';
+}
+function pickW<T>(items: T[], w: (x: T) => number, r: number) {
+  let tot = 0; for (const x of items) tot += w(x);
+  let p = r * tot;
+  for (const x of items) { p -= w(x); if (p <= 0) return x; }
+  return items[items.length - 1];
+}
 
 export interface Agent {
   id: number; kind: CarKind; color: number;
+  /** 走った距離 (タイヤの回転) */
+  odo: number;
   road: Road; dir: 1 | -1; lane: number; s: number; v: number;
   /** 横位置 (右 +)。車線変更で目標へ寄っていく */
   off: number;
@@ -68,7 +88,6 @@ export interface PlayerState { x: number; z: number; y: number; vx: number; vz: 
 
 const ROAD_V: Record<string, number> = { expressway: 92, avenue: 50, arterial: 45, collector: 40, local: 30, coast: 55, touge: 40, 'touge-wide': 50, link: 55, ramp: 50 };
 const ROAD_W: Record<string, number> = { expressway: 3, avenue: 2, arterial: 2, collector: 1.3, local: 0.5, coast: 1.4, touge: 0.25, 'touge-wide': 0.4, link: 0.9, ramp: 0.5 };
-const COLORS = [0xf2f2ef, 0xf2f2ef, 0xf2f2ef, 0xc4c7cc, 0xc4c7cc, 0x1c1d20, 0x1c1d20, 0x2b3f63, 0x8a1f24, 0x5f6b73, 0x3e5a46, 0xd9cfb6, 0x9cc3d8, 0x6d5642];
 
 const LAT_G = 0.25 * 9.81;        // カーブで許す横加速度
 const LOOK_FAN = 35;
@@ -270,6 +289,8 @@ export class TrafficSim {
   agents: Agent[] = [];
   private nextId = 1;
   private rnd: () => number;
+  /** 出す車種 (CAR_SPECS の番号) */
+  kinds: number[] = ENABLED_KINDS;
   maxAgents = 36;
   /** 交通を止める道路 (峠アタックの区間など) */
   closed = new Set<Road>();
@@ -331,10 +352,11 @@ export class TrafficSim {
     for (const n of this.g.nodes) if (Math.hypot(n.x - q.x, n.z - q.z) < n.r + 8 && Math.abs(n.y - q.y) < LEVEL_SEP) return;
     for (const ap of this.g.approachesAhead(r, dir)) if ((s - ap.stopS) * dir > -10 && (s - ap.s) * dir < 10) return;
     for (const o of this.agents) if (Math.hypot(o.x - q.x, o.z - q.z) < 30 && Math.abs(o.y - q.y) < LEVEL_SEP) return;
-    const kindR = this.rnd(), kind: CarKind = r.type === 'expressway' ? (kindR < 0.22 ? 3 : kindR < 0.4 ? 2 : 0) : kindR < 0.08 ? 3 : kindR < 0.35 ? 1 : kindR < 0.55 ? 2 : 0;
-    const vf = kind === 3 ? 0.88 : 0.92 + this.rnd() * 0.18, v0 = roadV(r) * vf;
+    const cls = mixClass(r.type), kind: CarKind = pickW(this.kinds, (k) => CAR_SPECS[k].mix[cls], this.rnd()), spec = CAR_SPECS[kind];
+    const vf = spec.vf * (0.93 + this.rnd() * 0.14), v0 = roadV(r) * vf;
+    const color = pickW(spec.paints, (p) => p[1], this.rnd())[0];
     const a: Agent = {
-      id: this.nextId++, kind, color: COLORS[Math.floor(this.rnd() * COLORS.length)],
+      id: this.nextId++, kind, color, odo: 0,
       road: r, dir, lane, s, v: Math.min(v0, this.g.vmax.get(r)![q.i]) * 0.85, off, i: q.i,
       turn: null, through: null, next: null, stopped: false, v0, vf, accel: 0, brake: 0, crashT: 0, stuckT: 0, laneT: this.rnd() * 4,
       x: q.x, y: q.y, z: q.z, heading: 0, pitch: 0, roll: 0, dead: false,
@@ -401,7 +423,7 @@ export class TrafficSim {
     }
     if (p) this.fan(a, p.x, p.z, p.heading, 2.3, Math.hypot(p.vx, p.vz), lead, p.y);
     // IDM
-    const s0 = 2.2, T = a.road.type === 'expressway' ? 1.3 : 1.2, A = a.kind === 3 ? 1.2 : 1.8, B = 2.8;
+    const s0 = 2.2, T = a.road.type === 'expressway' ? 1.3 : 1.2, A = CAR_SPECS[a.kind].accel, B = 2.8;
     const v = a.v, vw = Math.max(0.5, vWant);
     const sStar = s0 + Math.max(0, v * T + (v * (v - vLead)) / (2 * Math.sqrt(A * B)));
     let acc = A * (1 - Math.pow(v / vw, 4)) - (gap < Infinity ? A * (sStar / Math.max(0.1, gap)) ** 2 : 0);
@@ -621,6 +643,7 @@ export class TrafficSim {
   /** 位置を進める。交差点の入口・出口の切り替えもここで */
   private advance(a: Agent, dt: number) {
     const d = a.v * dt;
+    a.odo += d;
     if (a.turn) {
       const tr = a.turn;
       tr.u += d;
