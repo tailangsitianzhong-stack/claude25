@@ -632,18 +632,16 @@ for (const LAT of [0.7, 0.9]) {
     }
     if (groups.size !== 2) bad.push(`${r.id} 柱の向き ${groups.size} 方向`);
     for (const [side, iv] of groups) {
-      // 左側通行: 近づく車の左 = 進む向きから見て左の半分。どちらかの半分を 中央 (分離帯) から外の 0.5 m 手前まで覆う
+      // 線路の手前 (または向こう) の側で、車道の全幅 (分離帯をのぞく) をかんで覆う。2 本の先どうしは 0.5 m までの隙間はよい
       iv.sort((a, b) => a[0] - b[0]);
-      const lo = Math.min(...iv.map((v) => v[0])), hi = Math.max(...iv.map((v) => v[1]));
-      const half = lo >= -0.3 ? 1 : hi <= 0.3 ? -1 : 0;
-      if (!half) { bad.push(`${r.id} (${side}) 遮断かんが中央線を越える ${lo.toFixed(1)}..${hi.toFixed(1)}`); continue; }
-      let cur = half > 0 ? med + 0.3 : -(r.hw - 0.5); const end = half > 0 ? r.hw - 0.5 : -(med + 0.3);
-      // 外側の柱と分離帯の柱の かんの先どうしは 0.1 m ほど空ける (当たらないように) ので 0.2 m までの隙間はよい
-      for (const [a, b] of iv) if (a <= cur + 0.2) cur = Math.max(cur, b);
-      if (cur < end) bad.push(`${r.id} (${side}) 覆われない所 ${cur.toFixed(1)}..${end.toFixed(1)}`);
+      for (const [from, end] of [[-(r.hw - 0.5), -(med + 0.3)], [med + 0.3, r.hw - 0.5]] as const) {
+        let cur = from;
+        for (const [a, b] of iv) if (a <= cur + 0.5) cur = Math.max(cur, b);
+        if (cur < end) bad.push(`${r.id} (${side}) 覆われない所 ${cur.toFixed(1)}..${end.toFixed(1)}`);
+      }
     }
   }
-  check(`踏切 ${L.length} か所: 遮断かんが自分の側の車線を覆い、柱は線路から 3.5 m 以上`, L.length >= 10 && bad.length === 0, bad.length ? bad.slice(0, 4).join(', ') : `柱 ${L.reduce((a, l) => a + l.posts.length, 0)} 本、中央分離帯の柱 ${L.reduce((a, l) => a + l.posts.filter((p) => p.median).length, 0)} 本`);
+  check(`踏切 ${L.length} か所: 線路の手前と向こうの両側とも 遮断かんが車道の全幅を覆い、柱は線路から 3.5 m 以上`, L.length >= 10 && bad.length === 0, bad.length ? bad.slice(0, 4).join(', ') : `柱 ${L.reduce((a, l) => a + l.posts.length, 0)} 本、中央分離帯の柱 ${L.reduce((a, l) => a + l.posts.filter((p) => p.median).length, 0)} 本`);
 
   const near = (a: number, b: number, tol = 0.11) => Math.abs(a - b) <= tol;
   // 試験: 全部の踏切を 26 秒 → 警報 5 s、降下 6 s、閉、上昇 4 s、開

@@ -273,7 +273,7 @@ export function furnish(layout: TownLayout, net: RoadNetwork, terrain: Terrain):
   }
 
   // ---- 踏切 ----
-  // 両方向から来る車の左側に警報機と遮断かん (全遮断: 各方向の 入ってくる側の半分を ふさぐ)。
+  // 両方向から来る車の左側と右側に警報機と遮断かん (全遮断: 線路の手前と向こうの両側とも 道路の全幅をふさぐ)。
   // 遮断かんが 8 m を超える広い道路で 中央分離帯がある所は、分離帯にも柱を立てて 2 本でふさぐ
   const crossings: Crossing[] = [], levels: LevelCrossing[] = [], plates: PaintQuad[] = [];
   const rail = byId.get('rail');
@@ -312,7 +312,15 @@ export function furnish(layout: TownLayout, net: RoadNetwork, terrain: Terrain):
             const mid = (r.hw + med) / 2, inner = med - 0.6;
             post(edge, edge - HINGE - mid - 0.1, 1, false);
             post(inner, mid - inner - HINGE - 0.1, -1, true);
-          } else post(edge, full, 1, false);
+            // 反対側 (出ていく側) の車道にも 同じ 2 本
+            post(-edge, edge - HINGE - mid - 0.1, -1, false);
+            post(-inner, mid - inner - HINGE - 0.1, 1, true);
+          } else {
+            // 分離帯のない道路: 入ってくる側の左と、反対の (出ていく) 側の右にも柱を立て、道路の両側とも ふさぐ
+            const len = edge - HINGE - 0.12;       // 2 本のかんの先どうしが 中央線の上で ほぼつく
+            post(edge, len, 1, false);
+            post(-edge, len, -1, false);
+          }
           const sd = back + 1.6;
           lc.stop.push({ dir, s: lc.roadS - dir * sd });
           // 停止線 (入ってくる側の車線だけ)
