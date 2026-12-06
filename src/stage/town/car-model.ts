@@ -40,7 +40,8 @@ const CARGO = mat(0xdcdedf, 0.5, 0.15);
 const ALU = mat(0xb6babf, 0.35, 0.7);
 const DEST = mat(0xe08a20, 0.4, 0, 1);
 const ROOFBOX = mat(0xc9cccf, 0.5, 0.2);
-const MARKER = mat(0xd9780f, 0.3, 0.1);
+const MARKER = mat(0xd9780f, 0.3, 0.1, 2);       // 車幅灯・側方灯 (夜は尾灯と同じ番号で点く)
+const MARKER_R = mat(0xa0100f, 0.3, 0.1, 2);
 const FLOOR = mat(0x34312d, 0.85);
 const TIRE = mat(0x0f0f0f, 0.9);
 const RIM = mat(0xb8bcc2, 0.3, 0.8), RIM_DARK = mat(0x1a1b1d, 0.6, 0.2);
@@ -577,8 +578,16 @@ export function buildTrailerGeometry(c: CarSpec, lod: Lod): THREE.BufferGeometry
   }
   if (near) {
     flat(0, ly, 0.33, 0.165, PLATE_W);
-    // 横の車幅灯 (橙)
+    // 横の側方灯 (橙)
     for (let u = 1.0; u < len - 0.5; u += 2.4) for (const s of [-1, 1]) B.box(s < 0 ? -W2 - 0.025 : W2 + 0.005, s < 0 ? -W2 - 0.005 : W2 + 0.025, fl - 0.02, fl + 0.03, zt(u), zt(u + 0.07), MARKER);
+  }
+  if (lod < 2) {
+    // 上の隅の車幅灯 (前は橙、後ろは赤)
+    for (const s of [-1, 1]) for (const x of [s * (W2 - 0.22), s * (W2 - 0.55)]) {
+      B.box(x - 0.09, x + 0.09, top - 0.14, top - 0.04, zt(len), zt(len) + 0.015, MARKER_R);
+      B.box(x - 0.09, x + 0.09, top - 0.14, top - 0.04, zt(0) - 0.015, zt(0), MARKER);
+    }
+    if (!near) for (let u = 1.0; u < len - 0.5; u += 4.8) for (const s of [-1, 1]) B.box(s < 0 ? -W2 - 0.025 : W2 + 0.005, s < 0 ? -W2 - 0.005 : W2 + 0.025, fl - 0.02, fl + 0.03, zt(u), zt(u + 0.07), MARKER);
   }
   if (lod === 2) for (const w of trailerWheelSlots(c)) {
     const x0 = Math.abs(w.x) - w.w / 2, s = Math.sign(w.x);

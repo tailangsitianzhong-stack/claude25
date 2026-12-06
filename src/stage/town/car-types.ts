@@ -273,7 +273,7 @@ CAR_SPECS.push(
     belt: [[0.07, 1.62], [2.10, 1.70]], pillars: [],
     head: { y: 0.72, h: 0.18, w: 0.34, shape: 'h' }, tail: { y: 0.92, h: 0.14, w: 0.30, shape: 'h' },
     bed: { u0: 2.30, u1: 5.95, floor: 1.20, gate: 0, frameY: 0.60 },
-    trailer: { len: 13.0, floor: 1.30, top: 3.80, kingU: 4.75, kingT: 1.30, axles: [9.0, 10.3, 11.6], tireR: 0.41, tireW: 0.245, paints: [[0xdfe1e2, 3], [WHITE, 2], [0xb6babf, 1.2]] },
+    trailer: { len: 13.0, floor: 1.30, top: 3.80, kingU: 4.75, kingT: 1.30, axles: [9.0, 10.3, 11.6], tireR: 0.41, tireW: 0.245, paints: [[0xdfe1e2, 3], [WHITE, 2], [0xb6babf, 1.2], [0x2f5f9e, 0.9], [0x3a7a4c, 0.7], [0xb8392b, 0.6], [0xe3b52e, 0.5], [0x4a4f57, 0.5]] },
     paints: [[WHITE, 3], [BLUE, 1], [RED, 0.8], [0x1f3d2a, 0.6], [SILVER, 0.6], [YELLOW, 0.3]],
     accel: 0.75, vf: 0.86, mix: { exp: 0.8, town: 0.25, local: 0, rural: 0 },
     heavy: true, keepLeft: true,
