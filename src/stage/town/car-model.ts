@@ -313,6 +313,9 @@ export function buildCarGeometry(c: CarSpec, lod: Lod): THREE.BufferGeometry {
   const patch = (cx: number, cy: number, w: number, h: number, front: boolean, m: Mat, round = false, out = 0.01, depth = 0.1) => {
     const uc = surfU(cx, cy, front);
     if (uc === null) return;
+    // 板の上端が その位置の車体の高さより上に出ると、上面へ回り込む。高さに収める
+    const lim = (sh.span(clamp(uc + (front ? 0.04 : -0.04), sh.uA, sh.uB)) ?? [0, 9])[1] - 0.035, bot = cy - h / 2;
+    if (cy + h / 2 > lim) { h = Math.max(0.05, lim - bot); cy = bot + h / 2; }
     const [gx, gy] = lod === 0 ? [round ? 6 : 8, round ? 6 : 4] : lod === 1 ? [2, 1] : [1, 1];
     const ids: number[][] = [];
     for (let j = 0; j <= gy; j++) {

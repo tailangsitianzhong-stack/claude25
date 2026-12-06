@@ -46,8 +46,8 @@ export interface TNode {
 export type CarKind = number;
 /** 車種ごとの 全長・全幅・全高 */
 export const KIND_SIZE: [number, number, number][] = CAR_SPECS.map((c) => [c.L, c.W, c.H]);
-/** 走らせる車種 (工程 2 では 3 車種だけ) */
-export const ENABLED_KINDS = ['kei-wagon', 'sedan', 'truck-2t'].map((id) => CAR_SPECS.findIndex((c) => c.id === id));
+/** 走らせる車種 (すべて) */
+export const ENABLED_KINDS = CAR_SPECS.map((_, i) => i);
 /** 道路の種類 → 車種表の出やすさの区分 */
 function mixClass(t: string): keyof CarSpec['mix'] {
   if (t === 'expressway' || t === 'link' || t === 'ramp') return 'exp';
