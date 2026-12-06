@@ -7,6 +7,7 @@ import { groundDetailTexture, roadTexture } from '../../textures';
 import { SCALE } from '../scale';
 import { Ground } from '../terrain';
 import { naturalHeight } from './layout';
+import { CrossingScene } from './crossing-scene';
 import { BBuf, TownProps, addBuilding, buildingMaterial, wireSegments } from './townscape';
 import { Buf } from './buf';
 import { RoadsideScene } from './roadside-scene';
@@ -51,6 +52,7 @@ export class TownScene implements Scenery {
   private buildingMat: THREE.MeshStandardMaterial;
   private riverMat: THREE.MeshStandardMaterial;
   private props: TownProps;
+  private crossingScene: CrossingScene;
   private roadside: RoadsideScene;
   private seaNormal: THREE.Texture;
 
@@ -96,6 +98,8 @@ export class TownScene implements Scenery {
     this.buildRiver();
     this.props = new TownProps(stage.town);
     this.group.add(this.props.group);
+    this.crossingScene = new CrossingScene(stage.town.levels, stage.crossings);
+    this.group.add(this.crossingScene.group);
     this.buildSea();
     this.buildOuter();
   }
@@ -217,7 +221,7 @@ export class TownScene implements Scenery {
       if (!b) { b = { asphalt: new Buf(), line: new Buf(), misc: new Buf(), rail: new Buf() }; buckets.set(c, b); }
       return b;
     };
-    const WALK = col(0xb3aea4), WHITE = col(0xe8e8e2), YELLOW = col(0xe0a92a), VERGE = col(0x8a8578), CONC = col(0xb4b2aa), CURB = col(0xa8a69e), METAL = col(0xc9ccd0), POST = col(0x8d9196);
+    const PLATE = col(0x9d9a92), WALK = col(0xb3aea4), WHITE = col(0xe8e8e2), YELLOW = col(0xe0a92a), VERGE = col(0x8a8578), CONC = col(0xb4b2aa), CURB = col(0xa8a69e), METAL = col(0xc9ccd0), POST = col(0x8d9196);
 
     for (const r of net.roads) {
       const lift = r.rank * 0.004;     // 交差点で順位の高い道路が上に見える
@@ -293,10 +297,18 @@ export class TownScene implements Scenery {
         }
         // 大通りの中央分離帯 (縁石で囲った帯。M1 で植栽)
         if (r.type === 'avenue') {
+          // 踏切の上 (線路 + 50 cm) では切る
           const m = sec.median / 2, hc = SCALE.curb;
-          b.misc.quad(P(i, -m, hc), P(i, m, hc), P(i + 1, m, hc), P(i + 1, -m, hc), CURB);
-          b.misc.quad(P(i, -m, 0), P(i, -m, hc), P(i + 1, -m, hc), P(i + 1, -m, 0), CURB);
-          b.misc.quad(P(i, m, hc), P(i, m, 0), P(i + 1, m, 0), P(i + 1, m, hc), CURB);
+          const nearRail = (u: number) => { const q = Pu(i, u, 0); let hit = false; net.forEachNear(q[0], q[2], 10, (o, k, t, d) => { if (o.type === 'railway' && d <= o.hw + 0.5 && Math.abs(o.level(k, t) - q[1]) < 3) hit = true; }); return hit; };
+          const runs: [number, number][] = [];
+          { const n = Math.max(1, Math.ceil((s1 - s0) / 0.5)); let a = -1;
+            for (let k = 0; k <= n; k++) { const ok = !nearRail(k / n); if (ok && a < 0) a = k / n; if ((!ok || k === n) && a >= 0) { const e = ok ? 1 : (k - 0.5) / n; if (e > a) runs.push([a, e]); a = -1; } } }
+          for (const [u0, u1] of runs) {
+            b.misc.quad(Pu(i, u0, -m, hc), Pu(i, u0, m, hc), Pu(i, u1, m, hc), Pu(i, u1, -m, hc), CURB);
+            b.misc.quad(Pu(i, u0, -m, 0), Pu(i, u0, -m, hc), Pu(i, u1, -m, hc), Pu(i, u1, -m, 0), CURB);
+            b.misc.quad(Pu(i, u0, m, hc), Pu(i, u0, m, 0), Pu(i, u1, m, 0), Pu(i, u1, m, hc), CURB);
+            for (const [u, nz] of [[u0, u0 > 0], [u1, u1 < 1]] as const) if (nz) b.misc.quad(Pu(i, u, -m, 0), Pu(i, u, m, 0), Pu(i, u, m, hc), Pu(i, u, -m, hc), CURB);
+          }
         }
         // 区画線 (他の道路と重なる交差点の中では引かない)
         const onOther = net.onOtherRoad(r, mx, mz, 1);
@@ -359,6 +371,8 @@ export class TownScene implements Scenery {
       const b = bucket(q[0][0], q[0][2]);
       b.line.quad(q[0], q[1], q[2], q[3], WHITE);
     }
+    // 踏切の板 (コンクリート)
+    for (const q of this.stage.town.plates) bucket(q[0][0], q[0][2]).line.quad(q[0], q[1], q[2], q[3], PLATE);
     // 橋: 床版 (厚さ 1 m) と高欄
     const BR = SCALE.bridge;
     for (const br of this.stage.town.bridges) {
@@ -399,36 +413,67 @@ export class TownScene implements Scenery {
   /** 線路: バラスト・枕木・レール (複線)。踏切 (道路の上) ではバラストと枕木を描かない */
   private buildTrack(r: Road, bucket: (x: number, z: number) => { misc: Buf; rail: Buf }) {
     const net = this.stage.net, R = SCALE.rail, lift = r.rank * 0.004, hw = r.hw;
-    const BAL = col(0x8a8378), SLP = col(0x9b968c), STEEL = col(0x6e6a66);
+    const BAL = col(0x8a8378), SLP = col(0x9b968c), STEEL = col(0x6e6a66), GROOVE = col(0x1c1b1a);
     const P = (i: number, u: number, off: number, dy: number) => {
       const j = Math.min(i + 1, r.n - 1);
       const x = r.x[i] + (r.x[j] - r.x[i]) * u, z = r.z[i] + (r.z[j] - r.z[i]) * u;
       return [x - r.tz[i] * off, r.surfaceH(i, u, 0) + lift + dy, z + r.tx[i] * off];
     };
     const tracks = [-R.trackSpacing / 2, R.trackSpacing / 2];
+    // 道路 (歩道と踏切の板を含む) の上か
+    const onRoad = (x: number, z: number, y: number) => {
+      let hit = false;
+      net.forEachNear(x, z, 30, (o, k, t, d) => { if (!hit && o !== r && o.type !== 'railway' && Math.abs(o.level(k, t) - y) < 3 && d <= o.hw + o.sec.sidewalk + 0.3) hit = true; });
+      return hit;
+    };
+    // 区間 i を、道路の外 (バラストあり) と 踏切 (道路の上) に分ける。境目は二分法で 1 cm ほどまで詰める
+    const split = (i: number): [number, number, boolean][] => {
+      const bad = (u: number) => { for (const off of [-hw, 0, hw]) { const q = P(i, u, off, 0); if (onRoad(q[0], q[2], q[1])) return true; } return false; };
+      const L = r.s[i + 1] - r.s[i], n = Math.max(1, Math.ceil(L / 0.75)), st: boolean[] = [];
+      for (let k = 0; k <= n; k++) st.push(bad(k / n));
+      const out: [number, number, boolean][] = [];
+      let u0 = 0;
+      for (let k = 0; k < n; k++) {
+        if (st[k] === st[k + 1]) continue;
+        let ua = k / n, ub = (k + 1) / n;
+        for (let it = 0; it < 8; it++) { const um = (ua + ub) / 2; if (bad(um) === st[k]) ua = um; else ub = um; }
+        const u = (ua + ub) / 2;
+        out.push([u0, u, st[k]]); u0 = u;
+      }
+      out.push([u0, 1, st[n]]);
+      return out.filter(([p, q]) => q - p > 1e-4);
+    };
     let acc = 0;
     for (let i = 0; i < r.n - 1; i++) {
       const mx = (r.x[i] + r.x[i + 1]) / 2, mz = (r.z[i] + r.z[i + 1]) / 2, b = bucket(mx, mz);
-      const crossing = net.onOtherRoad(r, mx, mz, 0.5);
-      const top = crossing ? 0.02 : 0.22, L = r.s[i + 1] - r.s[i];
-      if (!crossing) {
-        // バラスト (台形断面)
-        b.misc.quad(P(i, 0, -hw, 0), P(i, 0, -hw + 1.2, top), P(i + 1, 0, -hw + 1.2, top), P(i + 1, 0, -hw, 0), BAL);
-        b.misc.quad(P(i, 0, -hw + 1.2, top), P(i, 0, hw - 1.2, top), P(i + 1, 0, hw - 1.2, top), P(i + 1, 0, -hw + 1.2, top), BAL);
-        b.misc.quad(P(i, 0, hw - 1.2, top), P(i, 0, hw, 0), P(i + 1, 0, hw, 0), P(i + 1, 0, hw - 1.2, top), BAL);
-        // 枕木
-        for (let s = R.sleeperSpacing - acc; s < L; s += R.sleeperSpacing) {
-          const u0 = Math.max(0, (s - 0.1) / L), u1 = Math.min(1, (s + 0.1) / L);
-          for (const t of tracks) b.rail.quad(P(i, u0, t - 1.0, top + 0.04), P(i, u0, t + 1.0, top + 0.04), P(i, u1, t + 1.0, top + 0.04), P(i, u1, t - 1.0, top + 0.04), SLP);
+      const L = r.s[i + 1] - r.s[i];
+      for (const [u0, u1, crossing] of split(i)) {
+        const top = crossing ? 0.02 : 0.22;
+        if (!crossing) {
+          // バラスト (台形断面)
+          b.misc.quad(P(i, u0, -hw, 0), P(i, u0, -hw + 1.2, top), P(i, u1, -hw + 1.2, top), P(i, u1, -hw, 0), BAL);
+          b.misc.quad(P(i, u0, -hw + 1.2, top), P(i, u0, hw - 1.2, top), P(i, u1, hw - 1.2, top), P(i, u1, -hw + 1.2, top), BAL);
+          b.misc.quad(P(i, u0, hw - 1.2, top), P(i, u0, hw, 0), P(i, u1, hw, 0), P(i, u1, hw - 1.2, top), BAL);
+          // バラストの端 (踏切の側) の切り口
+          for (const [u, crossNext] of [[u0, u0 > 0], [u1, u1 < 1]] as const) if (crossNext)
+            b.misc.quad(P(i, u, -hw + 1.2, top), P(i, u, hw - 1.2, top), P(i, u, hw - 1.2, 0), P(i, u, -hw + 1.2, 0), BAL);
+          // 枕木
+          for (let s = R.sleeperSpacing - acc; s < L; s += R.sleeperSpacing) {
+            if (s - 0.1 < u0 * L || s + 0.1 > u1 * L) continue;
+            const a0 = (s - 0.1) / L, a1 = (s + 0.1) / L;
+            for (const t of tracks) b.rail.quad(P(i, a0, t - 1.0, top + 0.04), P(i, a0, t + 1.0, top + 0.04), P(i, a1, t + 1.0, top + 0.04), P(i, a1, t - 1.0, top + 0.04), SLP);
+          }
+        }
+        // レール (踏切では板の上に 頭だけ出る)
+        for (const t of tracks) for (const g of [-R.gauge / 2, R.gauge / 2]) {
+          const o = t + g, y0 = crossing ? 0.055 : top + 0.04, y1 = crossing ? 0.07 : y0 + R.railHeight, w = 0.035;
+          b.rail.quad(P(i, u0, o - w, y1), P(i, u0, o + w, y1), P(i, u1, o + w, y1), P(i, u1, o - w, y1), STEEL);
+          if (!crossing) for (const e of [-w, w]) b.rail.quad(P(i, u0, o + e, y0), P(i, u1, o + e, y0), P(i, u1, o + e, y1), P(i, u0, o + e, y1), STEEL);
+          // 踏切: レールの内側の溝 (車輪のフランジが通る)
+          if (crossing) b.rail.quad(P(i, u0, o - Math.sign(g) * 0.04 - 0.03, 0.062), P(i, u0, o - Math.sign(g) * 0.04 + 0.03, 0.062), P(i, u1, o - Math.sign(g) * 0.04 + 0.03, 0.062), P(i, u1, o - Math.sign(g) * 0.04 - 0.03, 0.062), GROOVE);
         }
       }
       acc = (acc + L) % R.sleeperSpacing;
-      // レール
-      for (const t of tracks) for (const g of [-R.gauge / 2, R.gauge / 2]) {
-        const o = t + g, y0 = top + (crossing ? 0 : 0.04), y1 = y0 + (crossing ? 0.01 : R.railHeight), w = 0.035;
-        b.rail.quad(P(i, 0, o - w, y1), P(i, 0, o + w, y1), P(i + 1, 0, o + w, y1), P(i + 1, 0, o - w, y1), STEEL);
-        if (!crossing) for (const e of [-w, w]) b.rail.quad(P(i, 0, o + e, y0), P(i + 1, 0, o + e, y0), P(i + 1, 0, o + e, y1), P(i, 0, o + e, y1), STEEL);
-      }
     }
     // トンネルの坑口 (両端)
     for (const [i, dir] of [[0, -1], [r.n - 1, 1]] as const) {
@@ -528,6 +573,7 @@ export class TownScene implements Scenery {
   applyTod(windows: number, lamps: number) {
     this.buildingMat.emissiveIntensity = windows * 0.38;
     this.props.setNight(lamps);
+    this.crossingScene.setNight(lamps);
     this.roadside.applyTod(lamps);
   }
   /** トンネルの中の暗さ (world が日差しと空の明るさを落とす) */
@@ -548,6 +594,7 @@ export class TownScene implements Scenery {
     const D = this.detail;
     const now = performance.now();
     this.props.update(cam, now);
+    this.crossingScene.update(this.stage.crossings.time);
     this.roadside.update(now);
     this.seaNormal.offset.set(now * 0.0000021, now * 0.0000013);
     for (const c of this.chunks) {

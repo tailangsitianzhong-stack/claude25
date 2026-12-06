@@ -8,6 +8,7 @@ import { furnish, planLots, type TownData } from './blocks';
 import { padAt, padGround, planSites, type Sites } from './sites';
 import { furnishRoadside, type Roadside } from './roadside';
 import type { GroundInfo, Pose, Stage } from '../stage';
+import { CrossingSystem } from './crossings';
 import { KIND_SIZE, TrafficGraph, TrafficSim, agentBoxes, townSignalized } from './traffic';
 import { buildParking, ParkedIndex, planBusStops, type BusStop } from './parking';
 
@@ -34,6 +35,8 @@ export class TownStage implements Stage {
   readonly parked: ParkedIndex;
   /** バス停 */
   readonly busStops: BusStop[];
+  /** 踏切の動き */
+  readonly crossings: CrossingSystem;
   /** この相対速度 [m/s] を超えてぶつかった車 (game が音などに使う) */
   lastCarHit = 0;
 
@@ -54,6 +57,7 @@ export class TownStage implements Stage {
     this.busStops = planBusStops(this.net, graph, (x, z) => props.some((q) => Math.abs(q.x - x) < 1.5 && Math.abs(q.z - z) < 1.5));
     this.parked = new ParkedIndex(buildParking(this.net, graph, this.busStops));
     this.traffic.attachCurb(this.parked, this.busStops);
+    this.crossings = new CrossingSystem(this.town.levels);
     this.buildMs = Date.now() - t0;
   }
 

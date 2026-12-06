@@ -16,6 +16,7 @@ import { StanceFollower, wheelGaps } from '../src/stage/stance';
 import { padContains, padH } from '../src/stage/town/sites';
 import { KIND_SIZE, TrafficSim, agentBoxes, laneCount, type Agent } from '../src/stage/town/traffic';
 import { TougeAttack, tougeCourses } from '../src/stage/town/touge';
+import { CrossingSystem, WARN_T, LOWER_T, RAISE_T } from '../src/stage/town/crossings';
 import { CAR_SPECS, validateCarSpecs } from '../src/stage/town/car-types';
 import { buildCarGeometry, buildTrailerGeometry, buildWheelGeometry } from '../src/stage/town/car-model';
 import { buildParking, ParkedIndex, type ParkedCar } from '../src/stage/town/parking';
@@ -132,7 +133,13 @@ for (const r of net.roads) {
   // 街灯・電柱・信号・踏切の柱は舗装の上に立たない
   let onPave = 0, pw = '';
   for (const [name, list] of [['街灯', T.lamps], ['電柱', T.poles], ['信号', T.signals], ['踏切', T.crossings]] as const) for (const p of list) {
-    net.forEachNear(p.x, p.z, 20, (o, _i, _t, d) => { if (o.type !== 'railway' && d < o.hw + 0.2) { onPave++; pw = `${name} (${p.x.toFixed(0)}, ${p.z.toFixed(0)}) on ${o.id}`; } });
+    const dMin = new Map<Road, number>();
+    net.forEachNear(p.x, p.z, 20, (o, _i, _t, d) => { if (o.type !== 'railway') dMin.set(o, Math.min(dMin.get(o) ?? Infinity, d)); });
+    for (const [o, d] of dMin) {
+      // 中央分離帯の踏切の柱は 分離帯の幅の中 (縁から 0.15 m 以上内側) ならよい
+      const inMedian = 'median' in p && p.median && o === p.road && d < o.sec.median / 2 - 0.15;
+      if (d < o.hw + 0.2 && !inMedian) { onPave++; pw = `${name} (${p.x.toFixed(0)}, ${p.z.toFixed(0)}) on ${o.id}`; }
+    }
   }
   check(`柱が車道に立たない (街灯${T.lamps.length} 電柱${T.poles.length} 信号${T.signals.length} 踏切${T.crossings.length})`, onPave === 0, onPave ? `${onPave} 本 例: ${pw}` : 'すべて車道の外');
   // 橋: 水面から床版の下まで 0.5 m 以上
@@ -601,6 +608,78 @@ for (const LAT of [0.7, 0.9]) {
     if (!ta.best) res.push(`${c.id} ベストが保存されない`);
   }
   check('峠アタック: 4 コースを完走・区間 3 つ・ベスト保存', cs.length === 4 && res.length === 0, res.length ? res.join(', ') : cs.map((c) => `${c.name} ${(c.length / 1000).toFixed(2)}km ${(c.length && Math.abs(c.road.h[0])) >= 0 ? '' : ''}`).join(' / '));
+}
+
+// --- 踏切 (R1): 遮断かんが自分の側の車線を覆う、柱が線路から離れている、試験と列車で 警報→降下→閉→上昇→開 の順と時間 ---
+{
+  const L = st.town.levels, bad: string[] = [];
+  for (const lc of L) {
+    const r = lc.road, med = r.sec.median / 2, nx = -lc.tz, nz = lc.tx;
+    const groups = new Map<number, [number, number][]>();
+    for (const p of lc.posts) {
+      const th = Math.atan2(p.dx, p.dz), rx = Math.cos(th), rz = -Math.sin(th);
+      const lat = (p.x - lc.x) * nx + (p.z - lc.z) * nz;
+      const tip = lat + (rx * nx + rz * nz) * p.armSide * (p.arm + 0.36);
+      const side = Math.sign(p.dx * lc.tx + p.dz * lc.tz);
+      (groups.get(side) ?? groups.set(side, []).get(side)!).push([Math.min(lat, tip), Math.max(lat, tip)]);
+      // 線路の中心から柱まで (複線の外側のレール 約 2.4 m + 1 m 以上)
+      const dRail = Math.abs((p.x - lc.x) * -lc.rz + (p.z - lc.z) * lc.rx);
+      if (dRail < 3.5) bad.push(`${r.id} 柱が線路に近い ${dRail.toFixed(1)}m`);
+    }
+    if (groups.size !== 2) bad.push(`${r.id} 柱の向き ${groups.size} 方向`);
+    for (const [side, iv] of groups) {
+      // 左側通行: 近づく車の左 = 進む向きから見て左の半分。どちらかの半分を 中央 (分離帯) から外の 0.5 m 手前まで覆う
+      iv.sort((a, b) => a[0] - b[0]);
+      const lo = Math.min(...iv.map((v) => v[0])), hi = Math.max(...iv.map((v) => v[1]));
+      const half = lo >= -0.3 ? 1 : hi <= 0.3 ? -1 : 0;
+      if (!half) { bad.push(`${r.id} (${side}) 遮断かんが中央線を越える ${lo.toFixed(1)}..${hi.toFixed(1)}`); continue; }
+      let cur = half > 0 ? med + 0.3 : -(r.hw - 0.5); const end = half > 0 ? r.hw - 0.5 : -(med + 0.3);
+      // 外側の柱と分離帯の柱の かんの先どうしは 0.1 m ほど空ける (当たらないように) ので 0.2 m までの隙間はよい
+      for (const [a, b] of iv) if (a <= cur + 0.2) cur = Math.max(cur, b);
+      if (cur < end) bad.push(`${r.id} (${side}) 覆われない所 ${cur.toFixed(1)}..${end.toFixed(1)}`);
+    }
+  }
+  check(`踏切 ${L.length} か所: 遮断かんが自分の側の車線を覆い、柱は線路から 3.5 m 以上`, L.length >= 10 && bad.length === 0, bad.length ? bad.slice(0, 4).join(', ') : `柱 ${L.reduce((a, l) => a + l.posts.length, 0)} 本、中央分離帯の柱 ${L.reduce((a, l) => a + l.posts.filter((p) => p.median).length, 0)} 本`);
+
+  const near = (a: number, b: number, tol = 0.11) => Math.abs(a - b) <= tol;
+  // 試験: 全部の踏切を 26 秒 → 警報 5 s、降下 6 s、閉、上昇 4 s、開
+  const sys = new CrossingSystem(L);
+  sys.logOn = true;
+  for (const g of sys.gates) sys.test(g.lc.id, 26, 1);
+  for (let k = 0; k < 40 / 0.05; k++) sys.update(0.05);
+  const seqBad: string[] = [];
+  for (const g of sys.gates) {
+    const lg = sys.log.filter((e) => e.id === g.lc.id), st5 = lg.map((e) => e.state).join('>');
+    if (st5 !== 'warn>lowering>closed>raising>open') { seqBad.push(`${g.lc.id}: ${st5}`); continue; }
+    const t = lg.map((e) => e.t);
+    if (!near(t[1] - t[0], WARN_T) || !near(t[2] - t[1], LOWER_T) || !near(t[3], 26.05) || !near(t[4] - t[3], RAISE_T)) seqBad.push(`${g.lc.id}: ${t.map((v) => v.toFixed(2)).join('/')}`);
+    if (g.arm !== 0 || g.alarm) seqBad.push(`${g.lc.id}: 最後に開かない`);
+  }
+  // 列車: 20 m/s・長さ 120 m で線路を端から端まで (両方向)。どの踏切も 先頭が着く 11 秒以上前に閉じ始め (警報)、
+  // 先頭が着いた時には閉じきっている。最後尾が抜けてから 開ききる
+  const rail = st.net.roads.find((o) => o.type === 'railway');
+  for (const dir of [1, -1] as const) {
+    const s2 = new CrossingSystem(L);
+    s2.logOn = true;
+    const len = rail!.length, v = 20, Ltr = 120;
+    // 列車は線路の端 (トンネルの奥) の 600 m 先から来る (R3 の運行も トンネルの中で出す)
+    let head = dir > 0 ? -600 : len + 600;
+    const arrive = new Map<number, number>(), closedAt = new Map<number, number>();
+    for (let k = 0; k < (len + 1200 + 2 * Ltr) / v / 0.05; k++) {
+      head += dir * v * 0.05;
+      s2.update(0.05, [{ head, tail: head - dir * Ltr, dir, v }]);
+      for (const g of s2.gates) {
+        if (!arrive.has(g.lc.id) && (head - g.lc.railS) * dir >= -g.lc.half) { arrive.set(g.lc.id, s2.time); if (g.state !== 'closed') seqBad.push(`列車${dir} ${g.lc.id}: 着いた時 ${g.state} ${g.arm.toFixed(2)}`); }
+        if (g.state === 'closed' && !closedAt.has(g.lc.id)) closedAt.set(g.lc.id, s2.time);
+      }
+    }
+    for (const g of s2.gates) {
+      const lg = s2.log.filter((e) => e.id === g.lc.id).map((e) => e.state).join('>');
+      if (lg !== 'warn>lowering>closed>raising>open') seqBad.push(`列車${dir} ${g.lc.id}: ${lg}`);
+      if (g.from !== 0) seqBad.push(`列車${dir} ${g.lc.id}: 矢印が消えない`);
+    }
+  }
+  check('踏切の順と時間: 試験 (全踏切) と 列車 20 m/s の両方向で 警報 5s → 降下 6s → 閉 → 上昇 4s → 開、列車が着く前に閉じきる', seqBad.length === 0, seqBad.length ? seqBad.slice(0, 4).join(', ') : `${L.length} か所 × 3 通り すべて順どおり`);
 }
 
 console.log(failed ? `\n${failed} 件失敗` : '\nすべてOK');

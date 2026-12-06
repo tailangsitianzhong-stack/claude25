@@ -247,6 +247,36 @@ export class EngineAudio {
   resume() { void this.ctx?.resume(); }
 
   /** 車内視点ではこもらせる */
+  // ---------- 踏切の警報音 (電子音の「カン、カン」: 0.42 秒ごとに 短く減衰する音) ----------
+  private bellGain?: GainNode;
+  private bellNext = 0;
+  /** level: 0〜1 (いちばん近い 鳴っている踏切の距離から)。毎フレーム呼ぶ */
+  bell(level: number) {
+    const ctx = this.ctx;
+    if (!ctx || !this.viewFilter) return;
+    if (!this.bellGain) { this.bellGain = ctx.createGain(); this.bellGain.gain.value = 0; this.bellGain.connect(this.viewFilter); }
+    const now = ctx.currentTime;
+    this.bellGain.gain.setTargetAtTime(Math.max(0, Math.min(1, level)) * 0.32, now, 0.08);
+    if (level <= 0.002) { this.bellNext = 0; return; }
+    if (this.bellNext < now) this.bellNext = now + 0.03;
+    while (this.bellNext < now + 0.2) { this.strike(this.bellNext); this.bellNext += 0.42; }
+  }
+  private strike(t: number) {
+    const ctx = this.ctx!;
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0, t);
+    env.gain.linearRampToValueAtTime(1, t + 0.004);
+    env.gain.exponentialRampToValueAtTime(0.25, t + 0.09);
+    env.gain.exponentialRampToValueAtTime(0.001, t + 0.38);
+    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 3200;
+    env.connect(lp).connect(this.bellGain!);
+    for (const [f, type, g] of [[748, 'square', 0.5], [1496, 'triangle', 0.35], [2244, 'sine', 0.15]] as const) {
+      const o = ctx.createOscillator(); o.type = type; o.frequency.value = f;
+      const og = ctx.createGain(); og.gain.value = g;
+      o.connect(og).connect(env); o.start(t); o.stop(t + 0.4);
+    }
+  }
+
   setView(cockpit: boolean) {
     this.cabin = cockpit;
     if (!this.ctx) return;

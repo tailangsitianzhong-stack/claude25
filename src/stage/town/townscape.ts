@@ -250,17 +250,27 @@ function signalGeo() {
     { geo: bx(0.3, 0.6, 0.22, 0.25, 2.8, 0), color: 0x4c5560 },
   ]);
 }
-/** 踏切の警報機 (柱・踏切警標・赤色灯・上がった遮断かん) */
+/**
+ * 踏切の警報機の動かない所 (柱・縞・踏切警標・赤色灯の台とひさし・方向指示器の箱・非常ボタン)。
+ * 赤色灯・矢印の光・遮断機の箱と遮断かんは crossing-scene.ts (動く・光る)。
+ */
 function crossingGeo() {
   const list: Part[] = [{ geo: cyl(0.08, 0.08, 3.6, 0), color: 0x202020 }];
-  for (let k = 0; k < 6; k++) list.push({ geo: cyl(0.085, 0.085, 0.3, 0.3 + k * 0.6), color: 0xf2c21a });
-  const x1 = new THREE.BoxGeometry(1.1, 0.16, 0.04).rotateZ(0.55).translate(0, 3.15, 0.06);
-  const x2 = new THREE.BoxGeometry(1.1, 0.16, 0.04).rotateZ(-0.55).translate(0, 3.15, 0.06);
+  for (let k = 0; k < 4; k++) list.push({ geo: cyl(0.085, 0.085, 0.3, 0.15 + k * 0.6), color: 0xf2c21a });
+  const x1 = new THREE.BoxGeometry(1.1, 0.16, 0.04).rotateZ(0.55).translate(0, 3.25, 0.06);
+  const x2 = new THREE.BoxGeometry(1.1, 0.16, 0.04).rotateZ(-0.55).translate(0, 3.25, 0.06);
   list.push({ geo: x1, color: 0xf2c21a }, { geo: x2, color: 0xf2c21a });
-  const redLamp = (x: number) => new THREE.CylinderGeometry(0.13, 0.13, 0.08, 10).rotateX(Math.PI / 2).translate(x, 2.45, 0.12);
-  list.push({ geo: bx(0.9, 0.08, 0.06, 0, 2.55, 0.06), color: 0x202020 }, { geo: redLamp(-0.38), color: 0x7a1010 }, { geo: redLamp(0.38), color: 0x7a1010 });
-  list.push({ geo: bx(0.4, 0.5, 0.4, 0.5, 1.0, 0), color: 0x5a5a56 });
-  for (let k = 0; k < 7; k++) list.push({ geo: bx(0.07, 0.5, 0.07, 0.8, 1.4 + k * 0.5, 0), color: k % 2 ? 0x202020 : 0xf2c21a });
+  // 赤色灯の台 (横の腕) と、2 つの灯の黒い丸い背板とひさし
+  list.push({ geo: bx(1.0, 0.09, 0.07, 0, 2.6, 0.05), color: 0x202020 });
+  for (const x of [-0.4, 0.4]) {
+    list.push({ geo: new THREE.CylinderGeometry(0.2, 0.2, 0.04, 14).rotateX(Math.PI / 2).translate(x, 2.6, 0.1), color: 0x111111 });
+    list.push({ geo: new THREE.CylinderGeometry(0.17, 0.17, 0.14, 12, 1, true, -Math.PI / 2, Math.PI).rotateX(Math.PI / 2).translate(x, 2.6, 0.19), color: 0x161616 });
+  }
+  // 方向指示器 (列車の来る向きの矢印) の箱
+  list.push({ geo: bx(0.62, 0.22, 0.12, 0, 2.18, 0.06), color: 0x151515 });
+  // 警報音の鳴る所 (柱の上の小さな筒) と 非常ボタンの箱
+  list.push({ geo: cyl(0.1, 0.1, 0.18, 3.6), color: 0x2a2a2a });
+  list.push({ geo: bx(0.18, 0.26, 0.1, 0, 1.25, 0.11), color: 0xd8b11a }, { geo: bx(0.09, 0.09, 0.03, 0, 1.25, 0.17), color: 0xb01818 });
   return parts(list);
 }
 

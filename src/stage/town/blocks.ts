@@ -38,7 +38,21 @@ export interface Signal extends Prop { arm: number; axis: 0 | 1 }
 export type PaintQuad = [number, number, number][];
 /** 高欄は 2 m ほどの小片 (区間 k の u0..u1、左右 s)。交差する道路が橋の上を通る所は置かない */
 export interface Bridge { road: Road; i0: number; i1: number; half: number; pieces: { s: number; k: number; u0: number; u1: number }[] }
-export interface Crossing extends Prop { road: Road }
+/**
+ * 踏切の警報機 (柱)。正面 (dx,dz) は近づいてくる車の方。遮断かんは柱の機械箱から 道路の中央へ (armSide = +1: 柱の右) か
+ * 中央分離帯の柱から路肩へ (−1) 伸びる。
+ */
+export interface Crossing extends Prop { road: Road; lc: number; arm: number; armSide: 1 | -1; median: boolean }
+/** 踏切 (道路 × 線路)。tx,tz は道路の +s の向き、stop は 両方向の停止線の位置 (道路の s) */
+export interface LevelCrossing {
+  id: number; road: Road; x: number; z: number; y: number;
+  roadS: number; railS: number; tx: number; tz: number; rx: number; rz: number;
+  posts: Crossing[];
+  /** 停止線: 道路の向き dir の車が止まる s */
+  stop: { dir: 1 | -1; s: number }[];
+  /** 踏切の板の半分の長さ (道路の向き、線路の中心から) */
+  half: number;
+}
 
 export interface TownData {
   buildings: Building[];
@@ -48,6 +62,8 @@ export interface TownData {
   signals: Signal[];
   paint: PaintQuad[];
   crossings: Crossing[];  // 踏切の警報機
+  levels: LevelCrossing[];  // 踏切
+  plates: PaintQuad[];      // 踏切の板
   bridges: Bridge[];
   walls: Wall[];
 }
@@ -257,8 +273,11 @@ export function furnish(layout: TownLayout, net: RoadNetwork, terrain: Terrain):
   }
 
   // ---- 踏切 ----
-  const crossings: Crossing[] = [];
+  // 両方向から来る車の左側に警報機と遮断かん (全遮断: 各方向の 入ってくる側の半分を ふさぐ)。
+  // 遮断かんが 8 m を超える広い道路で 中央分離帯がある所は、分離帯にも柱を立てて 2 本でふさぐ
+  const crossings: Crossing[] = [], levels: LevelCrossing[] = [], plates: PaintQuad[] = [];
   const rail = byId.get('rail');
+  const HINGE = 0.3;
   if (rail) for (const r of net.roads) {
     if (r === rail) continue;
     for (let i = 0; i < r.n - 1; i++) {
@@ -270,12 +289,47 @@ export function furnish(layout: TownLayout, net: RoadNetwork, terrain: Terrain):
         const t = ((cx - ax) * vz - (cz - az) * vx) / den, u = ((cx - ax) * uz - (cz - az) * ux) / den;
         if (t < 0 || t > 1 || u < 0 || u > 1) continue;
         const X = ax + ux * t, Z = az + uz * t, tx = r.tx[i], tz = r.tz[i];
-        for (const dir of [1, -1]) {                // 両方向から来る車の左側に警報機
-          const fx = tx * dir, fz = tz * dir, lx = fz, lz = -fx, back = rail.hw + 2.2, side = r.hw + 0.9;
-          const px = X - fx * back + lx * side, pz = Z - fz * back + lz * side;
-          crossings.push({ x: px, z: pz, y: hf.sample(px, pz), dx: -fx, dz: -fz, road: r });
-          box(px, pz, 0.15);
+        const rl = Math.hypot(vx, vz), rx = vx / rl, rz = vz / rl;
+        // 線路を斜めに渡る分、道路の向きで見た線路の幅は広くなる
+        const sinA = Math.max(0.5, Math.abs(tx * rz - tz * rx));
+        const back = (rail.hw + 2.2) / sinA, half = (rail.hw - 0.4) / sinA;
+        const lc: LevelCrossing = {
+          id: levels.length, road: r, x: X, z: Z, y: hf.sample(X, Z), roadS: r.s[i] + (r.s[i + 1] - r.s[i]) * t, railS: rail.s[k] + (rail.s[k + 1] - rail.s[k]) * u,
+          tx, tz, rx, rz, posts: [], stop: [], half,
+        };
+        const med = r.sec.median / 2, edge = r.hw + 0.9;
+        for (const dir of [1, -1] as const) {
+          const fx = tx * dir, fz = tz * dir, lx = fz, lz = -fx;
+          const post = (side: number, arm: number, armSide: 1 | -1, median: boolean) => {
+            const px = X - fx * back + lx * side, pz = Z - fz * back + lz * side;
+            const c: Crossing = { x: px, z: pz, y: hf.sample(px, pz), dx: -fx, dz: -fz, road: r, lc: lc.id, arm, armSide, median };
+            crossings.push(c); lc.posts.push(c);
+            box(px, pz, median ? 0.12 : 0.15);
+          };
+          const full = edge - HINGE - Math.max(med, 0) - 0.3;
+          if (full > 8 && med > 0.5) {
+            // 路肩の柱と分離帯の柱から 1 本ずつ (真ん中で 20 cm あける)
+            const mid = (r.hw + med) / 2, inner = med - 0.6;
+            post(edge, edge - HINGE - mid - 0.1, 1, false);
+            post(inner, mid - inner - HINGE - 0.1, -1, true);
+          } else post(edge, full, 1, false);
+          const sd = back + 1.6;
+          lc.stop.push({ dir, s: lc.roadS - dir * sd });
+          // 停止線 (入ってくる側の車線だけ)
+          const inner = med + 0.1, outer = r.hw - r.sec.outerShoulder;
+          quad(X - fx * sd + lx * (inner + outer) / 2, Z - fz * sd + lz * (inner + outer) / 2, fx, fz, SCALE.stopLine.width, outer - inner);
         }
+        // 踏切の板 (線路ごと、レールの外 40 cm まで)。歩道の上もつなぐ
+        const wid = (r.hw + r.sec.sidewalk + 0.3) / sinA, nx = -rz, nz = rx;
+        for (const t of [-SCALE.rail.trackSpacing / 2, SCALE.rail.trackSpacing / 2]) {
+          const q: PaintQuad = [];
+          for (const [a, b] of [[-1, -1], [-1, 1], [1, 1], [1, -1]]) {
+            const x = X + rx * a * wid + nx * (t + b * (SCALE.rail.gauge / 2 + 0.45)), z = Z + rz * a * wid + nz * (t + b * (SCALE.rail.gauge / 2 + 0.45));
+            q.push([x, surf(x, z) - 0.026, z]);
+          }
+          plates.push(q);
+        }
+        levels.push(lc);
       }
     }
   }
@@ -308,5 +362,5 @@ export function furnish(layout: TownLayout, net: RoadNetwork, terrain: Terrain):
     }
   }
 
-  return { buildings, lamps, poles, wires, signals, paint, crossings, bridges, walls };
+  return { buildings, lamps, poles, wires, signals, paint, plates, crossings, levels, bridges, walls };
 }

@@ -282,6 +282,17 @@ $('help').innerHTML = isTouch
   ? '左: ハンドルを回す か ◀▶ボタン(メニューで切替・離すとまっすぐ戻る) ／ 右: アクセル・ブレーキ(止まって長押しでバック) ／ 画面ドラッグで見回し<br>HAND=サイドブレーキ KICK=クラッチキック(ドリフトのきっかけ) ⟲=コースに戻る 視点=車内/車外の切替'
   : 'W/↑ アクセル ・ S/↓ ブレーキ(止まって長押しでバック) ・ A D/←→ ハンドル(押し続けるほど切れる・高速ほどゆっくり) ・ Space サイドブレーキ ・ Shift/K クラッチキック(テールを出す)<br>ドラッグで見回し ・ C 視点切替(車内/車外) ・ R コースに戻る ・ Esc メニュー';
 
+// 踏切の試験: いちばん近い踏切を 30 秒「列車が来る」ことにする (メニューのボタン・T キー)
+function testCrossing() {
+  if (!town) return;
+  const n = town.crossings.nearest(car.x, car.z);
+  if (!n) return;
+  town.crossings.test(n.gate.lc.id, 30, Math.random() < 0.5 ? 1 : -1);
+  showMsg(`踏切の試験: ${Math.round(n.d)} m 先の踏切 (${n.gate.lc.road.name})`, 2500, false, true);
+}
+$('crossTest').addEventListener('click', (e) => { e.stopPropagation(); testCrossing(); void enterPlay(false); });
+window.addEventListener('keydown', (e) => { if ((e.key === 't' || e.key === 'T') && state !== 'menu') testCrossing(); });
+
 async function enterPlay(restart: boolean) {
   audio.start(); audio.resume();
   document.body.classList.add('playing');
@@ -370,6 +381,11 @@ function updateTraffic(dt: number, now: number) {
     player.x = car.x; player.z = car.z; player.y = carY; player.vx = car.vx; player.vz = car.vz; player.heading = car.heading;
     town.traffic.update(dt, now / 1000, player, trafficVisible);
   }
+  town.crossings.update(dt);
+  // 警報音: 鳴っている踏切のうち いちばん近い所 (300 m で消える)
+  let bell = 0;
+  if (state !== 'menu') for (const g of town.crossings.gates) if (g.alarm) { const d = Math.hypot(g.lc.x - car.x, g.lc.z - car.z); bell = Math.max(bell, Math.max(0, 1 - d / 300) ** 1.6); }
+  audio.bell(bell);
   trafficScene.update(town.traffic, now, camWorld, trafficVisible, town.parked);
 }
 
