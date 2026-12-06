@@ -13,6 +13,7 @@ import { mulberry32 } from '../geom';
 import type { Road, RoadNetwork } from '../roads';
 import { CAR_SPECS } from './car-types';
 import { pointAt, type TrafficGraph } from './traffic';
+import type { LevelCrossing } from './blocks';
 
 export interface ParkedCar {
   id: number; kind: number; color: number;
@@ -42,13 +43,15 @@ const BUS_L = 10.43, BUS_W = 2.485;
 const STOP_TYPES = new Set(['avenue', 'arterial', 'collector']);
 
 /** バス停 */
-export function planBusStops(net: RoadNetwork, g: TrafficGraph, avoid: (x: number, z: number) => boolean = () => false, seed = 7351): BusStop[] {
+export function planBusStops(net: RoadNetwork, g: TrafficGraph, avoid: (x: number, z: number) => boolean = () => false, seed = 7351, levels: LevelCrossing[] = []): BusStop[] {
   const rnd = mulberry32(seed), out: BusStop[] = [];
   for (const r of net.roads) {
     if (!STOP_TYPES.has(r.type) || r.sec.oneWay || r.sec.outerShoulder < 2.5 || r.sec.sidewalk < 2) continue;
     const sec = r.sec, inner = sec.median / 2 + sec.innerShoulder + sec.lanesPerSide * sec.laneWidth;
     const stops: number[] = [];
     for (const n of g.nodes) for (const a of n.approaches) if (a.road === r) stops.push(a.stopS);
+    // 踏切の前後は 停止線と同じように避ける (踏切の中心の前後 10 m に 停止線があるものとして)
+    for (const lc of levels) if (lc.road === r) stops.push(lc.roadS - 10, lc.roadS + 10);
     for (const dir of [1, -1] as const) {
       const side = -dir;           // 左側通行: +s へ進む車線は左 (off < 0)
       let s = 60 + rnd() * 160;
@@ -79,7 +82,7 @@ export function planBusStops(net: RoadNetwork, g: TrafficGraph, avoid: (x: numbe
 const FILL: Record<string, number> = { avenue: 0.5, arterial: 0.55, collector: 0.45 };
 const NODE_CLEAR = 16, STOP_CLEAR = 16, EDGE_CLEAR = 0.6;
 
-export function buildParking(net: RoadNetwork, g: TrafficGraph, busStops: BusStop[] = [], seed = 20240611): ParkedCar[] {
+export function buildParking(net: RoadNetwork, g: TrafficGraph, busStops: BusStop[] = [], seed = 20240611, levels: LevelCrossing[] = []): ParkedCar[] {
   const rnd = mulberry32(seed), out: ParkedCar[] = [];
   // 駐車に向く車 (大きい車・箱車・タクシーは少なめ)
   const wk = (k: number) => { const c = CAR_SPECS[k]; return c.mix.local * (c.id === 'truck-2t-box' ? 0.5 : c.id === 'taxi' ? 0.3 : 1); };
@@ -98,6 +101,8 @@ export function buildParking(net: RoadNetwork, g: TrafficGraph, busStops: BusSto
     // この道路の流入の停止線 (s)
     const stops: number[] = [];
     for (const n of g.nodes) for (const a of n.approaches) if (a.road === r) stops.push(a.stopS);
+    // 踏切の前後は 停止線と同じように避ける (踏切の中心の前後 10 m に 停止線があるものとして)
+    for (const lc of levels) if (lc.road === r) stops.push(lc.roadS - 10, lc.roadS + 10);
     for (const side of [-1, 1] as const) {
       // バス停の前後 (バスが寄せて止まり、また出る所)
       const busZones = busStops.filter((b) => b.road === r && -b.dir === side).map((b) => [b.s - b.dir * (BUS_L / 2 + 12), b.s + b.dir * (BUS_L / 2 + 10)].sort((p, q) => p - q));

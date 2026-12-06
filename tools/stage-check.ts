@@ -20,7 +20,7 @@ import { CrossingSystem, WARN_T, LOWER_T, RAISE_T } from '../src/stage/town/cros
 import { CAR, buildTrainGeos } from '../src/stage/town/train-model';
 import { TRAIN_LEN, TrainSystem, trackOffset, HEADWAY, DWELL, VMAX } from '../src/stage/town/trains';
 import { PLAT, FOOT, HOUSE, POLE_SPACING, WIRE_H } from '../src/stage/town/rail-side';
-import { railFrame } from '../src/stage/town/rail-profile';
+import { railFrame, railHeadY } from '../src/stage/town/rail-profile';
 import { CAR_SPECS, validateCarSpecs } from '../src/stage/town/car-types';
 import { buildCarGeometry, buildTrailerGeometry, buildWheelGeometry } from '../src/stage/town/car-model';
 import { buildParking, ParkedIndex, type ParkedCar } from '../src/stage/town/parking';
@@ -404,7 +404,7 @@ for (const LAT of [0.7, 0.9]) {
     const sim = new TrafficSim(g, seed);
     sim.maxAgents = 84;
     // 路上駐車 (発進・駐車) とバス停
-    const parked = new ParkedIndex(buildParking(net, g, st.busStops));
+    const parked = new ParkedIndex(buildParking(net, g, st.busStops, undefined, st.town.levels));
     sim.attachCurb(parked, st.busStops);
     for (const n of g.nodes) n.occupants.clear();
     const y = (net.query(px, pz, 4.5)?.h ?? 0) + 30;      // 自車は道路の上にいない扱い
@@ -450,7 +450,7 @@ for (const LAT of [0.7, 0.9]) {
       const [px, pz] = pts[q], seed = 30 + q;
       const sim = new TrafficSim(g, seed);
       sim.maxAgents = 84;
-      sim.attachCurb(new ParkedIndex(buildParking(net, g, st.busStops)), st.busStops);
+      sim.attachCurb(new ParkedIndex(buildParking(net, g, st.busStops, undefined, st.town.levels)), st.busStops);
       for (const n of g.nodes) n.occupants.clear();
       const pl = { x: px, z: pz, y: (net.query(px, pz, 4.5)?.h ?? 0) + 30, vx: 0, vz: 0, heading: 0 };
       let t = 1000;
@@ -819,7 +819,7 @@ for (const LAT of [0.7, 0.9]) {
       const lc0 = pick[q], seed = 50 + q;
       const sim = new TrafficSim(g, seed);
       sim.maxAgents = 84;
-      sim.attachCurb(new ParkedIndex(buildParking(st.net, g, st.busStops)), st.busStops);
+      sim.attachCurb(new ParkedIndex(buildParking(st.net, g, st.busStops, undefined, st.town.levels)), st.busStops);
       const cs = new CrossingSystem(levels), ts = new TrainSystem(Ls, rs.stationS);
       ts.freq = 'many'; ts.clock = 0;
       sim.attachCrossings(cs);
@@ -926,6 +926,28 @@ for (const LAT of [0.7, 0.9]) {
     st.trains.trains.length = 0; st.trainHit = null;
     check('自車と電車: 線路の上の車に 20 m/s の電車 → 強くはじかれ (5 m/s 以上)、ぶつかった踏切の手前の車道へ戻す', !!hitInfo && kick > 5 && poseOK,
       `当たり ${th.toFixed(1)} m/s、はじかれた速さ ${kick.toFixed(1)} m/s、戻す位置: ${poseTxt}`);
+  }
+  // 踏切のそばに路上駐車がない (踏切の中心から 25 m 以内)、バス停は 40 m 以内にない
+  {
+    const parkedAll = buildParking(st.net, st.traffic.g, st.busStops, undefined, st.town.levels);
+    let near = 0, nearBus = 0, minD = Infinity;
+    for (const lc of st.town.levels) {
+      for (const c of parkedAll) if (c.road === lc.road) { const d = Math.abs(c.s - lc.roadS); minD = Math.min(minD, d); if (d < 25) near++; }
+      for (const b of st.busStops) if (b.road === lc.road && Math.abs(b.s - lc.roadS) < 40) nearBus++;
+    }
+    check('踏切のそば (中心から 25 m 以内) に路上駐車がなく、バス停も 40 m 以内にない', near === 0 && nearBus === 0, `駐車 ${parkedAll.length} 台、踏切に最も近い駐車 ${minD.toFixed(0)} m`);
+  }
+  // 電車が踏切を通る時に揺れない: 線路の高さの勾配が 3.5% 以下で、台車の間 (14 m) の高さの差が 0.35 m 以下
+  {
+    let maxSlope = 0, at = 0;
+    const hs: number[] = [];
+    const cr = st.town.levels.map((l) => [l.railS - l.half, l.railS + l.half] as [number, number]);
+    // 踏切で下がる分だけを見る (もともとの線路の勾配は引く)
+    for (let sv = 0; sv <= Ls; sv += 0.5) hs.push(railHeadY(rail, cr, sv) - railHeadY(rail, [], sv));
+    for (let k = 1; k < hs.length; k++) { const sl = Math.abs(hs[k] - hs[k - 1]) / 0.5; if (sl > maxSlope) { maxSlope = sl; at = k * 0.5; } }
+    let maxPitch = 0;
+    for (let k = 0; k + 28 < hs.length; k++) maxPitch = Math.max(maxPitch, Math.abs(hs[k + 28] - hs[k]));
+    check('電車の揺れ: 踏切で下がる前後の線路の勾配が 3.5% 以下 (台車 14 m の高さの差が 0.35 m 以下)', maxSlope <= 0.035 && maxPitch <= 0.35, `最大勾配 ${(maxSlope * 100).toFixed(1)}% (s = ${at.toFixed(0)} m)、14 m の高さの差 最大 ${maxPitch.toFixed(2)} m`);
   }
   void VMAX; void WIRE_H;
 }

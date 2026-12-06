@@ -1,12 +1,12 @@
 /**
  * 線路の高さ (three.js 非依存): 踏切の上ではレールの頭が板と同じ高さ (路面 + 7 cm)、
- * 踏切の両側 TAPER m でバラストの上のレール (路面 + 0.12 + 0.04 + 0.16) へなだらかに上がる。
+ * 踏切の両側 TAPER m (10 m) でバラストの上のレール (路面 + 0.12 + 0.04 + 0.16) へなだらかに上がる。
  * 電車の車輪の高さと、線路の描画 (scene.ts) が同じ式を使う。
  */
 import { SCALE } from '../scale';
 import type { Road } from '../roads';
 
-export const TAPER = 3;
+export const TAPER = 10;
 export const BALLAST_TOP = 0.12;
 
 /** 踏切 cross ([s0,s1] の並び) からの距離で 0 (踏切の上) 〜 1 (バラストの上) */

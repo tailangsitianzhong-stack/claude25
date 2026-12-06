@@ -307,12 +307,12 @@ export class TownScene implements Scenery {
         }
         // 大通りの中央分離帯 (縁石で囲った帯。M1 で植栽)
         if (r.type === 'avenue') {
-          // 踏切の上 (線路 + 50 cm) では切る
+          // 踏切の上 (線路 + 50 cm) と、交差点 (ほかの道路の舗装の 6 m 手前まで。横断歩道の分) では切る
           const m = sec.median / 2, hc = SCALE.curb;
           const nearRail = (u: number) => { const q = Pu(i, u, 0); let hit = false; net.forEachNear(q[0], q[2], 10, (o, k, t, d) => { if (o.type === 'railway' && d <= o.hw + 0.5 && Math.abs(o.level(k, t) - q[1]) < 3) hit = true; }); return hit; };
           const runs: [number, number][] = [];
           { const n = Math.max(1, Math.ceil((s1 - s0) / 0.5)); let a = -1;
-            for (let k = 0; k <= n; k++) { const ok = !nearRail(k / n); if (ok && a < 0) a = k / n; if ((!ok || k === n) && a >= 0) { const e = ok ? 1 : (k - 0.5) / n; if (e > a) runs.push([a, e]); a = -1; } } }
+            for (let k = 0; k <= n; k++) { const ok = !nearRail(k / n) && !net.onOtherRoad(r, ...(([x, , z]) => [x, z] as [number, number])(Pu(i, k / n, 0)), 6); if (ok && a < 0) a = k / n; if ((!ok || k === n) && a >= 0) { const e = ok ? 1 : (k - 0.5) / n; if (e > a) runs.push([a, e]); a = -1; } } }
           for (const [u0, u1] of runs) {
             b.misc.quad(Pu(i, u0, -m, hc), Pu(i, u0, m, hc), Pu(i, u1, m, hc), Pu(i, u1, -m, hc), CURB);
             b.misc.quad(Pu(i, u0, -m, 0), Pu(i, u0, -m, hc), Pu(i, u1, -m, hc), Pu(i, u1, -m, 0), CURB);

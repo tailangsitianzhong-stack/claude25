@@ -67,8 +67,8 @@ export class TownStage implements Stage {
     this.traffic = new TrafficSim(graph, (Date.now() & 0xffff) + 1);
     // バス停の標柱は 街灯・電柱・信号から 1.5 m 離す
     const props = [...this.town.lamps, ...this.town.poles, ...this.town.signals];
-    this.busStops = planBusStops(this.net, graph, (x, z) => props.some((q) => Math.abs(q.x - x) < 1.5 && Math.abs(q.z - z) < 1.5));
-    this.parked = new ParkedIndex(buildParking(this.net, graph, this.busStops));
+    this.busStops = planBusStops(this.net, graph, (x, z) => props.some((q) => Math.abs(q.x - x) < 1.5 && Math.abs(q.z - z) < 1.5), undefined, this.town.levels);
+    this.parked = new ParkedIndex(buildParking(this.net, graph, this.busStops, undefined, this.town.levels));
     this.traffic.attachCurb(this.parked, this.busStops);
     this.crossings = new CrossingSystem(this.town.levels);
     this.traffic.attachCrossings(this.crossings);

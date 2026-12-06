@@ -35,7 +35,7 @@ export class CrossingScene {
       const th = Math.atan2(p.dx, p.dz), base = new THREE.Matrix4().makeRotationY(th).setPosition(p.x, p.y, p.z);
       const nSeg = Math.ceil(p.arm / SEG);
       this.posts.push({ p, g: sys.gates[lc.id], base, nSeg, i0: nBox, n: lc.posts.indexOf(p), right: [Math.cos(th), -Math.sin(th)] });
-      nBox += 2 + nSeg;        // 機械箱・おもり・縞
+      nBox += 2 + nSeg + 4;    // 機械箱・おもり・縞・取り付け金具 4
     }
     const mat = new THREE.MeshStandardMaterial({ roughness: 0.55, metalness: 0.1 });
     this.boxes = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), mat, Math.max(1, nBox));
@@ -61,6 +61,11 @@ export class CrossingScene {
     this.posts.forEach((q, k) => {
       const sd = q.p.armSide;
       this.put(this.boxes, q.i0, q, this.t.makeTranslation(sd * HINGE_X, 0.62, 0.22).multiply(this.s.makeScale(0.36, 1.0, 0.34)), BOX);
+      // 取り付け金具: 柱と機械箱をつなぐ 2 本の腕、軸の受け (遮断かんが柱から浮いて見えないように)
+      const j0 = q.i0 + 2 + q.nSeg;
+      for (const [j, y] of [[0, 0.3], [1, 0.95]] as const) this.put(this.boxes, j0 + j, q, this.t.makeTranslation(sd * 0.17, y, 0.2).multiply(this.s.makeScale(0.4, 0.14, 0.3)), WEIGHT);
+      this.put(this.boxes, j0 + 2, q, this.t.makeTranslation(sd * HINGE_X, HINGE_Y, HINGE_Z - 0.05).multiply(this.s.makeScale(0.26, 0.26, 0.22)), WEIGHT);
+      this.put(this.boxes, j0 + 3, q, this.t.makeTranslation(0, 1.0, 0.2).multiply(this.s.makeScale(0.3, 0.3, 0.3)), WEIGHT);
       for (const j of [0, 1]) {
         this.put(this.lamps, k * 2 + j, q, this.t.makeTranslation(j ? 0.4 : -0.4, 2.6, 0.13), LAMP_OFF);
         this.put(this.arrows, k * 2 + j, q, this.t.makeTranslation(j ? 0.13 : -0.13, 2.18, 0.125).multiply(this.r.makeRotationZ(j ? 0 : Math.PI)), ARROW_OFF);
@@ -97,7 +102,7 @@ export class CrossingScene {
         for (let j = 0; j < q.nSeg; j++) {
           const len = brk && j * SEG >= 1.5 ? 0.001 : Math.min(SEG, q.p.arm - j * SEG);
           // 先へ行くほど少し細く
-          const th = 0.1 - 0.03 * (j / Math.max(1, q.nSeg));
+          const th = 0.14 - 0.04 * (j / Math.max(1, q.nSeg));
           this.put(this.boxes, q.i0 + 2 + j, q, this.t.copy(hinge).multiply(this.s.makeTranslation(0, j * SEG + len / 2, 0)).multiply(this.r.makeScale(th, len, th * 0.8)), j % 2 ? BLK : YEL);
         }
       }

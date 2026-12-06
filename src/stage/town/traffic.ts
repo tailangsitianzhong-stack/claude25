@@ -355,7 +355,7 @@ export class TrafficSim {
     if (d < -0.3) return false;
     const st = g.state;
     if (st === 'lowering' || st === 'closed' || st === 'raising') return true;
-    if (st === 'warn') return a.v < 1 || d > (a.v * a.v) / (2 * 4.5) - 0.5;
+    if (st === 'warn') return a.v < 1 || d > (a.v * a.v) / (2 * 6) - 0.5;
     return this.crossingFull(a, g, a.road, a.dir);
   }
   /** 踏切の先 (反対側の停止線から 自分の長さ + 2 m) に 止まっている車がいるか */
