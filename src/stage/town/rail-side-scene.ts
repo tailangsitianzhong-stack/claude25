@@ -7,6 +7,7 @@ import { Buf } from './buf';
 import { ARM_H, FENCE, FOOT, HOUSE, PLAT, WIRE_H, type RailSide } from './rail-side';
 import { railFrame, railNominalY } from './rail-profile';
 import { SCALE } from '../scale';
+import { buildCityStation } from './city-station-scene';
 
 const c = (h: number) => new THREE.Color(h);
 const CONC = c(0xa9a8a2), CONC2 = c(0x8f8e88), YEL = c(0xe0b422), STEEL = c(0x6d7176), STEEL2 = c(0x555a5f), BASE = c(0x9a9890);
@@ -41,7 +42,22 @@ export class RailSideScene {
       b.quad(F(s, lat0, y0), F(s, lat1, y0), F(s, lat1, y1), F(s, lat0, y1), col, uv);
 
     // ---- 架線柱 ----
+    // 外側の線 (4 線の駅) の横位置。なければ 本線のまま
+    const half = SCALE.rail.trackSpacing / 2;
+    const outer = (s: number) => side.lanes ? Math.abs(side.lanes(-1, 1, s)) : half;
     for (const s of side.poles) {
+      const wl = outer(s);
+      if (wl > half + 0.7) {
+        // 門形の柱 (外側の線の外に 2 本の柱 + 梁)
+        const P = wl + 2.4;
+        for (const sd of [-1, 1]) {
+          bx(std, s - 0.18, s + 0.18, sd * P - 0.18, sd * P + 0.18, -0.4, ARM_H + 0.45, STEEL);
+        }
+        bx(std, s - 0.1, s + 0.1, -P, P, ARM_H + 0.2, ARM_H + 0.45, STEEL2);
+        bx(std, s - 0.08, s + 0.08, -P, P, ARM_H - 0.12, ARM_H + 0.0, STEEL2);
+        for (const lat of [-wl, -half, half, wl]) bx(std, s - 0.05, s + 0.05, lat - 0.05, lat + 0.05, ARM_H - 0.45, ARM_H - 0.1, STEEL2);
+        continue;
+      }
       bx(std, s - 0.3, s + 0.3, -0.3, 0.3, -0.6, 0.0, BASE);
       bx(std, s - 0.16, s + 0.16, -0.16, 0.16, 0, 3.6, STEEL);
       bx(std, s - 0.12, s + 0.12, -0.12, 0.12, 3.6, ARM_H + 0.7, STEEL);
@@ -54,15 +70,18 @@ export class RailSideScene {
     const pts: number[] = [];
     const seg = (a: number[], b: number[]) => pts.push(...a, ...b);
     const ps = side.poles;
-    for (const T of [-1, 1]) {
-      const lat0 = T * SCALE.rail.trackSpacing / 2;
+    // 線: 本線 2 本 (横位置は一定) と、外側の線 2 本 (駅のまわりだけ)
+    const lines: { lat: (s: number) => number; outer: boolean }[] = [-1, 1].map((T) => ({ lat: () => T * half, outer: false }));
+    if (side.lanes) for (const T of [-1, 1]) lines.push({ lat: (s) => T * outer(s), outer: true });
+    for (const line of lines) {
       for (let k = 0; k < ps.length - 1; k++) {
         const a = ps[k], b = ps[k + 1], n = Math.max(2, Math.round((b - a) / 5));
+        if (line.outer && Math.max(outer(a), outer(b), outer((a + b) / 2)) < half + 0.05) continue;
         let prevC: number[] | null = null, prevM: number[] | null = null;
         for (let i = 0; i <= n; i++) {
           const f = i / n, s = a + (b - a) * f;
           // 接触線は 柱ごとに左右 14 cm ふる (ジグザグ)
-          const lat = lat0 + 0.14 * ((k % 2 ? 1 : -1) * (1 - 2 * f));
+          const lat0 = line.lat(s), lat = lat0 + 0.14 * ((k % 2 ? 1 : -1) * (1 - 2 * f));
           const cw = F(s, lat, WIRE_H), mw = F(s, lat0, WIRE_H + 1.0 + 0.4 * (1 - 4 * f * (1 - f)));
           if (prevC) seg(prevC, cw);
           if (prevM) seg(prevM, mw);
@@ -78,6 +97,8 @@ export class RailSideScene {
     wireMesh.frustumCulled = false;
     this.group.add(wireMesh);
 
+    if (side.city) buildCityStation(side, F, bx, { std, glass, lamp, sign }, ground);
+    else {
     // ---- ホーム ----
     const canopy0 = S - 44, canopy1 = S + 10;
     for (const p of side.platforms) {
@@ -164,6 +185,8 @@ export class RailSideScene {
       std.quad(pl(S - 11, HOUSE.latOut), pl(S + 11, HOUSE.latOut), pl(S + 11, HOUSE.latOut - 9), pl(S - 11, HOUSE.latOut - 9), PAVE);
     }
 
+    }
+
     const stdMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0.05, side: THREE.DoubleSide });
     // ---- 柵 (B2): 柱・上の横木・下の横木 (std) と、金網 (透かし模様の板 1 枚) ----
     // 250 m ごとに分けて 遠い所は 描かない (視錐台カリング)
@@ -211,8 +234,9 @@ export class RailSideScene {
     const tex1 = textTexture((g, w, h) => {
       g.fillStyle = '#f4f6f7'; g.fillRect(0, 0, w, h); g.fillStyle = '#1f5fa8'; g.fillRect(0, 0, w, 14); g.fillRect(0, h - 14, w, 14);
       g.fillStyle = '#12202c'; g.textAlign = 'center'; g.textBaseline = 'middle';
-      g.font = '700 78px "Noto Sans JP", "Hiragino Sans", sans-serif'; g.fillText('潮 見', w / 2, h / 2 + 2);
-      g.font = '500 22px "Noto Sans JP", sans-serif'; g.fillText('しおみ', w * 0.14, h / 2 + 30); g.fillText('Shiomi', w * 0.86, h / 2 + 30);
+      const nm = side.city ?? { name: '潮見', kana: 'しおみ', roman: 'Shiomi' };
+      g.font = '700 78px "Noto Sans JP", "Hiragino Sans", sans-serif'; g.fillText([...nm.name].join(' '), w / 2, h / 2 + 2);
+      g.font = '500 22px "Noto Sans JP", sans-serif'; g.fillText(nm.kana, w * 0.14, h / 2 + 30); g.fillText(nm.roman, w * 0.86, h / 2 + 30);
     }, 512, 160);
     const signMesh = new THREE.Mesh(sign.geometry(), new THREE.MeshBasicMaterial({ map: tex1, side: THREE.DoubleSide }));
     this.group.add(signMesh);
@@ -220,7 +244,7 @@ export class RailSideScene {
       g.fillStyle = '#1f3f6e'; g.fillRect(0, 0, w, h); g.strokeStyle = '#ffffff'; g.lineWidth = 6; g.strokeRect(8, 8, w - 16, h - 16);
       g.fillStyle = '#ffffff'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = '700 84px "Noto Sans JP", "Hiragino Sans", sans-serif'; g.fillText('潮見駅', w / 2, h / 2 + 4);
     }, 512, 96);
-    this.group.add(new THREE.Mesh(sign2.geometry(), new THREE.MeshBasicMaterial({ map: tex2, side: THREE.DoubleSide })));
+    if (!side.city) this.group.add(new THREE.Mesh(sign2.geometry(), new THREE.MeshBasicMaterial({ map: tex2, side: THREE.DoubleSide })));
   }
 
   /** 夜の明るさ (0 = 昼): 灯りと窓 */

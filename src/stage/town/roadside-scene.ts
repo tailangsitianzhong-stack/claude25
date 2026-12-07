@@ -219,8 +219,8 @@ export class RoadsideScene {
           // 床版の下の主桁 (影の線)
           for (const o of [-r.hw * 0.55, 0, r.hw * 0.55]) buf.quad(P(k, o - 0.8, -DECK - GIR), P(k + 1, o - 0.8, -DECK - GIR), P(k + 1, o + 0.8, -DECK - GIR), P(k, o + 0.8, -DECK - GIR), C.concDark);
         }
-        // 橋脚: 約 32 m ごと、左右 2 本 + 横梁
-        let next = r.s[i] + 16;
+        // 橋脚: 約 32 m ごと、左右 2 本 + 横梁 (柱の位置を 線路ぎわのデータが決める地図 (瑞都の鉄道) は そちらで描く)
+        let next = r.type === 'railway' && this.stage.railSide?.piers ? Infinity : r.s[i] + 16;
         for (let k = i; k < j - 1; k++) {
           while (next < r.s[k + 1]) {
             const u = (next - r.s[k]) / (r.s[k + 1] - r.s[k]);

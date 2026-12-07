@@ -6,6 +6,7 @@ import { SCALE } from '../scale';
 import type { Road, RoadNetwork, Wall } from '../roads';
 import type { LevelCrossing } from './blocks';
 import { railFrame } from './rail-profile';
+import type { LanePlan } from './trains';
 
 export const POLE_SPACING = 40;
 export const WIRE_H = 5.1;           // 接触線の高さ (レールの頭から)。パンタグラフのすり板は 5.11 m
@@ -30,6 +31,12 @@ export interface RailSide {
   zones: [number, number][];
   fence: FenceRun[];
   walls: Wall[];
+  /** 線の横位置 (4 線の駅のある地図)。なければ 複線のまま */
+  lanes?: LanePlan;
+  /** 瑞都駅 (C6): 高架の 島式 2 面 4 線。あれば 潮見駅の形 (相対式ホーム・跨線橋・駅舎) は 作らない */
+  city?: { name: string; kana: string; roman: string };
+  /** 広い高架の床 (駅) の柱: 線路の距離 s と横位置 */
+  piers?: { s: number; lat: number }[];
 }
 
 export function planRailSide(net: RoadNetwork, levels: LevelCrossing[], station: { x: number; z: number }, ground: (x: number, z: number) => number): RailSide | null {

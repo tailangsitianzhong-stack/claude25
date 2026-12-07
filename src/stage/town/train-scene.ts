@@ -4,7 +4,7 @@
  */
 import * as THREE from 'three';
 import { CAR, buildTrainGeos, trainMaterials } from './train-model';
-import { TRAIN_LEN, trackOffset, type Train } from './trains';
+import { TRAIN_LEN, trainLat, type Train } from './trains';
 import { railHeadY } from './rail-profile';
 import type { Road } from '../roads';
 
@@ -64,14 +64,13 @@ export class TrainScene {
     let nl = 0, nt = 0, nm = 0, nb = 0, nw = 0;
     const lenR = this.rail.s[this.rail.n - 1];
     for (const t of trains.slice(0, MAX_TRAINS)) {
-      const off = trackOffset(t.dir);
       for (let k = 0; k < CAR.consists; k++) {
         // 先頭から k 両目の中心の s (進む向きの後ろへ)
         const sc = t.head - t.dir * (k * CAR.pitch + CAR.pitch / 2 - 0.15);
         if (sc < -CAR.pitch * 0.7 || sc > lenR + CAR.pitch * 0.7) continue;     // トンネルの奥の車両は出さない
         const sf = sc + t.dir * CAR.bogie, sr = sc - t.dir * CAR.bogie;         // 前・後ろの台車
-        const pf = this.at(sf, off), fx = pf.x, fy = pf.y, fz = pf.z;
-        const pr = this.at(sr, off), rx = pr.x, ry = pr.y, rz = pr.z;
+        const pf = this.at(sf, trainLat(t, sf)), fx = pf.x, fy = pf.y, fz = pf.z;
+        const pr = this.at(sr, trainLat(t, sr)), rx = pr.x, ry = pr.y, rz = pr.z;
         // 車体: 前後の台車を結ぶ向き。−z が進む向き (先頭車)
         const fwd = this.v1.set(fx - rx, fy - ry, fz - rz).normalize();
         const back = this.v2.copy(fwd).multiplyScalar(-1);
@@ -86,7 +85,7 @@ export class TrainScene {
         else this.mid.setMatrixAt(nm++, mtx(false));
         // 台車と輪軸 (前後の台車を それぞれ線路の向きに)
         for (const sb of [sf, sr]) {
-          const q = this.at(sb, off);
+          const q = this.at(sb, trainLat(t, sb));
           const tg = this.v1.set(q.tx * t.dir, 0, q.tz * t.dir).normalize();
           const bz = tg.clone().multiplyScalar(-1);                                          // 台車の −z も進む向き
           const bx = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), bz).normalize();

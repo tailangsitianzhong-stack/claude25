@@ -13,7 +13,7 @@ import { furnishRoadside, type Roadside } from './roadside';
 import type { Gate, GroundInfo, Pose, Stage } from '../stage';
 import { lanePose } from './gates';
 import { CrossingSystem } from './crossings';
-import { TrainSystem, trackOffset } from './trains';
+import { TrainSystem, trainLat } from './trains';
 import { CAR as TCAR } from './train-model';
 import { railFrame } from './rail-profile';
 import { planRailSide, type RailSide } from './rail-side';
@@ -96,7 +96,7 @@ export class TownStage implements Stage {
     this.boxes = new BoxIndex(this.extras.boxes);
     lap('extras');
     const stn = this.layout.pois.find((p) => p.kind === 'station') ?? { x: 180, z: 300 };
-    this.railSide = planRailSide(this.net, this.town.levels, stn, (x, z) => this.terrain.hf.sample(x, z));
+    this.railSide = def.railSide ? def.railSide(this) : planRailSide(this.net, this.town.levels, stn, (x, z) => this.terrain.hf.sample(x, z));
     lap('railSide');
     this.farm = def.farm(this);
     lap('farm');
@@ -120,7 +120,7 @@ export class TownStage implements Stage {
     lap('crossings');
     this.traffic.attachCrossings(this.crossings);
     const rail = this.net.roads.find((r) => r.type === 'railway');
-    this.trains = new TrainSystem(rail ? rail.s[rail.n - 1] : 0, this.railSide?.stationS);
+    this.trains = new TrainSystem(rail ? rail.s[rail.n - 1] : 0, this.railSide?.stationS, { lanes: this.railSide?.lanes });
     lap('trains');
     this.gates = def.gates(this);
     this.buildMs = Date.now() - t0;
@@ -224,9 +224,8 @@ export class TownStage implements Stage {
     // 電車 (動いている大きな箱 4 両)。当たったら 線路の外へ強くはじき飛ばす
     const rail = this.railSide?.rail;
     if (rail) for (const t of this.trains.trains) {
-      const off = trackOffset(t.dir);
       for (let k = 0; k < TCAR.consists; k++) {
-        const f = railFrame(rail, t.head - t.dir * (k + 0.5) * TCAR.pitch);
+        const sk = t.head - t.dir * (k + 0.5) * TCAR.pitch, f = railFrame(rail, sk), off = trainLat(t, sk);
         const cx = f.x - f.tz * off, cz = f.z + f.tx * off;
         if ((cx - car.x) ** 2 + (cz - car.z) ** 2 > 225 + 100 || (y !== null && Math.abs(rail.h[f.i] - y) > 3)) continue;
         const ux = f.tx * t.dir, uz = f.tz * t.dir;

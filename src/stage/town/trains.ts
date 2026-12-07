@@ -27,10 +27,24 @@ export interface Train {
   stopHead?: number;
   /** 停車の残り時間 [s] */
   dwell: number;
+  /** 走る線: 0 = 本線、1 = 駅の外側の線 (瑞都駅の 島式 2 面 4 線)。潮見は いつも 0 */
+  lane: 0 | 1;
+  /** 線の横位置 (地図ごと)。なければ trackOffset */
+  plan?: LanePlan;
 }
+
+/** 進む向き・線・線路の距離 s から 線の横位置 */
+export type LanePlan = (dir: 1 | -1, lane: 0 | 1, s: number) => number;
 
 /** 進む向き dir の電車が走る線路の、線路の中心線からの横位置 */
 export const trackOffset = (dir: 1 | -1) => -dir * SCALE.rail.trackSpacing / 2;
+/** 電車 t の 線路の距離 s での 横位置 (駅の外側の線へ 分かれる所を含む) */
+export const trainLat = (t: Train, s: number) => (t.plan ? t.plan(t.dir, t.lane, s) : trackOffset(t.dir));
+
+/**
+ * 地図ごとの運行: lanes があれば 方向ごとに 各駅停車 (外側の線、駅に止まる) と 快速 (本線、通過) が 交互
+ */
+export interface TrainOpts { lanes?: LanePlan }
 
 export class TrainSystem {
   readonly trains: Train[] = [];
@@ -38,19 +52,23 @@ export class TrainSystem {
   clock = 0;
   private nextId = 1;
   private next: Record<string, number> = { '1': 4, '-1': 40 };
-  constructor(private railLength: number, private stationS = railLength / 2) {}
+  private count: Record<string, number> = { '1': 0, '-1': 0 };
+  constructor(private railLength: number, private stationS = railLength / 2, private opts: TrainOpts = {}) {}
 
   private spawn(dir: 1 | -1, stop: boolean) {
-    const L = this.railLength;
+    const L = this.railLength, lanes = this.opts.lanes;
+    // 4 線の駅: 各駅停車 (外側の線・止まる) と 快速 (本線・通過) を 交互に
+    const local = !lanes || this.count[dir]++ % 2 === 0;
     this.trains.push({
       id: this.nextId++, dir, head: dir > 0 ? -480 : L + 480, v: VMAX, odo: 0, phase: 'cruise', dwell: 0,
-      stopHead: stop ? this.stationS + dir * TRAIN_LEN / 2 : undefined,
+      stopHead: stop && local ? this.stationS + dir * TRAIN_LEN / 2 : undefined,
+      lane: lanes && local ? 1 : 0, plan: lanes,
     });
   }
 
   /** 試験運転: 駅に止まらず 反対側まで走る (先頭がトンネルから 300 m 奥から) */
   test(dir: 1 | -1, v = 20) {
-    this.trains.push({ id: this.nextId++, dir, head: dir > 0 ? -300 : this.railLength + 300, v, odo: 0, phase: 'cruise', dwell: 0 });
+    this.trains.push({ id: this.nextId++, dir, head: dir > 0 ? -300 : this.railLength + 300, v, odo: 0, phase: 'cruise', dwell: 0, lane: 0, plan: this.opts.lanes });
   }
 
   update(dt: number) {

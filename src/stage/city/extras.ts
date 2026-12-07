@@ -16,6 +16,7 @@ import { BOLLARD, boxWalls, emptyExtras, mallAtria, type Extras, type StaticCar 
 import { CAR_SPECS } from '../town/car-types';
 import { SCALE } from '../scale';
 import { cityNatural } from './def';
+import { addStationBuildings } from './rail';
 
 /** モールの配置 */
 export const MALL = {
@@ -199,5 +200,6 @@ export function buildCityExtras(st: TownStage): Extras {
     stalls(bx0 + 6, bz0 + 5, bx1 - 6, bz1 - 5, roofYf, () => 0.35, true, MALL.skylight);
     for (let x = bx0 + 30; x < bx1 - 10; x += 50) for (const z of [bz0 + 13.25, bz1 - 13.25]) T.lamps.push({ x, z, y: roofY, dx: 1, dz: 0, base: roofY });
   }
+  addStationBuildings(st, ex);
   return ex;
 }

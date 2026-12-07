@@ -15,7 +15,7 @@
 import type { Road } from './stage/roads';
 import { railFrame } from './stage/town/rail-profile';
 import { CAR } from './stage/town/train-model';
-import { TRAIN_LEN, trackOffset, VMAX, type Train } from './stage/town/trains';
+import { TRAIN_LEN, trainLat, VMAX, type Train } from './stage/town/trains';
 
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 const SOUND_V = 343;
@@ -178,7 +178,7 @@ export class TrainEars {
 
   update(rail: Road, trains: Train[], L: Listener, au: TrainAudio, enabled: boolean) {
     if (!enabled) { au.update(null); this.prev.clear(); return; }
-    const off = (t: Train) => trackOffset(t.dir);
+    const off = (t: Train) => trainLat(t, t.head - t.dir * TRAIN_LEN / 2);
     let best: { d: number; px: number; pz: number; t: Train } | null = null;
     const alive = new Set<number>();
     const lenR = rail.s[rail.n - 1];

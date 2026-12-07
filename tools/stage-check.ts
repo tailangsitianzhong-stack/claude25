@@ -18,7 +18,7 @@ import { KIND_SIZE, KIND_FRONT, KIND_BACK, TrafficSim, agentBoxes, laneCount, si
 import { TougeAttack, tougeCourses } from '../src/stage/town/touge';
 import { CrossingSystem, WARN_T, LOWER_T, RAISE_T } from '../src/stage/town/crossings';
 import { CAR, buildTrainGeos } from '../src/stage/town/train-model';
-import { TRAIN_LEN, TrainSystem, trackOffset, HEADWAY, DWELL, VMAX } from '../src/stage/town/trains';
+import { TRAIN_LEN, TrainSystem, trackOffset, trainLat as trainLatAt, HEADWAY, DWELL, VMAX } from '../src/stage/town/trains';
 import { PLAT, FOOT, HOUSE, POLE_SPACING, WIRE_H, FENCE } from '../src/stage/town/rail-side';
 import { railFrame, railHeadY } from '../src/stage/town/rail-profile';
 import { CAR_SPECS, validateCarSpecs } from '../src/stage/town/car-types';
@@ -40,6 +40,7 @@ import { towerParts } from '../src/stage/town/tower';
 import { BBuf, addBuilding, addTower } from '../src/stage/town/townscape';
 import { BOLLARD, mallAtria } from '../src/stage/town/extras';
 import { PROBE_DEF } from './probe-def';
+import { CSTATION, PIER, SHIOMI_WEST_END, deckHalf, outerLat } from '../src/stage/city/rail';
 import { inGate } from '../src/travel';
 import { newGround as newGround2, type Gate, type Stage } from '../src/stage/stage';
 
@@ -1014,7 +1015,7 @@ driveAll(st, '');
     // 自車と電車: 線路の上で止まっている車に 電車 (20 m/s) が来る → 強くはじかれ、踏切の手前に戻せる
     const lcT = levels.find((l) => l.road.type !== 'avenue' && Math.abs(l.railS - rs.stationS) > 200)!;
     st.trains.trains.length = 0; st.trains.freq = 'off';
-    st.trains.trains.push({ id: 999, dir: 1, head: lcT.railS - 40, v: 20, odo: 0, phase: 'cruise', dwell: 0 });
+    st.trains.trains.push({ id: 999, dir: 1, head: lcT.railS - 40, v: 20, odo: 0, phase: 'cruise', dwell: 0, lane: 0 });
     const c2 = new Car(), off = trackOffset(1), f = railFrame(rail, lcT.railS);
     c2.reset(f.x - f.tz * off, f.z + f.tx * off, Math.atan2(-lcT.tx, -lcT.tz));
     st.trainHit = null; st.setLevel(lcT.y);
@@ -1827,6 +1828,123 @@ driveAll(city, '瑞都: ');
   const carTris = ex.cars.length * 36;
   check('モールの描画の重さ: 建物 + 止まっている車 (遠くは 箱) が 6 万三角形以内', mb.idx.length / 3 + carTris < 60000,
     `建物 ${(mb.idx.length / 3).toFixed(0)}、車 ${ex.cars.length} 台 × 36 = ${carTris} (近くの 16 台だけ 車の形)`);
+}
+
+// ---- C6: 瑞都の鉄道と駅 ----
+{
+  const C = city, cn = C.net, cr = cn.roads.find((r) => r.type === 'railway')!, tr = net.roads.find((r) => r.type === 'railway')!, n = cr.n, rs = C.railSide!;
+  // 1) 東の端 (トンネルの中) が 潮見の線路の西の端と 高さ・向きが合う
+  const dh = Math.abs(cr.h[n - 1] - tr.h[0]), dot = cr.tx[n - 2] * tr.tx[0] + cr.tz[n - 2] * tr.tz[0], ang = Math.acos(Math.min(1, dot)) * 180 / Math.PI;
+  const constOk = Math.abs(SHIOMI_WEST_END.h - tr.h[0]) < 0.05 && Math.abs(SHIOMI_WEST_END.tx - tr.tx[0]) < 0.01 && Math.abs(SHIOMI_WEST_END.tz - tr.tz[0]) < 0.01;
+  check('瑞都の線路 (C6): 東の端 (トンネルの中・地図の端) が 潮見の線路の西の端と 高さ・向きが そろう (山の中で 1 本につながる)',
+    dh < 0.1 && ang < 1 && constOk && cr.struct[n - 1] === 1 && cr.x[n - 1] > 2480,
+    `瑞都の東の端 (${cr.x[n - 1].toFixed(0)}, ${cr.z[n - 1].toFixed(0)}) 高さ ${cr.h[n - 1].toFixed(2)} m・潮見の西の端 ${tr.h[0].toFixed(2)} m (差 ${dh.toFixed(3)})、向きの差 ${ang.toFixed(3)}°、瑞都側は トンネルの中・潮見側は 坑口 (地図の端)`);
+  // 2) 勾配・曲線・踏切なし (道路と 平面で交わらない: 高架かトンネル、上下の空き)
+  let gmax = 0; for (let k = 1; k < n; k++) gmax = Math.max(gmax, Math.abs(cr.h[k] - cr.h[k - 1]) / (cr.s[k] - cr.s[k - 1]));
+  const rmin = minRadius(Array.from({ length: n }, (_, k) => [cr.x[k], cr.z[k]] as P2)).R;
+  let crossN = 0, clrMin = Infinity, clrAt = '', level = 0;
+  const seen = new Set<string>();
+  for (let k = 0; k < n; k += 1) cn.forEachNear(cr.x[k], cr.z[k], 60, (o, i, t, d) => {
+    if (o === cr) return;
+    const reach = deckHalf(cr.s[k] - rs.stationS) + 0.2;
+    if (d > o.hw + o.sec.sidewalk + reach) return;
+    // 線路の床の下 (床版 1.25 m + 梁 0.75 m) と 道路の面 (上を通る道路は 線路の架線 7.5 m の上)
+    const yo = o.level(i, t), under = cr.h[k] - 2.0 - yo, over = yo - (cr.h[k] + 7.5);
+    const clr = Math.max(under, over);
+    if (!seen.has(o.id)) { seen.add(o.id); crossN++; }
+    if (clr < clrMin) { clrMin = clr; clrAt = `${o.id} (${cr.x[k].toFixed(0)}, ${cr.z[k].toFixed(0)})`; }
+    if (clr < 0) level++;
+  });
+  check('瑞都の線路 (C6): 勾配 2.5% 以内・曲線の半径 300 m 以上、道路と 平面で交わらない (踏切なし: 高架の下の空き 4.5 m 以上)',
+    gmax <= 0.025 && rmin >= 300 && clrMin >= 4.5 && level === 0 && C.town.levels.length === 0,
+    `長さ ${cr.s[n - 1].toFixed(0)} m、最急 ${(gmax * 100).toFixed(2)}%、最小半径 ${rmin.toFixed(0)} m、交わる道路 ${crossN} 本 (最小の空き ${clrMin.toFixed(2)} m ${clrAt})、踏切 ${C.town.levels.length}`);
+  // 3) 駅: 島式 2 面 4 線。ホームの縁と 電車の すき間、柱が 道路にかからない、建物が 高架の床に ぶつからない
+  const half = CAR.width / 2, S = rs.stationS, lanes = rs.lanes!;
+  const gaps: number[] = [];
+  for (const p of rs.platforms) for (const lane of [0, 1] as const) {
+    const lat = Math.abs(lanes(p.dir, lane, S));
+    const inner = Math.min(Math.abs(p.lat0), Math.abs(p.lat1)), outer = Math.max(Math.abs(p.lat0), Math.abs(p.lat1));
+    gaps.push(lane ? lat - half - outer : inner - lat - half);
+  }
+  // どの s でも 外側の線は 線路の床の中
+  let offDeck = 0;
+  for (let d = -CSTATION.turnOut - 20; d <= CSTATION.turnOut + 20; d += 2) if (outerLat(d) + half > deckHalf(d) - 0.5) offDeck++;
+  // 柱: 道路の車道・歩道に かからない (中央分離帯の中は よい)
+  let pierOnRoad = 0, pierAt = '';
+  for (const p of rs.piers ?? []) {
+    const f = railFrame(cr, p.s), x = f.x - f.tz * p.lat, z = f.z + f.tx * p.lat, near = Math.abs(p.s - S) < CSTATION.turnOut + 20;
+    const R = near ? Math.hypot(PIER.stationHl, PIER.stationHw) : Math.hypot(PIER.hl, PIER.hw);
+    const best = new Map<object, { o: Road; d: number }>();
+    cn.forEachNear(x, z, 60, (o, _k, _t, d) => { if (o !== cr && (!best.get(o) || d < best.get(o)!.d)) best.set(o, { o, d }); });
+    for (const { o, d } of best.values()) {
+      if (d > o.hw + o.sec.sidewalk + R) continue;
+      if (o.sec.median > 0 && d < o.sec.median / 2 - R + 0.4) continue;
+      pierOnRoad++; if (!pierAt) pierAt = ` (${x.toFixed(0)}, ${z.toFixed(0)} ${o.id})`;
+    }
+  }
+  // 柱の間 (大きな交差点・環状線・跨道橋の上は 長い)
+  const ps = (rs.piers ?? []).map((p) => p.s);
+  let span = 0; for (let k = 1; k < ps.length; k++) span = Math.max(span, ps[k] - ps[k - 1]);
+  // 建物が 線路の床 (半幅 + 1 m) に かからない (駅ビルは 連絡通路で つながる)
+  const railPts: P2[] = Array.from({ length: n }, (_, k) => [cr.x[k], cr.z[k]]);
+  let hitB = 0, hitAt = '', bldg = 0;
+  for (const b of C.town.buildings) {
+    const cx = (b.x0 + b.x1) / 2, cz = (b.z0 + b.z1) / 2;
+    for (let u = 0; u <= 1.001; u += 0.125) for (let v = 0; v <= 1.001; v += 0.125) {
+      const x = b.x0 + (b.x1 - b.x0) * u, z = b.z0 + (b.z1 - b.z0) * v;
+      if (Math.abs(z - cr.z[0]) > 600 && Math.abs(z - 360) > 200) continue;
+      let bk = 0, bd = Infinity; for (let k = 0; k < n; k += 2) { const dd = (railPts[k][0] - x) ** 2 + (railPts[k][1] - z) ** 2; if (dd < bd) { bd = dd; bk = k; } }
+      if (Math.sqrt(bd) > deckHalf(cr.s[bk] - S) + 1 + 1.5 || cr.struct[bk] === 1) continue;
+      hitB++; if (!hitAt) hitAt = ` (${x.toFixed(0)}, ${z.toFixed(0)})`;
+    }
+    if (b.floors === CSTATION.bldg.floors && Math.abs(cx - rs.stationX) < 1) bldg++;
+  }
+  // 街灯・電柱・信号が 線路の床の下に 入らない (高さ 12 m まで)
+  let propHit = 0, propAt = '';
+  for (const p of [...C.town.lamps, ...C.town.poles, ...C.town.signals]) {
+    let bk = 0, bd = Infinity; for (let k = 0; k < n; k += 2) { const dd = (railPts[k][0] - p.x) ** 2 + (railPts[k][1] - p.z) ** 2; if (dd < bd) { bd = dd; bk = k; } }
+    if (Math.sqrt(bd) < deckHalf(cr.s[bk] - S) + 1.5 && p.y + 12 > cr.h[bk] - 2.0) { propHit++; if (!propAt) propAt = ` (${p.x.toFixed(0)}, ${p.z.toFixed(0)})`; }
+  }
+  check(`瑞都駅 (C6): 高架の 島式 2 面 4 線 (ホーム ${CSTATION.platLen} m)。電車と ホームの縁の すき間 0.3〜0.7 m、外側の線は 床の中、柱 ${rs.piers?.length ?? 0} 本は 中央分離帯 (車道・歩道に かからない)、建物・街灯・信号は 床に ぶつからない、駅ビル`,
+    rs.platforms.length === 2 && gaps.every((g) => g >= 0.3 && g <= 0.7) && offDeck === 0 && pierOnRoad === 0 && (rs.piers?.length ?? 0) >= 60 && span < 130 && hitB === 0 && propHit === 0 && bldg === 1 && !!rs.city,
+    `すき間 ${gaps.map((g) => g.toFixed(2)).join('・')} m、床の外の線 ${offDeck}、車道・歩道の上の柱 ${pierOnRoad}${pierAt}、柱の間 最大 ${span.toFixed(0)} m、床に かかる建物の点 ${hitB}${hitAt}・街灯など ${propHit}${propAt}、駅ビル ${bldg}`);
+  // 4) 架線柱: トンネルの中に 立てない、駅は 門形 (外側の線の外)
+  const inTun = rs.poles.filter((s) => cr.struct[railFrame(cr, s).i] === 1).length;
+  const portal = rs.poles.filter((s) => outerLat(s - S) > SCALE.rail.trackSpacing / 2 + 0.7).length;
+  check('瑞都の架線柱 (C6): 40 m おき、トンネルの中には なし、駅のまわりは 4 線を またぐ門形',
+    inTun === 0 && portal >= 6 && rs.poles.length > 60, `柱 ${rs.poles.length} 本 (門形 ${portal})、トンネルの中 ${inTun}`);
+  // 5) 運行 1 時間: 各駅停車 (外側の線) は 駅の中心に止まり 20 秒、快速 (本線) は 通過。同じ線の 前の電車に 近づきすぎない
+  const ts = new TrainSystem(cr.s[n - 1], S, { lanes });
+  const stopErr: number[] = [], dwellT: Record<number, number> = {}, dwells: number[] = [];
+  const kinds = { local: new Set<number>(), rapid: new Set<number>() }, passed = new Set<number>();
+  let rapidStop = 0, minGap = Infinity, platHit = 0;
+  for (let k = 0; k < 3600 * 10; k++) {
+    const prev = new Map(ts.trains.map((t) => [t.id, t.phase]));
+    ts.update(0.1);
+    for (const t of ts.trains) {
+      (t.lane ? kinds.local : kinds.rapid).add(t.id);
+      const was = prev.get(t.id);
+      if (t.phase === 'dwell' && was !== 'dwell') { if (!t.lane) rapidStop++; stopErr.push(Math.abs(t.head - (S + t.dir * TRAIN_LEN / 2))); dwellT[t.id] = ts.clock; }
+      if (t.phase === 'depart' && was === 'dwell') dwells.push(ts.clock - dwellT[t.id]);
+      if (!t.lane && (t.head - S) * t.dir > TRAIN_LEN + 60) passed.add(t.id);
+      // ホームの横を通る時: 車体が ホームに かからない
+      for (const sv of [t.head, t.head - t.dir * TRAIN_LEN / 2, t.head - t.dir * TRAIN_LEN]) {
+        if (Math.abs(sv - S) > CSTATION.platLen / 2) continue;
+        const lat = trainLatAt(t, sv);
+        for (const p of rs.platforms) { const lo = Math.min(p.lat0, p.lat1), hi = Math.max(p.lat0, p.lat1); if (lat + half > lo && lat - half < hi) platHit++; }
+      }
+    }
+    // 同じ向きの 2 本: 横位置が重なる所で 先の電車の最後尾との間
+    for (const a of ts.trains) for (const b of ts.trains) {
+      if (a === b || a.dir !== b.dir || (b.head - a.head) * a.dir <= 0) continue;
+      const tail = b.head - b.dir * TRAIN_LEN, gap = (tail - a.head) * a.dir;
+      if (Math.abs(trainLatAt(a, a.head) - trainLatAt(b, tail)) < CAR.width) minGap = Math.min(minGap, gap);
+    }
+  }
+  const errMax = Math.max(0, ...stopErr), dwellOk = dwells.length > 0 && dwells.every((d) => Math.abs(d - DWELL) < 0.3);
+  check('瑞都の運行 (C6): 1 時間で 各駅停車は 外側の線で 駅の中心に止まり (±0.5 m) 20 秒、快速は 本線を 通過、ホームに かからない、同じ線の前の電車と 100 m 以上',
+    kinds.local.size >= 20 && kinds.rapid.size >= 20 && errMax < 0.5 && dwellOk && rapidStop === 0 && passed.size >= 20 && platHit === 0 && minGap > 100,
+    `各駅停車 ${kinds.local.size} 本・快速 ${kinds.rapid.size} 本 (通過 ${passed.size})、止まる位置の誤差 最大 ${errMax.toFixed(2)} m、停車 ${dwells.length} 回 (${dwells.length ? Math.min(...dwells).toFixed(1) + '〜' + Math.max(...dwells).toFixed(1) : '-'} s)、快速の停車 ${rapidStop}、ホームに かかる ${platHit}、最小の間隔 ${minGap.toFixed(0)} m`);
 }
 
 // ---- C1: マップ移動の出入口 (潮見 ⇄ 瑞都) ----

@@ -270,7 +270,13 @@ function lotFilter(layout: TownLayout, net: RoadNetwork, def: MapDef) {
       if (cx < bb[0] - R - 60 || cx > bb[2] + R + 60 || cz < bb[1] - R - 60 || cz > bb[3] + R + 60) continue;   // 外接箱から遠い
       if (distToLine(w.pts, cx, cz) < (isChannel(w.kind) ? sp.t + sp.apron + 4 : sp.W + 2) + R) return false;
     }
-    if (rail && railPts && distToLine(railPts, cx, cz) < rail.hw + 4 + R) return false;
+    if (rail && railPts) {
+      if (def.railRect) {
+        // 敷地の長方形と 線路の中心線の 最も近い所 (大きな街区も 線路のそばだけを 除く)
+        const lim = rail.hw + 4, x1 = l.x + l.w, z1 = l.z + l.d;
+        for (const [px, pz] of railPts) if (Math.hypot(Math.max(l.x - px, 0, px - x1), Math.max(l.z - pz, 0, pz - z1)) < lim) return false;
+      } else if (distToLine(railPts, cx, cz) < rail.hw + 4 + R) return false;
+    }
     return clearOfRoads(net, l.x, l.z, l.x + l.w, l.z + l.d, 0.8);
   };
 }

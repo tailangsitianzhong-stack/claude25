@@ -24,6 +24,7 @@ import type { MapDef } from '../town/mapdef';
 import { emptyFarm } from '../town/mapdef';
 import { roadGate } from '../town/gates';
 import { planCityBlock } from './blocks';
+import { buildCityRail, cityRailSide, railKeepOut, RAIL_Z, STATION_X } from './rail';
 
 const STEP = 2;
 
@@ -231,6 +232,9 @@ export function buildCityLayout(): TownLayout {
     add({ id: 'pass', name: '瑞都峠', type: 'touge', pts, hs, struct: structOf(pts, hs, nat) });
   }
 
+  // ---- 鉄道 (C6): 東の山のトンネル (潮見へ) → 街を高架で東西に → 西の丘のトンネル ----
+  add(buildCityRail(nat, basin, roads));
+
   // ---- 川 (南の丘 → 盆地の西を北へ → 湾) ----
   const river = catmull([[-1660, 1980], [-1480, 1640], [-1300, 1380], [-1175, 1120], [-1190, 820], [-1150, 470], [-1185, 110], [-1160, -280], [-1185, -680], [-1170, -1020], [-1175, cityCoastZ(-1175) - 40]], 6);
 
@@ -247,6 +251,7 @@ export function buildCityLayout(): TownLayout {
     { name: '瑞都東IC', x: 1080, z: EXP_Z, kind: 'ic', desc: '高速の入口 (東)' },
     { name: '瑞川', x: -1170, z: 300, kind: 'river', desc: '街の西を流れる川' },
     { name: '瑞都峠', x: 1980, z: -250, kind: 'pa', desc: '潮見の西峠へ (C7)' },
+    { name: '瑞都駅', x: STATION_X, z: RAIL_Z, kind: 'station', desc: '高架の駅 (島式 2 面 4 線)' },
   ];
 
   return {
@@ -274,11 +279,13 @@ export const CITY_DEF: MapDef = {
   coastZ: cityCoastZ,
   layout: buildCityLayout,
   zoneAt: cityZone,
-  keepOut: [],
-  cbdFloors: { base: 6, extra: 18, radius: 900, jitter: 4 },
+  keepOut: railKeepOut(),
+  railRect: true,
+  cbdFloors: { base: 6, extra: 10, radius: 900, jitter: 3 },
   planBlock: planCityBlock,
   sites: () => ({ pads: [mallPad()], islands: [] }),
   extras: buildCityExtras,
+  railSide: cityRailSide,
   farm: () => emptyFarm(),
   signalized: citySignalized,
   signalPlan: (x, z) => (SCRAMBLE.some(([sx, sz]) => Math.hypot(x - sx, z - sz) < 25) ? 2 : 0),

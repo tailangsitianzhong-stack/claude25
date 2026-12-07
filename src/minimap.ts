@@ -4,7 +4,7 @@
  */
 import type { TownStage } from './stage/town/index';
 import { Ground } from './stage/terrain';
-import { TRAIN_LEN, trackOffset, type Train } from './stage/town/trains';
+import { TRAIN_LEN, trainLat, type Train } from './stage/town/trains';
 import { railFrame } from './stage/town/rail-profile';
 import { plotAt } from './stage/town/fields';
 
@@ -129,7 +129,7 @@ export class Minimap {
     if (this.rail && trains.length) {
       g.lineCap = 'butt'; g.strokeStyle = '#ffb02e'; g.lineWidth = 3.2 * dpr / s;
       for (const t of trains) {
-        const off = trackOffset(t.dir), a = railFrame(this.rail, t.head), b = railFrame(this.rail, t.head - t.dir * TRAIN_LEN);
+        const off = trainLat(t, t.head - t.dir * TRAIN_LEN / 2), a = railFrame(this.rail, t.head), b = railFrame(this.rail, t.head - t.dir * TRAIN_LEN);
         g.beginPath();
         g.moveTo((a.x - a.tz * off - this.x0) / MPP, (a.z + a.tx * off - this.z0) / MPP);
         g.lineTo((b.x - b.tz * off - this.x0) / MPP, (b.z + b.tx * off - this.z0) / MPP);

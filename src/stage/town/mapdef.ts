@@ -11,6 +11,7 @@ import { townSignalized } from './traffic';
 import { roadGate } from './gates';
 import type { TownStage } from './index';
 import type { Extras } from './extras';
+import type { RailSide } from './rail-side';
 
 export interface MapDef extends Land {
   key: MapKey;
@@ -21,6 +22,8 @@ export interface MapDef extends Land {
   zoneAt(layout: TownLayout, x: number, z: number): Zone;
   /** 敷地を置かない円 (神社の丘など) */
   keepOut: { x: number; z: number; r: number }[];
+  /** 線路のそばの敷地を 長方形との距離で選ぶ (なければ 中心からの円: 潮見) */
+  railRect?: boolean;
   /** 中心部 (cbd) の階数: base + ⌊乱数² × extra × (1 − 中心からの距離 / radius)⌋ + ⌊乱数 × jitter⌋ */
   cbdFloors: { base: number; extra: number; radius: number; jitter: number };
   /** 平らな場所 (PA・駐車場・港など) */
@@ -42,6 +45,8 @@ export interface MapDef extends Land {
   gates(stage: TownStage): Gate[];
   /** 追加の物 (C5: 歩行者天国・モール)。道路沿いの物の後、当たり判定を作る前に呼ぶ */
   extras?(stage: TownStage): Extras;
+  /** 線路ぎわ (駅・架線柱)。なければ 潮見の形 (planRailSide) */
+  railSide?(stage: TownStage): RailSide | null;
 }
 
 export interface BlockCtx {
