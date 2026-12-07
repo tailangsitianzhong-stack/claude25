@@ -6,7 +6,6 @@ import * as THREE from 'three';
 import { groundDetailTexture, roadTexture } from '../../textures';
 import { SCALE } from '../scale';
 import { Ground } from '../terrain';
-import { naturalHeight } from './layout';
 import { CrossingScene } from './crossing-scene';
 import { TrainScene } from './train-scene';
 import { RailSideScene } from './rail-side-scene';
@@ -644,15 +643,17 @@ export class TownScene implements Scenery {
 
   /** 地図の外の山 (道路なし・粗い)。地図の内側は下げて、細かい地形の下に隠す */
   private buildOuter() {
-    const hf = this.stage.terrain.hf, S = 250, X0 = -7500, X1 = 7500, Z0 = -7000, Z1 = 7000;
+    // 地図の範囲の まわり 5 km まで (潮見は 15 × 14 km)
+    const hf = this.stage.terrain.hf, S = 250, B = this.stage.def.bounds, naturalHeight = this.stage.def.natural;
+    const X0 = B.x0 - 5000, X1 = B.x1 + 5000, Z0 = B.z0 - 5000, Z1 = B.z1 + 5000;
     const nx = (X1 - X0) / S + 1, nz = (Z1 - Z0) / S + 1;
     const pos: number[] = [], colr: number[] = [], idx: number[] = [];
     const ins: boolean[] = [];
     const c = new THREE.Color();
     for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
       const x = X0 + i * S, z = Z0 + j * S;
-      const inside = x > -2500 && x < 2500 && z > -2000 && z < 2000;
-      const onEdge = !inside && x >= -2500 && x <= 2500 && z >= -2000 && z <= 2000;
+      const inside = x > B.x0 && x < B.x1 && z > B.z0 && z < B.z1;
+      const onEdge = !inside && x >= B.x0 && x <= B.x1 && z >= B.z0 && z <= B.z1;
       let y = onEdge ? hf.sample(x, z) - 2 : naturalHeight(x, z);
       if (inside) y = hf.sample(x, z) - 40;
       ins.push(inside);

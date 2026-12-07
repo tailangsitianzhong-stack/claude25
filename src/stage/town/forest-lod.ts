@@ -9,7 +9,6 @@
  *  - まだ作っていない まとまりは 1 回に genMax 個 (24) まで (近い順) 作る
  */
 import { CHUNK, CLUMP_STRIDE, STRIDE, TreeKind, type Forest, type ForestChunk } from './forest';
-import { BOUNDS } from './layout';
 import { sstep } from '../geom';
 
 export interface ForestBudget {
@@ -62,7 +61,7 @@ export class ForestPicker {
   }
 
   pick(cx: number, cz: number, b: ForestBudget, visible: VisibleFn, genMax = 24) {
-    const F = this.forest;
+    const F = this.forest, BOUNDS = F.bounds;
     this.count.fill(0);
     // 1) 範囲にかかる まとまり (まだなら 近い順に genMax 個まで作る)
     const rc = b.rc, i0 = Math.max(0, Math.floor((cx - rc - BOUNDS.x0) / CHUNK)), i1 = Math.min(F.nci - 1, Math.floor((cx + rc - BOUNDS.x0) / CHUNK));

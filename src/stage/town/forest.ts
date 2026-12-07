@@ -12,7 +12,7 @@
  *   トンネルの上 (山の中) は道路から離れていなくてよい。
  * 当たり判定: 舗装端から 12 m 以内の木だけ 幹 (0.8 m 角) に当たる (それより奥は見た目だけ)。
  */
-import { BOUNDS, type Grove } from './layout';
+import type { Bounds, Grove } from './layout';
 import type { Road, RoadNetwork } from '../roads';
 import { Ground, type Terrain } from '../terrain';
 import { padContains, polyEdgeDist, type Sites } from './sites';
@@ -66,8 +66,8 @@ export const CLUMP_DIV = 4;
 export const CLUMP_STRIDE = 8;
 export const CLUMP = { x: 0, y: 1, z: 2, h: 3, w: 4, broad: 5, n: 6, rot: 7 } as const;
 
-function buildClumps(ci: number, cj: number, data: Float32Array, n: number) {
-  const D = CLUMP_DIV, B = CHUNK / D, X0 = BOUNDS.x0 + ci * CHUNK, Z0 = BOUNDS.z0 + cj * CHUNK;
+function buildClumps(bounds: Bounds, ci: number, cj: number, data: Float32Array, n: number) {
+  const D = CLUMP_DIV, B = CHUNK / D, X0 = bounds.x0 + ci * CHUNK, Z0 = bounds.z0 + cj * CHUNK;
   const acc = new Float64Array(D * D * 8);
   for (let k = 0; k < n; k++) {
     const o = k * STRIDE, x = data[o], z = data[o + 2];
@@ -147,9 +147,14 @@ export class Forest {
   /** 作った まとまりの数と 時間 (検査・計測用) */
   built = 0; buildMs = 0;
 
+  /** 地図の範囲 (地形の格子と同じ) */
+  readonly bounds: Bounds;
+
   constructor(readonly net: RoadNetwork, readonly terrain: Terrain, readonly sites: Sites, readonly groves: Grove[] = []) {
-    this.nci = Math.ceil((BOUNDS.x1 - BOUNDS.x0) / CHUNK);
-    this.ncj = Math.ceil((BOUNDS.z1 - BOUNDS.z0) / CHUNK);
+    const hf = terrain.hf;
+    this.bounds = { x0: hf.x0, z0: hf.z0, x1: hf.x0 + (hf.nx - 1) * hf.step, z1: hf.z0 + (hf.nz - 1) * hf.step };
+    this.nci = Math.ceil((this.bounds.x1 - this.bounds.x0) / CHUNK);
+    this.ncj = Math.ceil((this.bounds.z1 - this.bounds.z0) / CHUNK);
     // 道路の各点の 右向き曲率 (急カーブの内側を広くあける)
     this.curv = net.roads.map((r) => {
       const k = new Float32Array(r.n), w = 5;
@@ -181,8 +186,8 @@ export class Forest {
 
   /** (x, z) から rad 以内に かかる まとまりを 順に */
   chunksNear(x: number, z: number, rad: number, cb: (c: ForestChunk) => void) {
-    const i0 = Math.max(0, Math.floor((x - rad - BOUNDS.x0) / CHUNK)), i1 = Math.min(this.nci - 1, Math.floor((x + rad - BOUNDS.x0) / CHUNK));
-    const j0 = Math.max(0, Math.floor((z - rad - BOUNDS.z0) / CHUNK)), j1 = Math.min(this.ncj - 1, Math.floor((z + rad - BOUNDS.z0) / CHUNK));
+    const i0 = Math.max(0, Math.floor((x - rad - this.bounds.x0) / CHUNK)), i1 = Math.min(this.nci - 1, Math.floor((x + rad - this.bounds.x0) / CHUNK));
+    const j0 = Math.max(0, Math.floor((z - rad - this.bounds.z0) / CHUNK)), j1 = Math.min(this.ncj - 1, Math.floor((z + rad - this.bounds.z0) / CHUNK));
     for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) cb(this.chunk(i, j));
   }
 
@@ -283,9 +288,9 @@ export class Forest {
     let n = 0;
     for (let b = 0; b < CHUNK_CELLS; b++) for (let a = 0; a < CHUNK_CELLS; a++) {
       const gi = ci * CHUNK_CELLS + a, gj = cj * CHUNK_CELLS + b;
-      const x = BOUNDS.x0 + (gi + 0.12 + 0.76 * hash2(gi, gj, 1)) * TREE_CELL;
-      const z = BOUNDS.z0 + (gj + 0.12 + 0.76 * hash2(gi, gj, 2)) * TREE_CELL;
-      if (x >= BOUNDS.x1 - 4 || z >= BOUNDS.z1 - 4) continue;
+      const x = this.bounds.x0 + (gi + 0.12 + 0.76 * hash2(gi, gj, 1)) * TREE_CELL;
+      const z = this.bounds.z0 + (gj + 0.12 + 0.76 * hash2(gi, gj, 2)) * TREE_CELL;
+      if (x >= this.bounds.x1 - 4 || z >= this.bounds.z1 - 4) continue;
       const h = hf.sample(x, z);
       // 濃さ (標高・まだら) で間引く。稜線より上は 低木
       const gv = this.groveAt(x, z);
@@ -321,8 +326,8 @@ export class Forest {
     for (let b = 0; b < CHUNK_CELLS; b++) for (let a = 0; a < CHUNK_CELLS; a++) {
       const gi = ci * CHUNK_CELLS + a, gj = cj * CHUNK_CELLS + b;
       if (hash2(gi, gj, 24) >= 0.3) continue;
-      const x = BOUNDS.x0 + (gi + hash2(gi, gj, 21)) * TREE_CELL, z = BOUNDS.z0 + (gj + hash2(gi, gj, 22)) * TREE_CELL;
-      if (x >= BOUNDS.x1 - 4 || z >= BOUNDS.z1 - 4) continue;
+      const x = this.bounds.x0 + (gi + hash2(gi, gj, 21)) * TREE_CELL, z = this.bounds.z0 + (gj + hash2(gi, gj, 22)) * TREE_CELL;
+      if (x >= this.bounds.x1 - 4 || z >= this.bounds.z1 - 4) continue;
       hf.gradient(x, z, g);
       const sl = Math.hypot(g.gx, g.gz);
       if (sl < ROCK_SLOPE || sl > 1.6) continue;
@@ -334,7 +339,7 @@ export class Forest {
       const y = Math.min(hf.sample(x, z), hf.sample(x + 0.8, z), hf.sample(x - 0.8, z), hf.sample(x, z + 0.8), hf.sample(x, z - 0.8)) - 0.12 * sz;
       rk.push(x, y, z, sz * (1 + 0.3 * hash2(gi, gj, 26)), sz * (0.55 + 0.35 * hash2(gi, gj, 27)), hash2(gi, gj, 28) * Math.PI * 2, hash2(gi, gj, 29), 0);
     }
-    const data = new Float32Array(tmp), clumps = buildClumps(ci, cj, data, n);
+    const data = new Float32Array(tmp), clumps = buildClumps(this.bounds, ci, cj, data, n);
     this.built++;
     this.buildMs += (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
     return { ci, cj, n, data, solid: Uint16Array.from(solid), clumps, nClumps: clumps.length / CLUMP_STRIDE, rocks: new Float32Array(rk), nRocks: rk.length / 8 };

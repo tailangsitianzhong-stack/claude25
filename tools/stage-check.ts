@@ -34,6 +34,7 @@ import { rectCorners, inRect, type Rect } from '../src/stage/town/farm';
 import { FarmScene } from '../src/stage/town/farm-scene';
 import * as THREE from 'three';
 import { CityStage } from '../src/stage/city/index';
+import { PROBE_DEF } from './probe-def';
 import { inGate } from '../src/travel';
 import { newGround as newGround2, type Gate, type Stage } from '../src/stage/stage';
 
@@ -1503,6 +1504,35 @@ for (const LAT of [0.7, 0.9]) {
     check('田舎の部品: 農家・ハウス・かかし・ポンプ小屋が 道・水・畑・互いに かからず、三角形が 見積り内',
       farm.steads.length >= 10 && farm.greenhouses.length >= 10 && farm.scarecrows.length >= 5 && farm.pumps.length >= 2 && nBad === 0 && fs.triangles < 30000,
       `農家 ${farm.steads.length} (木 ${farm.steads.reduce((a, s) => a + s.trees.length, 0)})、ハウス ${farm.greenhouses.length}、かかし ${farm.scarecrows.length}、ポンプ小屋 ${farm.pumps.length}、当たり判定 ${farm.walls.length} 枚、三角形 ${fs.triangles}、かかる ${nBad}${bad}`);
+  }
+}
+
+// ---- C2: 一般化。潮見ではない 試験の地図 (平らな土地・格子の街路だけ。川・線路・高速・田畑・灯台なし) も 同じ仕組みで作れる ----
+{
+  const t1 = Date.now();
+  let err = '';
+  let P: TownStage | null = null;
+  try { P = new TownStage(PROBE_DEF); } catch (e) { err = (e as Error).message; }
+  const ms = Date.now() - t1;
+  if (!P) check('一般化 (C2): 試験の地図も 同じ仕組みで作れる', false, `作れない: ${err}`);
+  else {
+    const B = P.town.buildings, maxF = Math.max(...B.map((b) => b.floors));
+    // 建物が道路にかからない・重ならない
+    let worst = Infinity;
+    for (const b of B) for (const [x, z] of [[b.x0, b.z0], [b.x1, b.z0], [b.x0, b.z1], [b.x1, b.z1]] as const) P.net.forEachNear(x, z, 30, (o, _i, _t, d) => { worst = Math.min(worst, d - o.hw - o.sec.sidewalk); });
+    let over = 0;
+    for (let i = 0; i < B.length; i++) for (let j = i + 1; j < B.length; j++) {
+      const a = B[i], c = B[j];
+      if (Math.min(a.x1, c.x1) - Math.max(a.x0, c.x0) > 0.05 && Math.min(a.z1, c.z1) - Math.max(a.z0, c.z0) > 0.05) over++;
+    }
+    // ほかの車: 1 分走らせて 車が出る
+    P.traffic.maxAgents = 40;
+    const pl = { x: 0, z: 0, y: 100, vx: 0, vz: 0, heading: 0 };
+    for (let k = 0; k < 1200; k++) P.traffic.update(0.05, 1000 + k * 0.05, pl, () => false);
+    const sig = P.town.signals.length;
+    const ok = B.length > 1000 && worst >= 0.75 && over === 0 && !P.railSide && P.farm.steads.length === 0 && maxF > 20 && P.traffic.agents.length > 10 && sig > 20 && P.kind === 'city';
+    check('一般化 (C2): 潮見ではない 試験の地図 (川・線路・高速・田畑・灯台なし) も 同じ仕組みで作れる (建物・信号・交通)', ok,
+      `${ms}ms、建物 ${B.length} 棟 (最高 ${maxF} 階: 地図ごとの階数の決まり)、道路まで 最小 ${worst.toFixed(2)} m、重なり ${over}、信号 ${sig}、走る車 ${P.traffic.agents.length} 台、線路 ${P.railSide ? 'あり' : 'なし'}、農家 ${P.farm.steads.length}`);
   }
 }
 

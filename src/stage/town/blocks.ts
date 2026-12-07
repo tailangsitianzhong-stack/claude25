@@ -11,6 +11,7 @@ import { LEVEL_SEP, type Road, type RoadNetwork, type Wall } from '../roads';
 import type { Terrain } from '../terrain';
 import { WATER_SPEC, isChannel } from '../terrain';
 import type { Lot, TownLayout, Zone } from './layout';
+import type { MapDef } from './mapdef';
 
 export type BuildingKind = 'office' | 'house' | 'apartment' | 'old';
 
@@ -68,11 +69,7 @@ export interface TownData {
   walls: Wall[];
 }
 
-const zoneAt = (layout: TownLayout, x: number, z: number): Zone => {
-  const T = layout.town, d = Math.hypot(x - T.cbd[0], z - T.cbd[1]);
-  if (x > -840 && x < -240 && z > -840 && z < -480) return 'old';
-  if (d < 340) return 'cbd'; if (d < 680) return 'mixed'; return 'res';
-};
+
 
 
 /** 長方形が、どの道路の「舗装 + 歩道 + margin」にも触れないか */
@@ -202,7 +199,7 @@ function fillInterior(lots: Lot[], layout: TownLayout, zone: Zone, rnd: Rnd, x0:
 }
 
 /** 建物の敷地 (地形の前に決める) */
-export function planLots(layout: TownLayout, net: RoadNetwork): Lot[] {
+export function planLots(layout: TownLayout, net: RoadNetwork, def: MapDef): Lot[] {
   const T = layout.town, byId = new Map(net.roads.map((r) => [r.id, r]));
   const xs: number[] = [], zs: number[] = [];
   for (let x = T.x0; x <= T.x1; x += T.cell) xs.push(x);
@@ -210,11 +207,10 @@ export function planLots(layout: TownLayout, net: RoadNetwork): Lot[] {
   const roadX = (x: number, zm: number) => sxAt(byId, x, zm);
   const roadZ = (z: number) => byId.get(`sz${z}`);
   const B = SCALE.building, rnd = mulberry32(2024), lots: Lot[] = [];
-  const shrine: P2 = [-700, -470];
 
   for (let a = 0; a < xs.length - 1; a++) for (let b = 0; b < zs.length - 1; b++) {
     const xa = xs[a], xb = xs[a + 1], za = zs[b], zb = zs[b + 1];
-    const zone = zoneAt(layout, (xa + xb) / 2, (za + zb) / 2);
+    const zone = def.zoneAt(layout, (xa + xb) / 2, (za + zb) / 2);
     const back = zone === 'cbd' || zone === 'mixed' ? B.setbackCbd : B.setbackRes;
     const clr = (r: Road | undefined) => (r ? r.hw + r.sec.sidewalk : 4) + back;
     const zm = (za + zb) / 2, X0 = xa + clr(roadX(xa, zm)), X1 = xb - clr(roadX(xb, zm)), Z0 = za + clr(roadZ(za)), Z1 = zb - clr(roadZ(zb));
@@ -250,7 +246,7 @@ export function planLots(layout: TownLayout, net: RoadNetwork): Lot[] {
   const wbox = layout.waterways.map((w) => [w, [Math.min(...w.pts.map((p) => p[0])), Math.min(...w.pts.map((p) => p[1])), Math.max(...w.pts.map((p) => p[0])), Math.max(...w.pts.map((p) => p[1]))]] as const);
   return lots.filter((l) => {
     const cx = l.x + l.w / 2, cz = l.z + l.d / 2, R = Math.hypot(l.w, l.d) / 2;
-    if (Math.hypot(cx - shrine[0], cz - shrine[1]) < 70 + R) return false;
+    if (def.keepOut.some((k) => Math.hypot(cx - k.x, cz - k.z) < k.r + R)) return false;
     for (const [w, bb] of wbox) {
       const sp = WATER_SPEC[w.kind];
       if (cx < bb[0] - R - 60 || cx > bb[2] + R + 60 || cz < bb[1] - R - 60 || cz > bb[3] + R + 60) continue;   // 外接箱から遠い
@@ -262,7 +258,7 @@ export function planLots(layout: TownLayout, net: RoadNetwork): Lot[] {
 }
 
 /** 地形ができた後: 建物の高さ、街の部品、当たり判定 */
-export function furnish(layout: TownLayout, net: RoadNetwork, terrain: Terrain): TownData {
+export function furnish(layout: TownLayout, net: RoadNetwork, terrain: Terrain, def: MapDef): TownData {
   const hf = terrain.hf, rnd = mulberry32(77), T = layout.town;
   const buildings: Building[] = [], walls: Wall[] = [];
   const box = (x: number, z: number, s: number) => {
@@ -277,7 +273,7 @@ export function furnish(layout: TownLayout, net: RoadNetwork, terrain: Terrain):
     const lo = Math.min(...hs), hi = Math.max(...hs);
     const dc = Math.hypot((x0 + x1) / 2 - T.cbd[0], (z0 + z1) / 2 - T.cbd[1]);
     let kind: BuildingKind, floors: number;
-    if (l.zone === 'cbd') { kind = 'office'; floors = 4 + Math.floor(rnd() * rnd() * 16 * (1 - dc / 420)) + Math.floor(rnd() * 3); }
+    if (l.zone === 'cbd') { const F = def.cbdFloors; kind = 'office'; floors = F.base + Math.floor(rnd() * rnd() * F.extra * (1 - dc / F.radius)) + Math.floor(rnd() * F.jitter); }
     else if (l.zone === 'mixed') { kind = 'office'; floors = 3 + Math.floor(rnd() * 5); }
     else if (l.zone === 'old') { kind = 'old'; floors = rnd() < 0.7 ? 2 : 1; }
     else if (rnd() < 0.12 && l.w * l.d > 110) { kind = 'apartment'; floors = 3 + Math.floor(rnd() * 3); }

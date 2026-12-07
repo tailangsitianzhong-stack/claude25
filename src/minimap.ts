@@ -102,7 +102,7 @@ export class Minimap {
     // 駅
     if (stage.railSide) { const st = stage.railSide; g.fillStyle = '#fff'; g.strokeStyle = '#1f5fa8'; g.lineWidth = 2; g.beginPath(); g.rect((st.stationX - hf.x0) / MPP - 4, (st.stationZ - hf.z0) / MPP - 4, 8, 8); g.fill(); g.stroke(); }
     // 灯台
-    { const L = stage.roadside.lighthouse; g.fillStyle = '#fff'; g.beginPath(); g.arc((L.x - hf.x0) / MPP, (L.z - hf.z0) / MPP, 4, 0, Math.PI * 2); g.fill(); }
+    { const L = stage.roadside.lighthouse; if (L) { g.fillStyle = '#fff'; g.beginPath(); g.arc((L.x - hf.x0) / MPP, (L.z - hf.z0) / MPP, 4, 0, Math.PI * 2); g.fill(); } }
     this.ctx = canvas.getContext('2d')!;
   }
 

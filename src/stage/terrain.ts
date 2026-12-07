@@ -6,7 +6,7 @@
  *  4) 川の水路
  * three.js に依存しない。
  */
-import { BOUNDS, coastZ, naturalHeight, type Pond, type TownLayout, type WaterKind, type WaterLink } from './town/layout';
+import { TOWN_LAND, type Land, type Pond, type TownLayout, type WaterKind, type WaterLink } from './town/layout';
 import { padH, polyEdgeDist, inPoly, type Sites } from './town/sites';
 import { RoadNetwork } from './roads';
 import { SCALE } from './scale';
@@ -93,9 +93,9 @@ export function channelSurface(sp: WaterSpec, lvl: number, crest: number, d: num
   return bed + (crest - bed) * (d - sp.b) / (sp.t - sp.b);
 }
 
-export function buildTerrain(layout: TownLayout, net: RoadNetwork, sites?: Sites): Terrain {
+export function buildTerrain(layout: TownLayout, net: RoadNetwork, sites?: Sites, land: Land = TOWN_LAND): Terrain {
   const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
-  const { x0, x1, z0, z1 } = BOUNDS;
+  const { x0, x1, z0, z1 } = land.bounds, naturalHeight = land.natural, coastZ = land.coastZ;
   const nx = Math.round((x1 - x0) / STEP) + 1, nz = Math.round((z1 - z0) / STEP) + 1;
 
   // 1) 自然地形 (8 m)
@@ -359,7 +359,7 @@ export function buildTerrain(layout: TownLayout, net: RoadNetwork, sites?: Sites
         if (rho < 0.97) kind[k] = Ground.River;
       }
   }
-  const riverLevel = water[0].levels;
+  const riverLevel = water[0]?.levels ?? [];
 
   // 5) 地面の種類
   const T = layout.town;

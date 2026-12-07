@@ -37,8 +37,8 @@ export interface Island { poly: P2[] }
 export interface Sites {
   pads: Pad[];
   islands: Island[];
-  /** 灯台の位置 (地形ができてから高さを決める) */
-  lighthouse: P2;
+  /** 灯台の位置 (地形ができてから高さを決める)。灯台のない地図は なし */
+  lighthouse?: P2;
 }
 
 /** 舗装端の線に沿った高さと勾配 (点に最も近い区間へ射影) */

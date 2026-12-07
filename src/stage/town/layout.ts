@@ -6,7 +6,8 @@
 import { catmull, clamp, cumLength, movingAverage, mulberry32, primLength, sstep, turtle, type P2, type Prim } from '../geom';
 import type { RoadType } from '../scale';
 
-export const BOUNDS = { x0: -2500, x1: 2500, z0: -2000, z1: 2000 };
+export interface Bounds { x0: number; x1: number; z0: number; z1: number }
+export const BOUNDS: Bounds = { x0: -2500, x1: 2500, z0: -2000, z1: 2000 };
 
 const gauss = (x: number, c: number, s: number) => Math.exp(-((x - c) * (x - c)) / (2 * s * s));
 function hash(ix: number, iz: number) {
@@ -646,3 +647,13 @@ function rounded(P: P2[], R: number, step: number): P2[] {
   seg(cur, P[P.length - 1]);
   return out;
 }
+
+/** 土地 (地図の範囲・自然な地形・海岸線)。地形の生成と 遠景の地面が使う */
+export interface Land {
+  bounds: Bounds;
+  /** 整形前の自然な地形 (海は負) */
+  natural(x: number, z: number): number;
+  /** 海岸線: 海は z < coastZ(x) */
+  coastZ(x: number): number;
+}
+export const TOWN_LAND: Land = { bounds: BOUNDS, natural: naturalHeight, coastZ };

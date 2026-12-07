@@ -1,21 +1,23 @@
 /** 潮見ステージ (物理側): 道路網 + 地形 + 壁。描画は scene.ts */
 import type { Car } from '../../car';
 import { SCALE } from '../scale';
-import { RoadNetwork, type Road } from '../roads';
+import { RoadNetwork } from '../roads';
 import { buildTerrain, Ground, type Terrain } from '../terrain';
-import { BOUNDS, buildTownLayout, type TownLayout } from './layout';
+import type { TownLayout } from './layout';
+import { TOWN_DEF, type MapDef } from './mapdef';
 import { furnish, planLots, type TownData } from './blocks';
-import { padAt, padGround, planSites, type Sites } from './sites';
+import { padAt, padGround, type Sites } from './sites';
 import { ChannelGround } from './water';
 import { furnishRoadside, type Roadside } from './roadside';
 import type { Gate, GroundInfo, Pose, Stage } from '../stage';
+import { lanePose } from './gates';
 import { CrossingSystem } from './crossings';
 import { TrainSystem, trackOffset } from './trains';
 import { CAR as TCAR } from './train-model';
 import { railFrame } from './rail-profile';
 import { planRailSide, type RailSide } from './rail-side';
-import { planFarm, type Farm } from './farm';
-import { KIND_SIZE, TrafficGraph, TrafficSim, agentBoxes, townSignalized } from './traffic';
+import type { Farm } from './farm';
+import { KIND_SIZE, TrafficGraph, TrafficSim, agentBoxes } from './traffic';
 import { buildParking, ParkedIndex, planBusStops, type BusStop } from './parking';
 import { Forest, TRUNK_HALF } from './forest';
 
@@ -25,7 +27,7 @@ const GROUND_MU: Record<number, [number, number]> = {
 };
 
 export class TownStage implements Stage {
-  readonly kind = 'town' as const;
+  readonly kind: 'town' | 'city';
   readonly layout: TownLayout;
   readonly net: RoadNetwork;
   readonly terrain: Terrain;
@@ -61,33 +63,34 @@ export class TownStage implements Stage {
   /** 遮断かんを折った回数 (game がメッセージに使う) */
   barrierHits = 0;
 
-  /** マップ移動の出入口 (瑞都へ) */
+  /** マップ移動の出入口 */
   readonly gates: Gate[];
   /** 生成の段階ごとの時間 [ms] (検査用) */
   readonly phaseMs: Record<string, number> = {};
 
-  constructor() {
+  constructor(readonly def: MapDef = TOWN_DEF) {
+    this.kind = def.key;
     const t0 = Date.now();
     let tl = t0;
     const lap = (k: string) => { const t = Date.now(); this.phaseMs[k] = (this.phaseMs[k] ?? 0) + t - tl; tl = t; };
-    this.layout = buildTownLayout();
+    this.layout = def.layout();
     lap('layout');
-    this.net = new RoadNetwork(this.layout.roads, BOUNDS);
+    this.net = new RoadNetwork(this.layout.roads, def.bounds);
     lap('net');
-    this.layout.lots = planLots(this.layout, this.net);
+    this.layout.lots = planLots(this.layout, this.net, def);
     lap('lots');
-    this.sites = planSites(this.layout, this.net);
+    this.sites = def.sites(this.layout, this.net);
     lap('sites');
-    this.terrain = buildTerrain(this.layout, this.net, this.sites);
+    this.terrain = buildTerrain(this.layout, this.net, this.sites, def);
     lap('terrain');
-    this.town = furnish(this.layout, this.net, this.terrain);
+    this.town = furnish(this.layout, this.net, this.terrain, def);
     lap('town');
-    this.roadside = furnishRoadside(this.layout, this.net, this.terrain, this.sites, this.town);
+    this.roadside = furnishRoadside(this.layout, this.net, this.terrain, this.sites, this.town, def);
     lap('roadside');
     const stn = this.layout.pois.find((p) => p.kind === 'station') ?? { x: 180, z: 300 };
     this.railSide = planRailSide(this.net, this.town.levels, stn, (x, z) => this.terrain.hf.sample(x, z));
     lap('railSide');
-    this.farm = planFarm(this);
+    this.farm = def.farm(this);
     lap('farm');
     this.forest = new Forest(this.net, this.terrain, this.sites, this.layout.groves);
     lap('forest');
@@ -95,7 +98,7 @@ export class TownStage implements Stage {
     lap('channels');
     this.net.buildWalls((x, z) => this.terrain.hf.sample(x, z), [...this.town.walls, ...this.roadside.walls, ...(this.railSide?.walls ?? []), ...this.farm.walls], (x, z) => padAt(this.sites, x, z) !== null);
     lap('net');
-    const graph = new TrafficGraph(this.net, townSignalized);
+    const graph = new TrafficGraph(this.net, def.signalized);
     this.traffic = new TrafficSim(graph, (Date.now() & 0xffff) + 1);
     lap('traffic');
     // バス停の標柱は 街灯・電柱・信号から 1.5 m 離す
@@ -111,9 +114,7 @@ export class TownStage implements Stage {
     const rail = this.net.roads.find((r) => r.type === 'railway');
     this.trains = new TrainSystem(rail ? rail.s[rail.n - 1] : 0, this.railSide?.stationS);
     lap('trains');
-    // マップ移動の出入口: 湾岸高速の西の端のトンネル (C7 で 西峠・海岸線ロードも足す)
-    const exp = this.net.roads.find((r) => r.id === 'exp');
-    this.gates = exp ? [roadGate(exp, 'exp', '湾岸高速 (西)', 120, -1, 200, { map: 'city', gate: 'exp' })] : [];
+    this.gates = def.gates(this);
     this.buildMs = Date.now() - t0;
   }
 
@@ -268,30 +269,4 @@ export class TownStage implements Stage {
     if (s.oneWay) { dx = r.tx[i]; dz = r.tz[i]; }          // 一方通行 (ランプ) は道路の向きへ
     return { x: cx + dz * off, z: cz - dx * off, heading: Math.atan2(-dx, -dz) };
   }
-}
-
-/** 道路 r の距離 s の、向き dir (+1 = s の増える向き) に進む 左の端の車線 (左側通行) の姿勢 */
-export function lanePose(r: Road, s: number, dir: 1 | -1): Pose & { y: number } {
-  const sv = Math.max(1, Math.min(r.s[r.n - 1] - 1, s));
-  let i = 0; while (i < r.n - 2 && r.s[i + 1] <= sv) i++;
-  const u = (sv - r.s[i]) / ((r.s[i + 1] - r.s[i]) || 1), tx = r.tx[i] * dir, tz = r.tz[i] * dir;
-  const sc = r.sec, off = sc.oneWay ? 0 : sc.median / 2 + sc.innerShoulder + (sc.lanesPerSide - 0.5) * sc.laneWidth;
-  const cx = r.x[i] + (r.x[i + 1] - r.x[i]) * u, cz = r.z[i] + (r.z[i + 1] - r.z[i]) * u;
-  // 左側通行: 進む向きの左 = (tz, −tx)
-  return { x: cx + tz * off, z: cz - tx * off, heading: Math.atan2(-tx, -tz), y: r.h[i] + (r.h[i + 1] - r.h[i]) * u };
-}
-
-/**
- * 道路の上の 出入口: 距離 sGate を 向き dir に過ぎると 移動。到着は 距離 sArrive に 反対向き (外へ) で出てくる。
- * 横の範囲は 舗装の幅 (歩道は除く) + 1 m
- */
-export function roadGate(r: Road, id: string, name: string, sGate: number, dir: 1 | -1, sArrive: number, to: Gate['to']): Gate {
-  let i = 0; while (i < r.n - 2 && r.s[i + 1] <= sGate) i++;
-  const u = (sGate - r.s[i]) / ((r.s[i + 1] - r.s[i]) || 1);
-  return {
-    id, name, to,
-    x: r.x[i] + (r.x[i + 1] - r.x[i]) * u, z: r.z[i] + (r.z[i + 1] - r.z[i]) * u,
-    dx: r.tx[i] * dir, dz: r.tz[i] * dir, hw: r.hw + 1,
-    arrive: lanePose(r, sArrive, dir > 0 ? -1 : 1),
-  };
 }

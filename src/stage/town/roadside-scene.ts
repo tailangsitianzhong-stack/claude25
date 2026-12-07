@@ -8,7 +8,6 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { makeCanvas, roadTexture } from '../../textures';
 import { SCALE } from '../scale';
 import { sstep, type P2 } from '../geom';
-import { coastZ, BOUNDS } from './layout';
 import { padAt, padH, type Pad } from './sites';
 import { Buf } from './buf';
 import { buildSignAtlas, type SignAtlas } from './signs';
@@ -490,6 +489,7 @@ export class RoadsideScene {
   // ------------------------------------------------------------------ 岬の灯台
   private buildLighthouse() {
     const L = this.stage.roadside.lighthouse;
+    if (!L) return;
     const g = new THREE.Group(); g.position.set(L.x, L.y, L.z);
     const white = new THREE.MeshStandardMaterial({ color: 0xf2f1ec, roughness: 0.5 });
     const dark = new THREE.MeshStandardMaterial({ color: 0x2d3033, roughness: 0.6, metalness: 0.3 });
@@ -528,6 +528,7 @@ export class RoadsideScene {
     // 岸線: 各 x で海から陸へ進み、地面が 0 を超える所
     const pos: number[] = [], uv: number[] = [], idx: number[] = [];
     let prev: { x: number; z: number } | null = null, n = 0;
+    const BOUNDS = this.stage.def.bounds, coastZ = this.stage.def.coastZ;
     for (let x = BOUNDS.x0 + 4; x <= BOUNDS.x1 - 4; x += 6) {
       let z = coastZ(x) - 160, ok = false;
       if (hf.sample(x, z) > 0) { prev = null; continue; }

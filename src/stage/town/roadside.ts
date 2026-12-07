@@ -13,6 +13,7 @@ import { mulberry32, type P2 } from '../geom';
 import type { Road, RoadNetwork, Wall } from '../roads';
 import type { Terrain } from '../terrain';
 import type { TownLayout } from './layout';
+import type { MapDef } from './mapdef';
 import type { Building, PaintQuad, Prop, TownData } from './blocks';
 import { padAt, padH, padContains, type Pad, type Sites } from './sites';
 
@@ -42,7 +43,7 @@ export interface Roadside {
   boats: Boat[];
   tetrapods: Tetrapod[];
   harborLights: HarborLight[];
-  lighthouse: { x: number; y: number; z: number };
+  lighthouse: { x: number; y: number; z: number } | null;
   /** トンネル (道路と点の範囲、名前) */
   tunnels: { road: Road; i0: number; i1: number; name: string }[];
   walls: Wall[];
@@ -85,7 +86,7 @@ export function findCorners(r: Road): Corner[] {
   return out;
 }
 
-export function furnishRoadside(layout: TownLayout, net: RoadNetwork, terrain: Terrain, sites: Sites, town: TownData): Roadside {
+export function furnishRoadside(layout: TownLayout, net: RoadNetwork, terrain: Terrain, sites: Sites, town: TownData, def: Pick<MapDef, 'key' | 'name'> = { key: 'town', name: '潮見' }): Roadside {
   const hf = terrain.hf, rnd = mulberry32(2525);
   const delineators: Delineator[] = [], mirrors: Prop[] = [], boards: Board[] = [], posts: Post[] = [], beams: Beam[] = [];
   const containers: Container[] = [], cranes: Crane[] = [], boats: Boat[] = [], tetrapods: Tetrapod[] = [], harborLights: HarborLight[] = [];
@@ -208,14 +209,16 @@ export function furnishRoadside(layout: TownLayout, net: RoadNetwork, terrain: T
 
   // ---- 峠の入口の看板 ----
   for (const [id, title, sub] of [['wtouge', '西峠', 'NISHI PASS  5.1km'], ['etouge', '東峠', 'HIGASHI PASS  3.6km']] as const) {
-    const r = net.roads.find((q) => q.id === id)!;
+    const r = net.roads.find((q) => q.id === id);
+    if (!r) continue;
     roadSign(r, 40, 1, [{ key: `guide:blue|${title}|${sub}`, w: 2.6, h: 1.2 }], 1.8);
   }
 
   // ---- 高速: 門型の案内標識 (IC・PA・SA の予告) ----
-  const exp = net.roads.find((r) => r.id === 'exp')!;
+  const exp = net.roads.find((r) => r.id === 'exp');
   const idxX = (r: Road, x: number) => { let b = 0, d = Infinity; for (let i = 0; i < r.n; i++) { const e = Math.abs(r.x[i] - x); if (e < d) { d = e; b = i; } } return b; };
   const gantry = (s: number, dir: number, text: string, sub: string) => {
+    if (!exp) return;
     const i = at(exp, s);
     if (exp.struct[i] === 1) return;
     // 片側 (進行方向の車線の上) をまたぐ: 分離帯の端から路肩の外まで
@@ -231,7 +234,7 @@ export function furnishRoadside(layout: TownLayout, net: RoadNetwork, terrain: T
     boards.push({ x: m.x + fx * 0.3, y: top - 0.9, z: m.z + fz * 0.3, nx: fx, nz: fz, w: 7.5, h: 2.6, face: { key: `guide:green|${text}|${sub}`, w: 7.5, h: 2.6 } });
     box(a.x, a.z, 0.3); box(b.x, b.z, 0.3);
   };
-  {
+  if (exp && def.key === 'town') {        // 潮見の IC・PA・SA の予告 (瑞都は C3 で)
     const sIC = exp.s[idxX(exp, 0)], sW = exp.s[idxX(exp, -1250)], sE = exp.s[idxX(exp, 1300)];
     const pa = sites.pads.find((p) => p.id === 'pa'), sa = sites.pads.find((p) => p.id === 'sa');
     // 東行き (+方向)
@@ -258,7 +261,7 @@ export function furnishRoadside(layout: TownLayout, net: RoadNetwork, terrain: T
     while (i < r.n) {
       if (r.struct[i] !== 1) { i++; continue; }
       let j = i; while (j < r.n && r.struct[j] === 1) j++;
-      const name = r.x[i] < 0 ? '西潮見トンネル' : '東潮見トンネル', L = Math.round(r.s[j - 1] - r.s[i]);
+      const name = `${r.x[i] < 0 ? '西' : '東'}${def.name}トンネル`, L = Math.round(r.s[j - 1] - r.s[i]);
       tunnels.push({ road: r, i0: i, i1: j - 1, name });
       for (const [k, dir] of [[i, 1], [j - 1, -1]] as const) {
         if (k === 0 || k === r.n - 1) continue;          // 地図の端 (山の中) には坑口がない
@@ -419,9 +422,12 @@ export function furnishRoadside(layout: TownLayout, net: RoadNetwork, terrain: T
   }
 
   // ---- 岬の灯台 ----
-  const [lx, lz] = sites.lighthouse;
-  const lighthouse = { x: lx, y: hf.sample(lx, lz), z: lz };
-  box(lx, lz, 2.2);
+  let lighthouse: Roadside['lighthouse'] = null;
+  if (sites.lighthouse) {
+    const [lx, lz] = sites.lighthouse;
+    lighthouse = { x: lx, y: hf.sample(lx, lz), z: lz };
+    box(lx, lz, 2.2);
+  }
 
   // ---- PA・SA の島 (縁石と植え込み) の当たり判定 ----
   for (const isl of sites.islands) {
