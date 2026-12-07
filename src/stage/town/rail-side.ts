@@ -45,6 +45,11 @@ export function planRailSide(net: RoadNetwork, levels: LevelCrossing[], station:
   for (let s = POLE_SPACING / 2; s < L - 12; s += POLE_SPACING) {
     if (zones.some(([a, b]) => s > a && s < b)) continue;
     if (Math.abs(s - (stationS + FOOT.off)) < 3) continue;
+    // 跨線橋 (線路の上を越える道路) の下と そのそば 4 m には立てない
+    const f = railFrame(rail, s), y = rail.h[f.i];
+    let over = false;
+    net.forEachNear(f.x, f.z, 40, (o, k, t, d) => { if (!over && o !== rail && d <= o.hw + o.sec.sidewalk + 4 && o.level(k, t) > y + 3) over = true; });
+    if (over) continue;
     poles.push(s);
   }
   const platforms: Platform[] = [

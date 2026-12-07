@@ -99,7 +99,11 @@ export interface TownLayout {
   interchanges: Interchange[];
 }
 
-const STEP = 2;          // 道路の中心線の間隔 [m]
+const STEP = 2;
+/** 線路の通る街区 (z の範囲)。街路はここで切る */
+export const RAIL_BLOCK = [240, 360] as const;
+/** 大通りの跨線橋: 持ち上げ h [m]、上りの区間 z0→z1、下りの区間 z2→z3 */
+export const OVERPASS = { h: 7.9, z0: 126, z1: 252, z2: 342, z3: 476 };          // 道路の中心線の間隔 [m]
 
 /**
  * 縦断を自動で決める: 自然地形を平滑化 → 固定点に合わせる → 勾配の上限で削る、を数回繰り返す
@@ -426,7 +430,14 @@ export function buildTownLayout(): TownLayout {
     const z0 = coastZ(0) + 70, zA = 1080;
     const pts: P2[] = [];
     for (let z = z0; z <= zA + 0.01; z += STEP) pts.push([0, z]);
-    add({ id: 'avenue', name: '中央大通り', type: 'avenue', pts, hs: pts.map(([x, z]) => naturalHeight(x, z)) });
+    // 跨線橋 (B1): 線路と その両隣の東西の道 (z 240 の補助幹線・z 360 の街路) を まとめて越える。
+    // z 120・480 の交差点は 地面の高さのまま。勾配 約 6% (道路構造令の特例値の内)、角は 24 m の移動平均で丸める
+    const lift = pts.map(([, z]) => OVERPASS.h * Math.min(1, Math.max(0, (z - OVERPASS.z0) / (OVERPASS.z1 - OVERPASS.z0)), Math.max(0, (OVERPASS.z3 - z) / (OVERPASS.z3 - OVERPASS.z2))));
+    const W = 6;   // ±12 m
+    const sm = lift.map((_, i) => { let a = 0, c = 0; for (let k = Math.max(0, i - W); k <= Math.min(lift.length - 1, i + W); k++) { a += lift[k]; c++; } return a / c; });
+    const hs = pts.map(([x, z], i) => naturalHeight(x, z) + sm[i]);
+    const struct = new Uint8Array(pts.length).map((_, i) => (sm[i] > 0.8 ? 2 : 0));
+    add({ id: 'avenue', name: '中央大通り', type: 'avenue', pts, hs, struct });
     const m = shiomi.map, JB = shiomi.def.junction;
     const st = catmull([[0, zA - 14], [0, zA - 4], m(0, JB + 40), m(0, JB), m(0, IC.fork)], STEP);
     add({ id: 'ic0-stem', name: '潮見IC 取付道路', type: 'link', pts: st, hs: st.map(([x, z]) => naturalHeight(x, z)) });
@@ -475,7 +486,12 @@ export function buildTownLayout(): TownLayout {
   for (let x = town.x0; x <= town.x1; x += town.cell) {
     if (x === 0) continue;                       // 中央大通り
     const col = x % 360 === 0;
-    line(`sx${x}`, col ? '補助幹線' : '街路', col ? 'collector' : 'local', [x, town.z0], [x, town.z1]);
+    if (col) line(`sx${x}`, '補助幹線', 'collector', [x, town.z0], [x, town.z1]);
+    else {
+      // 街路は 線路の両隣の街区 (z 240〜360) で切って T 字路にする (踏切は 補助幹線の 4 か所だけ。B1)
+      line(`sx${x}`, '街路', 'local', [x, town.z0], [x, RAIL_BLOCK[0]]);
+      line(`sxs${x}`, '街路', 'local', [x, RAIL_BLOCK[1]], [x, town.z1]);
+    }
     if (col) {                                   // 補助幹線は海岸線ロードまで延ばす
       const zc = coastRoadZ(x);
       // 高架ぎみの海岸線ロードから街へ: 両端の高さを固定し、勾配 7% 以内でつなぐ

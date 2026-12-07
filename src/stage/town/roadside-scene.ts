@@ -204,7 +204,8 @@ export class RoadsideScene {
         if (r.struct[i] !== 2) { i++; continue; }
         let j = i; while (j < r.n && r.struct[j] === 2) j++;
         const a0 = Math.max(0, i - 1), a1 = Math.min(r.n - 1, j);       // 両端は 1 点外まで (盛土との継ぎ目を隠す)
-        const E = r.hw + 0.8, DECK = 2.2;
+        // 高速・ランプは 厚い床版 (2.2 m + 主桁 1.0 m)。歩道のある街の跨線橋は 薄い床版 (1.2 m + 0.5 m) を 歩道の外まで
+        const heavy = r.type === 'expressway' || r.type === 'ramp', E = r.hw + (r.sec.sidewalk > 0 ? r.sec.sidewalk + 0.45 : 0.8), DECK = heavy ? 2.2 : 1.2, GIR = heavy ? 1.0 : 0.5;
         const P = (k: number, o: number, dy: number) => [r.x[k] - r.tz[k] * o, r.surfaceH(k, 0, Math.max(-r.hw, Math.min(r.hw, o))) + dy, r.z[k] + r.tx[k] * o];
         for (let k = a0; k < a1; k++) {
           const buf = this.bin((r.x[k] + r.x[k + 1]) / 2, (r.z[k] + r.z[k + 1]) / 2, 'conc');
@@ -217,7 +218,7 @@ export class RoadsideScene {
             buf.quad(P(k, s * r.hw, 0.02), P(k + 1, s * r.hw, 0.02), P(k + 1, s * E, 0.05), P(k, s * E, 0.05), C.concOld);
           }
           // 床版の下の主桁 (影の線)
-          for (const o of [-r.hw * 0.55, 0, r.hw * 0.55]) buf.quad(P(k, o - 0.8, -DECK - 1.0), P(k + 1, o - 0.8, -DECK - 1.0), P(k + 1, o + 0.8, -DECK - 1.0), P(k, o + 0.8, -DECK - 1.0), C.concDark);
+          for (const o of [-r.hw * 0.55, 0, r.hw * 0.55]) buf.quad(P(k, o - 0.8, -DECK - GIR), P(k + 1, o - 0.8, -DECK - GIR), P(k + 1, o + 0.8, -DECK - GIR), P(k, o + 0.8, -DECK - GIR), C.concDark);
         }
         // 橋脚: 約 32 m ごと、左右 2 本 + 横梁
         let next = r.s[i] + 16;
@@ -229,7 +230,7 @@ export class RoadsideScene {
             const offs = r.hw > 9 ? [-r.hw * 0.5, r.hw * 0.5] : [0];
             const pts = offs.map((o) => ({ x: cx - r.tz[k] * o, z: cz + r.tx[k] * o }));
             const g = pts.map((p) => hf.sample(p.x, p.z));
-            const top = cy - DECK - 1.0;
+            const top = cy - DECK - GIR;
             if (pts.some((p, q) => top - g[q] < 2.5 || net.overOtherRoad(r, p.x, p.z, 2.5) || padAt(this.stage.sites, p.x, p.z))) continue;
             const buf = this.bin(cx, cz, 'conc');
             pts.forEach((p, q) => this.column(buf, p.x, p.z, g[q] - 1.5, top - 1.4, 1.1, C.pier));

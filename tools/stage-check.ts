@@ -148,7 +148,7 @@ for (const r of net.roads) {
   let onPave = 0, pw = '';
   for (const [name, list] of [['街灯', T.lamps], ['電柱', T.poles], ['信号', T.signals], ['踏切', T.crossings]] as const) for (const p of list) {
     const dMin = new Map<Road, number>();
-    net.forEachNear(p.x, p.z, 20, (o, _i, _t, d) => { if (o.type !== 'railway') dMin.set(o, Math.min(dMin.get(o) ?? Infinity, d)); });
+    net.forEachNear(p.x, p.z, 20, (o, i, t, d) => { if (o.type !== 'railway' && Math.abs(o.level(i, t) - p.y) < LEVEL_SEP) dMin.set(o, Math.min(dMin.get(o) ?? Infinity, d)); });
     for (const [o, d] of dMin) {
       // 中央分離帯の踏切の柱は 分離帯の幅の中 (縁から 0.15 m 以上内側) ならよい
       const inMedian = 'median' in p && p.median && o === p.road && d < o.sec.median / 2 - 0.15;
@@ -166,6 +166,18 @@ for (const r of net.roads) {
     sigHi = Math.max(sigHi, hd);
   }
   check(`信号の灯器の高さ (${T.signals.length} 基): 腕の下の路面から 5.0〜6.0 m`, sigLo >= 5.0 && sigHi <= 6.0, `最低 ${sigLo.toFixed(2)} m ${sigAt}、最高 ${sigHi.toFixed(2)} m`);
+  // 跨線橋 (B1): 大通りは 線路と z 240・360 の道の上を越える。床版の下 (路面 − 1.7 m) から 架線 (レールの頭 + 5.2 m) まで 0.4 m 以上、道路の上は 4.5 m 以上。
+  // 下を通る道路とは 交差点にならない (信号なし)。南北の街路は 線路の街区で切れて 踏切がない
+  {
+    const av = net.roads.find((r) => r.id === 'avenue')!, rail = net.roads.find((r) => r.type === 'railway')!;
+    const under = (o: Road) => { let lo = Infinity; for (let i = 0; i < av.n; i++) { if (av.struct[i] !== 2) continue; net.forEachNear(av.x[i], av.z[i], 30, (q, k, t, d) => { if (q === o && d <= q.hw + 0.3) lo = Math.min(lo, av.h[i] - 1.7 - q.level(k, t)); }); } return lo; };
+    const cRail = under(rail) - 0.3 - 5.2, c240 = under(net.roads.find((r) => r.id === 'sz240')!), c360 = under(net.roads.find((r) => r.id === 'sz360')!);
+    const sigBad = T.signals.filter((sg) => Math.abs(sg.x) < 25 && sg.z > 200 && sg.z < 400).length;
+    const cut = net.roads.filter((r) => /^sxs?-?\d+$/.test(r.id) && r.type === 'local').every((r) => Math.max(...r.z) <= 241 || Math.min(...r.z) >= 359);
+    check('跨線橋: 大通りが 線路と z 240・360 の道の上を越え、架線まで 0.4 m・道路の上 4.5 m 以上。下の道路と交差点にならず、街路は 線路の街区で切れる',
+      cRail >= 0.4 && c240 >= 4.5 && c360 >= 4.5 && sigBad === 0 && cut,
+      `架線との すき間 ${cRail.toFixed(2)} m、z 240 の道の上 ${c240.toFixed(2)} m、z 360 の道の上 ${c360.toFixed(2)} m、跨線橋の下の信号 ${sigBad}、街路の切れ目 ${cut ? 'OK' : 'NG'}`);
+  }
   // 橋: 水面から床版の下まで 0.5 m 以上
   let minClr = Infinity, cw = '';
   const rivers = st.layout.waterways.map((w, n) => ({ w, lv: st.terrain.water[n].levels })).filter((o) => !isChannel(o.w.kind));
@@ -667,7 +679,7 @@ for (const LAT of [0.7, 0.9]) {
       }
     }
   }
-  check(`踏切 ${L.length} か所: 線路の手前と向こうの両側とも 遮断かんが車道の全幅を覆い、柱は線路から 3.5 m 以上`, L.length >= 10 && bad.length === 0, bad.length ? bad.slice(0, 4).join(', ') : `柱 ${L.reduce((a, l) => a + l.posts.length, 0)} 本、中央分離帯の柱 ${L.reduce((a, l) => a + l.posts.filter((p) => p.median).length, 0)} 本`);
+  check(`踏切 ${L.length} か所 (補助幹線だけ): 線路の手前と向こうの両側とも 遮断かんが車道の全幅を覆い、柱は線路から 3.5 m 以上`, L.length === 4 && L.every((l) => l.road.type === 'collector') && bad.length === 0, bad.length ? bad.slice(0, 4).join(', ') : `柱 ${L.reduce((a, l) => a + l.posts.length, 0)} 本、中央分離帯の柱 ${L.reduce((a, l) => a + l.posts.filter((p) => p.median).length, 0)} 本`);
 
   const near = (a: number, b: number, tol = 0.11) => Math.abs(a - b) <= tol;
   // 試験: 全部の踏切を 26 秒 → 警報 5 s、降下 6 s、閉、上昇 4 s、開
@@ -770,7 +782,7 @@ for (const LAT of [0.7, 0.9]) {
     if (maxOn === 0) bad.push(`${dir} 踏切の上を通らない`);
     if (cs.gates.some((gt) => gt.state !== 'open')) bad.push(`${dir} 最後に踏切が開かない`);
   }
-  check('電車の走行 (両方向 20 m/s): 車体が踏切の上にある間は その踏切が必ず閉じている・走り終えたら全部開く', bad.length === 0, bad.length ? bad.slice(0, 4).join(', ') : '17 か所 × 2 方向');
+  check('電車の走行 (両方向 20 m/s): 車体が踏切の上にある間は その踏切が必ず閉じている・走り終えたら全部開く', bad.length === 0, bad.length ? bad.slice(0, 4).join(', ') : `${st.town.levels.length} か所 × 2 方向`);
   // ───── R3: 運行・駅・架線 ─────
   const rs = st.railSide!;
   const P = (s: number, lat: number) => { const f = railFrame(rail, s); return [f.x - f.tz * lat, f.z + f.tx * lat] as const; };
@@ -831,7 +843,7 @@ for (const LAT of [0.7, 0.9]) {
   // ───── R4: 踏切と 交通・自車 ─────
   {
     const g = st.traffic.g, levels = st.town.levels;
-    const pick = [...levels].sort((a, b) => b.road.hw - a.road.hw).filter((_, i) => i % 2 === 0).slice(0, 8);
+    const pick = [...levels, ...levels];      // 4 か所 × 2 回 (種を変えて)
     let inClosed = 0, withTrain = 0, crossed = 0, waited = 0, stuck = 0, ovl = 0, trainsN = 0;
     const where: string[] = [], waitIds = new Set<string>(), crossIds = new Set<string>();
     const onPlate = (a: Agent, lc: typeof levels[number]) => {
@@ -894,7 +906,7 @@ for (const LAT of [0.7, 0.9]) {
       trainsN += ids.size;
     }
     crossed = crossIds.size; waited = waitIds.size;
-    check('踏切と交通 (電車 多め・踏切 8 か所 × 3 分): 閉じた踏切の中に車がいない・電車と重ならない・踏切で待って渡る',
+    check('踏切と交通 (電車 多め・踏切 4 か所 × 2 回 × 3 分): 閉じた踏切の中に車がいない・電車と重ならない・踏切で待って渡る',
       inClosed === 0 && withTrain === 0 && crossed > 100 && waited > 20 && stuck < 120 && ovl === 0,
       `渡った ${crossed} 台、踏切で待った ${waited} 台、閉じた踏切の中 ${inClosed}、電車と重なり ${withTrain}、車どうしの重なり ${ovl}、最長の停止 ${stuck.toFixed(0)}s、電車 ${trainsN} 本${where.length ? ' / ' + where.join(', ') : ''}`);
 

@@ -471,7 +471,7 @@ export class TownScene implements Scenery {
     for (const br of this.stage.town.bridges) {
       const r = br.road, lift = r.rank * 0.004, H = br.half;
       const Pb = (i: number, off: number, dy: number) => [r.x[i] - r.tz[i] * off, r.surfaceH(i, 0, Math.sign(off) * Math.min(Math.abs(off), r.hw)) + lift + dy, r.z[i] + r.tx[i] * off];
-      for (let i = br.i0; i < br.i1; i++) {
+      if (!br.noDeck) for (let i = br.i0; i < br.i1; i++) {
         const b = bucket(r.x[i], r.z[i]);
         b.misc.quad(Pb(i, H, -BR.deck), Pb(i, -H, -BR.deck), Pb(i + 1, -H, -BR.deck), Pb(i + 1, H, -BR.deck), CONC);
       }
