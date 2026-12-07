@@ -1957,13 +1957,14 @@ driveAll(city, '瑞都: ');
     if (!back || back.to.map !== mk || back.to.gate !== g.id) bad.push(`${mk}:${g.id} の行き先 ${g.to.map}:${g.to.gate} が対になっていない`);
     const car = new Car(), gi = newGround2();
     // 1) 近づく: 出入口の 80 m 手前の 左の車線から 30 m/s。移動ゾーンに入ってから 暗くなりきる 1.0 s は 300 km/h でも 壁に当たらない
-    const lat = 11.5, sx = g.x - g.dx * 80 + g.dz * lat, sz = g.z - g.dz * 80 - g.dx * lat;
+    // 左の車線: 道路の中心から 到着の車線 (反対向き) と 同じだけ離れた 左側
+    const lat = Math.abs(S.net.query(g.arrive.x, g.arrive.z, 1)?.off ?? 0), sx = g.x - g.dx * 80 + g.dz * lat, sz = g.z - g.dz * 80 - g.dx * lat;
     car.reset(sx, sz, Math.atan2(-g.dx, -g.dz)); S.setLevel?.(g.arrive.y);
     let tIn = -1, hitApproach = 0, hitFade = 0, off = 0;
     for (let k = 0; k < 600 && tIn < 0; k++) {
       car.vx = g.dx * 30; car.vz = g.dz * 30; car.x += car.vx * 0.01; car.z += car.vz * 0.01;
       hitApproach = Math.max(hitApproach, S.collide(car));
-      if (!S.ground(car.x, car.z, gi).onRoad) off++;
+      if (!S.ground(car.x, car.z, gi).onRoad) off++; else S.setLevel?.(gi.y);     // ゲームと同じく 高さを 車に合わせる (坂のトンネル)
       if (inGate(g, car.x, car.z, car.vx, car.vz)) tIn = k * 0.01;
     }
     for (let k = 0; k < 100; k++) { car.vx = g.dx * 83; car.vz = g.dz * 83; car.x += car.vx * 0.01; car.z += car.vz * 0.01; hitFade = Math.max(hitFade, S.collide(car)); }
@@ -1975,7 +1976,7 @@ driveAll(city, '瑞都: ');
     for (let k = 0; k < 300; k++) {
       c2.vx = fx * 30; c2.vz = fz * 30; c2.x += c2.vx * 0.01; c2.z += c2.vz * 0.01;
       hitArr = Math.max(hitArr, S.collide(c2));
-      if (!S.ground(c2.x, c2.z, gi).onRoad) offA++;
+      if (!S.ground(c2.x, c2.z, gi).onRoad) offA++; else S.setLevel?.(gi.y);
       for (const q of S.gates) if (inGate(q, c2.x, c2.z, c2.vx, c2.vz)) reenter++;
     }
     const dirOk = fx * g.dx + fz * g.dz < -0.95;
@@ -1984,11 +1985,16 @@ driveAll(city, '瑞都: ');
     if (reenter || hitArr > 0 || offA || !dirOk) bad.push(`${mk}:${g.id} 到着: 再び入る ${reenter}・壁 ${hitArr.toFixed(1)}・舗装の外 ${offA}・向き ${dirOk ? 'OK' : '逆'}`);
     lines.push(`${mk}:${g.id} (${g.name}) → ${g.to.map}:${g.to.gate} 入るまで ${tIn.toFixed(2)}s`);
   }
-  const tg = st.gates.find((g) => g.id === 'exp');
-  const exp = net.roads.find((r) => r.id === 'exp')!;
-  const inTunnel = tg ? (() => { const q = net.query(tg.x, tg.z, 1); return !!q && exp.struct[Math.round(q.s / (exp.length / (exp.n - 1)))] === 1; })() : false;
+  // 出入口は すべて トンネルの中 (潮見 3・瑞都 3)
+  const tunnels: string[] = [];
+  for (const [mk, S] of Object.entries(maps)) for (const g of S.gates) {
+    const q = S.net.query(g.x, g.z, 1), r = q?.road;
+    const ok = !!q && !!r && r.struct[Math.round(q.s / (r.length / (r.n - 1)))] === 1;
+    if (!ok) bad.push(`${mk}:${g.id} が トンネルの中にない`); else tunnels.push(`${mk}:${g.id}`);
+  }
+  const inTunnel = tunnels.length >= 6 && st.gates.length === 3 && city.gates.length === 3;
   check('マップ移動 (C1): 出入口が対になり、近づくと移動ゾーンに入り (暗転の 1 秒は 300 km/h でも壁に当たらない)、着いた所から外へ走り出せる',
-    bad.length === 0 && lines.length >= 2 && inTunnel, `${lines.join(' / ')}、潮見の出入口は トンネルの中 ${inTunnel ? 'はい' : 'いいえ'}${bad.length ? '、' + bad.join(' / ') : ''}`);
+    bad.length === 0 && lines.length >= 6 && inTunnel, `${lines.join(' / ')}、トンネルの中 ${tunnels.length} / 6${bad.length ? '、' + bad.join(' / ') : ''}`);
 }
 
 console.log(failed ? `\n${failed} 件失敗` : '\nすべてOK');

@@ -23,6 +23,7 @@ import {
 import type { MapDef } from '../town/mapdef';
 import { emptyFarm } from '../town/mapdef';
 import { roadGate } from '../town/gates';
+import type { Gate } from '../stage';
 import { planCityBlock } from './blocks';
 import { buildCityRail, cityRailSide, railKeepOut, RAIL_Z, STATION_X } from './rail';
 
@@ -213,7 +214,8 @@ export function buildCityLayout(): TownLayout {
   // ---- 海沿いの道 (海岸通りの東の端 → 東の岬のトンネル。C7 で 潮見の海岸線ロードへ) ----
   {
     const shore = (x: number, d = 55): P2 => [x, cityCoastZ(x) + d];
-    const pts = catmull([[GRID.x1, GRID.z0], [1560, -1150], shore(1700), shore(1860), shore(2020), shore(2180), shore(2310, 80), [2490, -1660]], STEP);
+    const e0 = shore(2140, 75);   // ここから東の端まで まっすぐ (出入口の前後)
+    const pts = catmull([[GRID.x1, GRID.z0], [1560, -1150], shore(1700), shore(1860), shore(2020), e0, [(e0[0] + 2490) / 2, (e0[1] - 1660) / 2], [2490, -1660]], STEP);
     const hs = autoProfile(pts, { window: 120, gmax: 0.06, base: (x, z) => Math.max(4, basin(x, z)), fixed: [{ i: 0, h: nat(GRID.x1, GRID.z0) }], minH: 4 });
     add({ id: 'coast', name: '瑞都 海沿いの道', type: 'coast', pts, hs, struct: structOf(pts, hs, nat) });
   }
@@ -291,11 +293,14 @@ export const CITY_DEF: MapDef = {
   signalPlan: (x, z) => (SCRAMBLE.some(([sx, sz]) => Math.hypot(x - sx, z - sz) < 25) ? 2 : 0),
   freeSignals: ['diag'],
   gates: (st) => {
-    // 高速の東の端のトンネル → 潮見の湾岸高速 (西の端)
-    const exp = st.net.roads.find((r) => r.id === 'exp');
-    if (!exp) return [];
-    const L = exp.length;
-    return [roadGate(exp, 'exp', '瑞都高速 (東・潮見方面)', L - 120, 1, L - 200, { map: 'town', gate: 'exp' })];
+    // 東の端のトンネル 3 本 → 潮見の西の端 (高速・西峠の旧道・岬トンネル)
+    const road = (id: string) => st.net.roads.find((r) => r.id === id);
+    const out: Gate[] = [];
+    for (const [id, name, to] of [['exp', '瑞都高速 (東・潮見方面)', 'exp'], ['pass', '瑞都峠 (東・潮見 西峠方面)', 'kyudo'], ['coast', '海沿いの道 (東・潮見 海岸線方面)', 'misaki']] as const) {
+      const r = road(id);
+      if (r) out.push(roadGate(r, id, name, r.length - 120, 1, r.length - 200, { map: 'town', gate: to }));
+    }
+    return out;
   },
 };
 

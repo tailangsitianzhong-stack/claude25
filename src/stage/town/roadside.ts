@@ -49,6 +49,13 @@ export interface Roadside {
   walls: Wall[];
 }
 
+/** トンネルの名前 (地図:道路。なければ 「西潮見トンネル」 など) */
+const TUNNEL_NAMES: Record<string, string> = { 'town:kyudo': '旧峠トンネル', 'town:misaki': '岬トンネル', 'city:pass': '瑞都峠トンネル', 'city:coast': '東岬トンネル' };
+/** 隣の街への 案内 (C7): road = 出入口へ向かう道、from = 枝分かれする本線 */
+const EXIT_GUIDES: Record<string, { road: string; from?: string; to: string; sub: string }[]> = {
+  town: [{ road: 'kyudo', from: 'wtouge', to: '瑞都', sub: 'MIZUTO  旧道' }, { road: 'misaki', from: 'coast', to: '瑞都', sub: 'MIZUTO  岬トンネル' }],
+  city: [{ road: 'pass', to: '潮見', sub: 'SHIOMI  西峠' }, { road: 'coast', to: '潮見', sub: 'SHIOMI  海岸線' }],
+};
 const ROADSIDE_TYPES = new Set(['touge', 'touge-wide', 'coast', 'link', 'rural']);
 
 /** 道路の点 i の右向き曲率 [1/m] (前後 ±w 点の接線の変化) */
@@ -218,6 +225,24 @@ export function furnishRoadside(layout: TownLayout, net: RoadNetwork, terrain: T
     roadSign(r, 40, 1, [{ key: `guide:blue|${title}|${sub}`, w: 2.6, h: 1.2 }], 1.8);
   }
 
+  // ---- 隣の街への 案内標識 (C7): 枝分かれの手前 (両方向) と、出入口へ向かう道の入口 ----
+  for (const g of EXIT_GUIDES[def.key] ?? []) {
+    const r = net.roads.find((q) => q.id === g.road), main = g.from ? net.roads.find((q) => q.id === g.from) : undefined;
+    if (!r) continue;
+    roadSign(r, 30, 1, [{ key: `guide:blue|${g.to}|${g.sub}`, w: 2.6, h: 1.2 }], 1.8);
+    if (!main) continue;
+    // 枝分かれの位置 (本線の上) と、それぞれの向きから見た 曲がる側
+    const q = net.query(r.x[0], r.z[0], 2, r.h[0]);
+    if (!q || q.road !== main) continue;
+    const bx = r.tx[0], bz = r.tz[0];
+    for (const dir of [1, -1] as const) {
+      const tx = main.tx[q.i] * dir, tz = main.tz[q.i] * dir;
+      if (bx * tx + bz * tz < -0.5) continue;                     // 戻る向きの枝 (鋭角) は案内しない
+      const left = bx * tz - bz * tx > 0;                         // 進む向きの左 = (tz, −tx)
+      roadSign(main, q.s - dir * 70, dir, [{ key: `guide:blue|${left ? '← ' : ''}${g.to}${left ? '' : ' →'}|${g.sub}`, w: 2.6, h: 1.2 }], 1.8);
+    }
+  }
+
   // ---- 高速: 門型の案内標識 (IC・PA・SA の予告) ----
   const exp = net.roads.find((r) => r.id === 'exp');
   const idxX = (r: Road, x: number) => { let b = 0, d = Infinity; for (let i = 0; i < r.n; i++) { const e = Math.abs(r.x[i] - x); if (e < d) { d = e; b = i; } } return b; };
@@ -256,6 +281,7 @@ export function furnishRoadside(layout: TownLayout, net: RoadNetwork, terrain: T
     gantry(sE + 260, -1, '出口  東峠', 'EXIT  HIGASHI');
     gantry(sW + 900, -1, '西 IC  1km', 'NISHI  西峠 西連絡道');
     if (sa?.i1 !== undefined) gantry(exp.s[sa.i1] + 800, -1, '湾岸 SA  1km', 'WANGAN SA  P  GS  WC');
+    gantry(sW - 450, -1, '瑞都  直進', 'MIZUTO  湾岸高速');
   }
 
   // ---- トンネル: 名板 (坑口の上) ----
@@ -265,12 +291,13 @@ export function furnishRoadside(layout: TownLayout, net: RoadNetwork, terrain: T
     while (i < r.n) {
       if (r.struct[i] !== 1) { i++; continue; }
       let j = i; while (j < r.n && r.struct[j] === 1) j++;
-      const name = `${r.x[i] < 0 ? '西' : '東'}${def.name}トンネル`, L = Math.round(r.s[j - 1] - r.s[i]);
+      const name = TUNNEL_NAMES[`${def.key}:${r.id}`] ?? `${r.x[i] < 0 ? '西' : '東'}${def.name}トンネル`, L = Math.round(r.s[j - 1] - r.s[i]);
       tunnels.push({ road: r, i0: i, i1: j - 1, name });
       for (const [k, dir] of [[i, 1], [j - 1, -1]] as const) {
         if (k === 0 || k === r.n - 1) continue;          // 地図の端 (山の中) には坑口がない
         const fx = -dir * r.tx[k], fz = -dir * r.tz[k];
-        for (const sd of [-1, 1]) {
+        // 2 車線の道は 中央に 1 枚、広い道は 上り・下りの 上に 1 枚ずつ
+        for (const sd of r.hw < 7 ? [0] : [-1, 1]) {
           const p = side(r, k, sd * (r.sec.median / 2 + (r.hw - r.sec.median / 2) / 2));
           boards.push({ x: p.x + fx * 6.3, y: r.h[k] + 9.3, z: p.z + fz * 6.3, nx: fx, nz: fz, w: 6.5, h: 1.3, face: { key: `plate|${name}|${L} m`, w: 6.5, h: 1.3 } });
         }

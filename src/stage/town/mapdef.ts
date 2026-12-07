@@ -81,8 +81,15 @@ export const TOWN_DEF: MapDef = {
   farm: planFarm,
   signalized: townSignalized,
   gates: (st) => {
-    // 湾岸高速の西の端のトンネル (C7 で 西峠・海岸線ロードも足す)
-    const exp = st.net.roads.find((r) => r.id === 'exp');
-    return exp ? [roadGate(exp, 'exp', '湾岸高速 (西)', 120, -1, 200, { map: 'city', gate: 'exp' })] : [];
+    // 西の端のトンネル 3 本 → 瑞都の東の端: 湾岸高速は西へ (s の減る向き)、旧道・岬トンネルは 西へ (s の増える向き)
+    const road = (id: string) => st.net.roads.find((r) => r.id === id);
+    const out: Gate[] = [];
+    const exp = road('exp');
+    if (exp) out.push(roadGate(exp, 'exp', '湾岸高速 (西・瑞都方面)', 120, -1, 200, { map: 'city', gate: 'exp' }));
+    for (const [id, name, to] of [['kyudo', '西峠 旧道 (西・瑞都方面)', 'pass'], ['misaki', '岬トンネル (西・瑞都方面)', 'coast']] as const) {
+      const r = road(id);
+      if (r) out.push(roadGate(r, id, name, r.length - 120, 1, r.length - 200, { map: 'city', gate: to }));
+    }
+    return out;
   },
 };

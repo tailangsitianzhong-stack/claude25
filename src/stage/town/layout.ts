@@ -588,7 +588,28 @@ export function buildTownLayout(): TownLayout {
     ...water.pois,
   ];
 
+  // ---- 瑞都への出入口 (C7): 西峠の頂上から西へ 旧道、海岸線ロードの岬の手前から 岬トンネル。ともに 西の端は山の中 ----
+  for (const r of westExits(roads)) add(r);
+
   return { roads, river, waterways: water.waterways, ponds: water.ponds, groves: water.groves, rail, town, lots, pois, start: { x: 0, z: 640, heading: 0 }, interchanges };
+}
+
+/** 道路の点 i に近い高さで 枝分かれし、西の端へ。最初の open m は切土 (トンネルの口の前)、その先は 地面の下ならトンネル */
+function westExits(roads: RoadDef[]): RoadDef[] {
+  const out: RoadDef[] = [];
+  const branch = (id: string, name: string, type: RoadType, from: RoadDef, at: P2, via: P2[], hEnd: number, open: number) => {
+    const i0 = nearestIndex(from.pts, at), p0 = from.pts[i0], h0 = from.hs[i0];
+    const pts = catmull([p0, ...via], STEP), cum = cumLength(pts), L = cum[cum.length - 1];
+    // 縦断: 枝分かれの 30 m は平ら、その先は なめらかに終点の高さへ
+    const hs = cum.map((s) => h0 + (hEnd - h0) * sstep(30, L - 60, s));
+    const struct = structOf(pts, hs);
+    for (let i = 0; i < pts.length && cum[i] < open; i++) struct[i] = 0;
+    out.push({ id, name, type, pts, hs, struct });
+  };
+  const wt = roads.find((r) => r.id === 'wtouge')!, coast = roads.find((r) => r.id === 'coast')!;
+  branch('kyudo', '西峠 旧道', 'touge', wt, [-1730, -265], [[-1790, -262], [-1900, -248], [-2020, -236], [-2130, -250], [-2250, -255], [-2370, -257], [-2492, -258]], 146, 45);
+  branch('misaki', '岬トンネル', 'coast', coast, [-1690, coastZ(-1690) + 130], [[-1760, -1334], [-1900, -1290], [-2100, -1222], [-2300, -1145], [-2492, -1075]], 46, 45);
+  return out;
 }
 
 /** 点列の中で p にいちばん近い点の番号 */
