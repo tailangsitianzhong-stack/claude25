@@ -19,7 +19,7 @@ import { TougeAttack, tougeCourses } from '../src/stage/town/touge';
 import { CrossingSystem, WARN_T, LOWER_T, RAISE_T } from '../src/stage/town/crossings';
 import { CAR, buildTrainGeos } from '../src/stage/town/train-model';
 import { TRAIN_LEN, TrainSystem, trackOffset, HEADWAY, DWELL, VMAX } from '../src/stage/town/trains';
-import { PLAT, FOOT, HOUSE, POLE_SPACING, WIRE_H } from '../src/stage/town/rail-side';
+import { PLAT, FOOT, HOUSE, POLE_SPACING, WIRE_H, FENCE } from '../src/stage/town/rail-side';
 import { railFrame, railHeadY } from '../src/stage/town/rail-profile';
 import { CAR_SPECS, validateCarSpecs } from '../src/stage/town/car-types';
 import { buildCarGeometry, buildTrailerGeometry, buildWheelGeometry } from '../src/stage/town/car-model';
@@ -177,6 +177,33 @@ for (const r of net.roads) {
     check('跨線橋: 大通りが 線路と z 240・360 の道の上を越え、架線まで 0.4 m・道路の上 4.5 m 以上。下の道路と交差点にならず、街路は 線路の街区で切れる',
       cRail >= 0.4 && c240 >= 4.5 && c360 >= 4.5 && sigBad === 0 && cut,
       `架線との すき間 ${cRail.toFixed(2)} m、z 240 の道の上 ${c240.toFixed(2)} m、z 360 の道の上 ${c360.toFixed(2)} m、跨線橋の下の信号 ${sigBad}、街路の切れ目 ${cut ? 'OK' : 'NG'}`);
+  }
+  // 線路沿いの柵 (B2): 両側に連続して立ち、切れ目は 踏切・跨線橋の下・駅舎の北・切土だけ。道路・建物・柱・遮断機・ホームにかからず、当たり判定の壁がある
+  {
+    const rs = st.railSide!, rail = rs.rail, F = rs.fence;
+    const pos = (s: number, side: number) => { const f = railFrame(rail, s); return [f.x - f.tz * side * FENCE.lat, f.z + f.tx * side * FENCE.lat] as const; };
+    let posts = 0, onRoad = 0, nearB = Infinity, nearP = Infinity, inZone = 0, minGap = Infinity, ex = '';
+    const props = [...T.lamps, ...T.poles, ...T.signals, ...T.crossings];
+    for (const run of F) for (const s of run.s) {
+      posts++;
+      const [x, z] = pos(s, run.side), y = rail.h[railFrame(rail, s).i];
+      net.forEachNear(x, z, 30, (o, i, t, d) => { if (o !== rail && Math.abs(o.level(i, t) - y) < LEVEL_SEP && d < o.hw + 0.3) { onRoad++; ex = `${o.id} (${x.toFixed(0)}, ${z.toFixed(0)})`; } });
+      if (rs.zones.some(([a, b]) => s > a && s < b)) inZone++;
+      for (const b of T.buildings) { const dx = Math.max(b.x0 - x, 0, x - b.x1), dz = Math.max(b.z0 - z, 0, z - b.z1); if (dx < 5 && dz < 5) nearB = Math.min(nearB, Math.hypot(dx, dz)); }
+      for (const p of props) { const d = Math.hypot(p.x - x, p.z - z); if (d < nearP) nearP = d; }
+    }
+    // ホーム・駅舎・跨線橋の柱とは 重ならない (線路の中心線からの横位置: ホームの外 7.125、跨線橋の柱の外 7.625、駅舎 8.6〜)
+    const platOut = PLAT.edge + PLAT.width, footOut = platOut + 0.5;
+    // 切れ目: 各側で 隣り合う柱の s が 5 m を超えて離れている所
+    const gaps: string[] = [];
+    for (const side of [-1, 1]) {
+      const ss = F.filter((r) => r.side === side).map((r) => [r.s[0], r.s[r.s.length - 1]]).sort((a, b) => a[0] - b[0]);
+      for (let k = 1; k < ss.length; k++) { const g = ss[k][0] - ss[k - 1][1]; minGap = Math.min(minGap, g); gaps.push(`${side > 0 ? '南' : '北'}${g.toFixed(0)}`); }
+    }
+    let wallN = 0; for (const w of rs.walls) if (w.y0 !== undefined && w.y1 !== undefined && Math.abs((w.y1 - w.y0) - 4) < 0.01) wallN++;
+    check(`線路沿いの柵: 両側に ${posts} 本の柱、切れ目は ${gaps.length} か所 (踏切・跨線橋・駅舎・切土)。道路・建物・柱・踏切の範囲にかからない`,
+      F.some((r) => r.side === 1) && F.some((r) => r.side === -1) && onRoad === 0 && inZone === 0 && nearB >= 0.2 && nearP >= 0.5 && FENCE.lat > footOut + 0.3 && wallN > posts * 0.8 && minGap >= 6,
+      `道路の上 ${onRoad}、踏切の範囲の柱 ${inZone}、建物まで 最小 ${nearB.toFixed(2)} m、街灯・電柱・信号・踏切の柱まで 最小 ${nearP.toFixed(2)} m、ホームの外 ${platOut.toFixed(2)} m・跨線橋の柱の外 ${footOut.toFixed(2)} m、当たり判定の壁 ${wallN} 枚、最小の切れ目 ${minGap.toFixed(0)} m${ex ? ' 例: ' + ex : ''}\n    切れ目: ${gaps.join(' ')}`);
   }
   // 橋: 水面から床版の下まで 0.5 m 以上
   let minClr = Infinity, cw = '';

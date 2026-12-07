@@ -71,7 +71,7 @@ export class TownStage implements Stage {
     this.town = furnish(this.layout, this.net, this.terrain);
     this.roadside = furnishRoadside(this.layout, this.net, this.terrain, this.sites, this.town);
     const stn = this.layout.pois.find((p) => p.kind === 'station') ?? { x: 180, z: 300 };
-    this.railSide = planRailSide(this.net, this.town.levels, stn);
+    this.railSide = planRailSide(this.net, this.town.levels, stn, (x, z) => this.terrain.hf.sample(x, z));
     this.farm = planFarm(this);
     this.forest = new Forest(this.net, this.terrain, this.sites, this.layout.groves);
     this.channels = new ChannelGround(this.layout, this.terrain);

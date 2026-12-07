@@ -4,7 +4,7 @@
  */
 import * as THREE from 'three';
 import { Buf } from './buf';
-import { ARM_H, FOOT, HOUSE, PLAT, WIRE_H, type RailSide } from './rail-side';
+import { ARM_H, FENCE, FOOT, HOUSE, PLAT, WIRE_H, type RailSide } from './rail-side';
 import { railFrame, railNominalY } from './rail-profile';
 import { SCALE } from '../scale';
 
@@ -165,10 +165,48 @@ export class RailSideScene {
     }
 
     const stdMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0.05, side: THREE.DoubleSide });
+    // ---- 柵 (B2): 柱・上の横木・下の横木 (std) と、金網 (透かし模様の板 1 枚) ----
+    // 250 m ごとに分けて 遠い所は 描かない (視錐台カリング)
+    const chunks = new Map<number, { post: Buf; mesh: Buf }>();
+    const chunk = (s: number) => { const k = Math.floor(s / 250); let c = chunks.get(k); if (!c) chunks.set(k, c = { post: new Buf(), mesh: new Buf() }); return c; };
+    const GALV = c(0x8f969b), GALV2 = c(0xa8aeb2);
+    for (const run of side.fence) {
+      const pt = (s: number): [number, number, number, number] => {      // x, 地面の y, z, 柵の向き (tx, tz は別)
+        const f = railFrame(R, s), x = f.x - f.tz * run.side * FENCE.lat, z = f.z + f.tx * run.side * FENCE.lat;
+        return [x, ground(x, z), z, 0];
+      };
+      const P = run.s.map(pt);
+      for (let k = 0; k < run.s.length; k++) {
+        const f = railFrame(R, run.s[k]), end = k === 0 || k === run.s.length - 1, hw = end ? 0.09 : 0.05, hh = FENCE.h + (end ? 0.2 : 0.1);
+        const ch = chunk(run.s[k]), std = ch.post, mesh = ch.mesh;
+        std.box([P[k][0], 0, P[k][2]], f.tx, f.tz, hw, hw, P[k][1] - 0.3, P[k][1] + hh, end ? GALV2 : GALV);
+        if (k === 0) continue;
+        const [x0, y0, z0] = P[k - 1], [x1, y1, z1] = P[k], u0 = (run.s[k - 1] % 1000) / 1.2, u1 = u0 + (run.s[k] - run.s[k - 1]) / 1.2, v1 = FENCE.h / 1.2;
+        const lo0 = y0 + 0.08, lo1 = y1 + 0.08;
+        mesh.quad([x0, lo0, z0], [x1, lo1, z1], [x1, lo1 + FENCE.h, z1], [x0, lo0 + FENCE.h, z0], null, [u0, 0, u1, 0, u1, v1, u0, v1]);
+        // 上の横木
+        for (const [dy, th] of [[FENCE.h + 0.08, 0.05]] as const) {
+          const mx = (x0 + x1) / 2, mz = (z0 + z1) / 2, my = (y0 + y1) / 2, L = Math.hypot(x1 - x0, z1 - z0);
+          std.box([mx, 0, mz], (x1 - x0) / L, (z1 - z0) / L, L / 2, th, my + dy - th, my + dy + th, GALV);
+        }
+      }
+    }
     this.glassMat = new THREE.MeshBasicMaterial({ vertexColors: true, color: 0x2b3a49, side: THREE.DoubleSide });
     this.lampMat = new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false, color: 0x555555 });
     const mk = (b: Buf, m: THREE.Material, shadow = true) => { const mesh = new THREE.Mesh(b.geometry(), m); mesh.castShadow = shadow; mesh.receiveShadow = true; this.group.add(mesh); };
     mk(std, stdMat); mk(glass, this.glassMat, false); mk(lamp, this.lampMat, false);
+    if (chunks.size) {
+      const cv = document.createElement('canvas'); cv.width = cv.height = 128;
+      const g = cv.getContext('2d')!;
+      g.strokeStyle = '#c9cfd3'; g.lineWidth = 3;
+      for (let k = -2; k <= 4; k++) { g.beginPath(); g.moveTo(k * 32, 0); g.lineTo(k * 32 + 128, 128); g.moveTo(k * 32 + 128, 0); g.lineTo(k * 32, 128); g.stroke(); }
+      const tex = new THREE.CanvasTexture(cv); tex.wrapS = tex.wrapT = THREE.RepeatWrapping; tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
+      const fmat = new THREE.MeshStandardMaterial({ map: tex, alphaTest: 0.35, side: THREE.DoubleSide, roughness: 0.6, metalness: 0.3 });
+      for (const { post, mesh } of chunks.values()) {
+        const pm = new THREE.Mesh(post.geometry(), stdMat); pm.receiveShadow = true; this.group.add(pm);
+        const fm = new THREE.Mesh(mesh.geometry(), fmat); fm.receiveShadow = true; this.group.add(fm);
+      }
+    }
     // 看板 (文字の貼り分け: 駅名標と、駅舎の大きな看板)
     const tex1 = textTexture((g, w, h) => {
       g.fillStyle = '#f4f6f7'; g.fillRect(0, 0, w, h); g.fillStyle = '#1f5fa8'; g.fillRect(0, 0, w, 14); g.fillRect(0, h - 14, w, 14);
