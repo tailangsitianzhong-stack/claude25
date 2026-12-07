@@ -388,7 +388,7 @@ export class TownScene implements Scenery {
           }
         }
         // 大通りの中央分離帯 (縁石で囲った帯。M1 で植栽)
-        if (r.type === 'avenue') {
+        if (r.type === 'avenue' || r.type === 'boulevard') {
           // 踏切の上 (線路 + 50 cm) と、交差点 (ほかの道路の舗装の 6 m 手前まで。横断歩道の分) では切る
           const m = sec.median / 2, hc = SCALE.curb;
           const nearRail = (u: number) => { const q = Pu(i, u, 0); let hit = false; net.forEachNear(q[0], q[2], 10, (o, k, t, d) => { if (o.type === 'railway' && d <= o.hw + 0.5 && Math.abs(o.level(k, t) - q[1]) < 3) hit = true; }); return hit; };

@@ -40,7 +40,7 @@ export interface BusStop {
 }
 
 const BUS_L = 10.43, BUS_W = 2.485;
-const STOP_TYPES = new Set(['avenue', 'arterial', 'collector']);
+const STOP_TYPES = new Set(['boulevard', 'avenue', 'arterial', 'collector']);
 
 /** バス停 */
 export function planBusStops(net: RoadNetwork, g: TrafficGraph, avoid: (x: number, z: number) => boolean = () => false, seed = 7351, levels: LevelCrossing[] = []): BusStop[] {
@@ -79,7 +79,7 @@ export function planBusStops(net: RoadNetwork, g: TrafficGraph, avoid: (x: numbe
 }
 
 /** 路肩に止める道路 (種類 → 路肩のどのくらいが埋まるか) */
-const FILL: Record<string, number> = { avenue: 0.5, arterial: 0.55, collector: 0.45 };
+const FILL: Record<string, number> = { boulevard: 0.4, avenue: 0.5, arterial: 0.55, collector: 0.45 };
 const NODE_CLEAR = 16, STOP_CLEAR = 16, EDGE_CLEAR = 0.6;
 
 export function buildParking(net: RoadNetwork, g: TrafficGraph, busStops: BusStop[] = [], seed = 20240611, levels: LevelCrossing[] = []): ParkedCar[] {

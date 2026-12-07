@@ -142,7 +142,7 @@ export function autoProfile(pts: P2[], opts: { window: number; gmax: number; fix
   return h;
 }
 
-function nearestIndex(pts: P2[], p: P2, xOnly = false) {
+export function nearestIndex(pts: P2[], p: P2, xOnly = false) {
   let b = Infinity, bi = 0;
   pts.forEach((q, i) => { const d = (q[0] - p[0]) ** 2 + (xOnly ? 0 : (q[1] - p[1]) ** 2); if (d < b) { b = d; bi = i; } });
   return bi;
@@ -194,10 +194,10 @@ const viaductW = (x: number) => sstep(-1080, -760, x) * (1 - sstep(940, 1260, x)
  * 構造の判定: 自然地形より 10 m 以上低ければトンネル (地図の端の山)、5 m 以上高ければ高架。
  * 短い区間 (トンネル 60 m 未満・高架 40 m 未満) は土工のまま
  */
-function structOf(pts: P2[], hs: number[]) {
+export function structOf(pts: P2[], hs: number[], natural: (x: number, z: number) => number = naturalHeight) {
   const n = pts.length, st = new Uint8Array(n);
   for (let i = 0; i < n; i++) {
-    const d = naturalHeight(pts[i][0], pts[i][1]) - hs[i];
+    const d = natural(pts[i][0], pts[i][1]) - hs[i];
     st[i] = d > 10 ? 1 : d < -5 ? 2 : 0;
   }
   const cum = cumLength(pts);
@@ -232,7 +232,7 @@ function structOf(pts: P2[], hs: number[]) {
  * 取付道路の端 (b = FORK) で C (南行き) と D (北行き) に分かれ、2本とも本線と立体交差する。
  * 高速が高架なら下を、切土なら上を通る (stemLevel で決まる)。
  */
-const IC = {
+export const IC = {
   lo: 1.625,            // 取付道路 (連絡道の断面) の車線の中心
   fork: 40,             // 取付道路が C と D に分かれる位置 (本線の中心から)
   rAB: 120,             // A・B の左折の半径
@@ -255,9 +255,10 @@ export interface Interchange {
   junction: number;
 }
 
-function buildTrumpet(id: string, name: string, expPts: P2[], expHs: number[], xc: number, stemLevel: number) {
+export function buildTrumpet(id: string, name: string, expPts: P2[], expHs: number[], xc: number, stemLevel: number, opt: { at?: P2; dirs?: [string, string] } = {}) {
   const cum = cumLength(expPts), n = expPts.length;
-  const ic = nearestIndex(expPts, [xc, expPts[0][1]] as P2, true), s0 = cum[ic];
+  const ic = opt.at ? nearestIndex(expPts, opt.at) : nearestIndex(expPts, [xc, expPts[0][1]] as P2, true), s0 = cum[ic];
+  const [E, W] = opt.dirs ?? ['東行き', '西行き'];
   const at = (s: number) => {
     let k = 0, hi = n - 1;
     while (hi - k > 1) { const m = (k + hi) >> 1; if (cum[m] <= s) k = m; else hi = m; }
@@ -301,14 +302,14 @@ function buildTrumpet(id: string, name: string, expPts: P2[], expHs: number[], x
   {
     const r = make({ a: lo, b: jA, th: -90, prims: [['C', rA, 90, 0], ['S', par, 0], ...taperIn] });
     const sArc = rA * Math.PI / 2;
-    add(`${id}-a`, `${name} 東行き入口`, r, (s, a) => stemLevel + (expH(a) - stemLevel) * blend(s, free(rA), sArc - 25));
+    add(`${id}-a`, `${name} ${E}入口`, r, (s, a) => stemLevel + (expH(a) - stemLevel) * blend(s, free(rA), sArc - 25));
   }
   // B: 東行き → 取付道路
   {
     const a0 = -lo - rB - par - tl;
     const r = make({ a: a0, b: IC.outer, th: 0, prims: [...taperOut, ['S', par, 0], ['C', rB, 90, 0]] });
     const L = tl + par + rB * Math.PI / 2;
-    add(`${id}-b`, `${name} 東行き出口`, r, (s, a) => expH(a) + (stemLevel - expH(a)) * blend(s, tl + par + 25, L - free(rB)));
+    add(`${id}-b`, `${name} ${E}出口`, r, (s, a) => expH(a) + (stemLevel - expH(a)) * blend(s, tl + par + 25, L - free(rB)));
   }
   // D: 西行き → 取付道路 (ループ)。ループの終わりで取付道路の高さになり、まっすぐ北へ本線を越える
   const aD = -3.5, e = aD - rLoop;
@@ -317,7 +318,7 @@ function buildTrumpet(id: string, name: string, expPts: P2[], expHs: number[], x
     const th = 2 * Math.atan(shift / len) / D2R, R = len / (2 * Math.sin(th * D2R));
     const r = make({ a: a0, b: -IC.outer, th: 180, prims: [...taperOut, ['S', parD, 0], ['C', rLoop, 270, 0], ['S', IC.accel + rLoop - 20, 0], ['C', R, -th, 0], ['C', R, th, 0]] });
     const s1 = tl + parD, s2 = s1 + rLoop * Math.PI * 1.5;
-    add(`${id}-d`, `${name} 西行き出口`, r, (s, a) => expH(a) + (stemLevel - expH(a)) * blend(s, s1, s2));
+    add(`${id}-d`, `${name} ${W}出口`, r, (s, a) => expH(a) + (stemLevel - expH(a)) * blend(s, s1, s2));
   }
   // C: 取付道路 → 西行き。本線を越えてから、ループの外側を半周して合流
   {
@@ -326,7 +327,7 @@ function buildTrumpet(id: string, name: string, expPts: P2[], expHs: number[], x
     const rC = aC - e, rM = 50;
     const r = make({ a: lo, b: fork, th: -90, prims: [['C', R, th, 0], ['C', R, -th, 0], ['S', -20 + IC.accel + rLoop, 0], ['C', rC, -180, 0], ['C', rM, 90, 0], ['S', par, 0], ...taperIn] });
     const s1 = len + 25, s2 = len + (rLoop - 5) + rC * Math.PI + rM * Math.PI / 2;
-    add(`${id}-c`, `${name} 西行き入口`, r, (s, a) => stemLevel + (expH(a) - stemLevel) * blend(s, s1, s2));
+    add(`${id}-c`, `${name} ${W}入口`, r, (s, a) => stemLevel + (expH(a) - stemLevel) * blend(s, s1, s2));
   }
   const p0 = at(s0);
   const def: Interchange = { id, name, s: s0, x: p0.x, z: p0.z, map, ramps: ramps.map((r) => r.id), stemLevel, junction: Math.max(jA, jB) };
@@ -337,7 +338,7 @@ function buildTrumpet(id: string, name: string, expPts: P2[], expHs: number[], x
  * 立体交差の構造: ランプが他の道路の上を LEVEL 以上高く通る所 (前後 12 m) と、地面より 5 m 以上高い所は高架。
  * 短い区間 (40 m 未満) は土工のまま
  */
-function rampStruct(r: RoadDef, others: RoadDef[]) {
+export function rampStruct(r: RoadDef, others: RoadDef[], natural: (x: number, z: number) => number = naturalHeight) {
   const n = r.pts.length, st = new Uint8Array(n), fill = new Uint8Array(n);
   // 道路ごとの範囲 (離れた道路は 点を見ない)
   const box = new Map(others.map((o) => {
@@ -347,10 +348,10 @@ function rampStruct(r: RoadDef, others: RoadDef[]) {
   }));
   for (let i = 0; i < n; i++) {
     const [x, z] = r.pts[i];
-    let high = r.hs[i] - naturalHeight(x, z) > 5, over = false, onFill = false;
+    let high = r.hs[i] - natural(x, z) > 5, over = false, onFill = false;
     for (const o of others) {
       if (o === r) continue;
-      const hw = o.type === 'expressway' ? 15.75 : o.type === 'ramp' ? 3 : 4.5;
+      const hw = o.type === 'expressway' ? 15.75 : o.type === 'ramp' ? 3 : o.type === 'boulevard' ? 17.5 : 4.5;
       const b = box.get(o)!, m = hw + 12;
       if (x < b[0] - m || x > b[1] + m || z < b[2] - m || z > b[3] + m) continue;
       for (let k = 0; k < o.pts.length; k += 2) {
@@ -623,7 +624,7 @@ function buildWaterways(river: P2[]) {
 }
 
 /** 折れ線の角を 半径 R の円弧で丸め、step 間隔の点にする (R = 0 は まっすぐのまま) */
-function rounded(P: P2[], R: number, step: number): P2[] {
+export function rounded(P: P2[], R: number, step: number): P2[] {
   const out: P2[] = [];
   const push = (p: P2) => { if (!out.length || Math.hypot(p[0] - out[out.length - 1][0], p[1] - out[out.length - 1][1]) > 1e-6) out.push(p); };
   const seg = (a: P2, b: P2) => { const L = Math.hypot(b[0] - a[0], b[1] - a[1]), n = Math.max(1, Math.round(L / step)); for (let k = 0; k <= n; k++) push([a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n]); };

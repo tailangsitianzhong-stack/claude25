@@ -14,7 +14,7 @@ import { TownStage } from '../src/stage/town/index';
 import { newGround } from '../src/stage/stage';
 import { StanceFollower, wheelGaps } from '../src/stage/stance';
 import { padAt, padContains, padH } from '../src/stage/town/sites';
-import { KIND_SIZE, KIND_FRONT, KIND_BACK, TrafficSim, agentBoxes, laneCount, type Agent } from '../src/stage/town/traffic';
+import { KIND_SIZE, KIND_FRONT, KIND_BACK, TrafficSim, agentBoxes, laneCount, signalAxis, pointAt, type Agent } from '../src/stage/town/traffic';
 import { TougeAttack, tougeCourses } from '../src/stage/town/touge';
 import { CrossingSystem, WARN_T, LOWER_T, RAISE_T } from '../src/stage/town/crossings';
 import { CAR, buildTrainGeos } from '../src/stage/town/train-model';
@@ -33,7 +33,8 @@ import { buildFieldMap, Crop, CROP_NAMES } from '../src/stage/town/fields';
 import { rectCorners, inRect, type Rect } from '../src/stage/town/farm';
 import { FarmScene } from '../src/stage/town/farm-scene';
 import * as THREE from 'three';
-import { CityStage } from '../src/stage/city/index';
+import { createCity } from '../src/stage/city/index';
+import { cityNatural, CITY_CONST } from '../src/stage/city/def';
 import { PROBE_DEF } from './probe-def';
 import { inGate } from '../src/travel';
 import { newGround as newGround2, type Gate, type Stage } from '../src/stage/stage';
@@ -46,13 +47,13 @@ function check(name: string, ok: boolean, detail: string) {
 
 // ---- 規格 (幅員) ----
 {
-  const want: Record<RoadType, number> = { expressway: 31.5, avenue: 24, coast: 7.5, touge: 6.5, 'touge-wide': 7.5, link: 9, arterial: 20, collector: 12, local: 7, railway: 8.6, rural: 6, farm: 4.4 };
+  const want: Record<RoadType, number> = { expressway: 31.5, boulevard: 35, avenue: 24, coast: 7.5, touge: 6.5, 'touge-wide': 7.5, link: 9, arterial: 20, collector: 12, local: 7, railway: 8.6, rural: 6, farm: 4.4 };
   const bad: string[] = [];
   for (const k of Object.keys(want) as RoadType[]) {
     const s = SECTIONS[k], w = sectionWidth(s);
     if (Math.abs(w - want[k]) > 1e-6 || (k !== 'railway' && (s.laneWidth < (k === 'farm' ? 2.2 : 2.75) || s.laneWidth > 3.5))) bad.push(`${k} ${w}m 車線${s.laneWidth}m`);
   }
-  check('道路の幅員が規格どおり', bad.length === 0, bad.join(', ') || '12種類すべて一致 (車線 2.75〜3.5m、農道は 2.2m×2 のすれ違い幅、鉄道は複線 8.6m)');
+  check('道路の幅員が規格どおり', bad.length === 0, bad.join(', ') || '13種類すべて一致 (車線 2.75〜3.5m、農道は 2.2m×2 のすれ違い幅、鉄道は複線 8.6m)');
   check('車の寸法', SCALE.car.length === 4.6 && SCALE.car.width === 1.78, `${SCALE.car.length}×${SCALE.car.width}m`);
 }
 
@@ -365,7 +366,10 @@ for (const LAT of [0.7, 0.9]) {
 }
 
 // ---- 全道路を自動操縦で両方向に ----
-{
+function driveAll(st: TownStage, label: string) {
+  const net = st.net;
+  // ほかの車は いない状態で走る (交通の検査で出した車を 消す)
+  const keep = st.traffic.maxAgents; st.traffic.maxAgents = 0; st.traffic.agents.length = 0;
   const DT = 1 / 240;
   const g = newGround();
   const results: string[] = [];
@@ -451,10 +455,12 @@ for (const LAT of [0.7, 0.9]) {
     const ok = done && hits === 0 && !spin && !water && offT < 1;
     if (!ok) results.push(`${r.id}${dir > 0 ? '→' : '←'} ${done ? '完走' : `${ps[k].toFixed(0)}/${L.toFixed(0)}m で停止`} 接触${hits} 路外${offT.toFixed(1)}s β最大${(maxBeta * 57.3).toFixed(0)}°${spin ? ' スピン' : ''}${water ? ' 水没' : ''}`);
   }
-  check(`走行中のタイヤと路面の隙間 (4輪の接地点から当てはめた車体の面との差、全道路)`, gapAll.length > 0 && (gapAll.filter(v => v > 0.03).length / gapAll.length) < 0.0005, `3cm超 ${(gapAll.filter(v => v > 0.03).length / gapAll.length * 100).toFixed(3)}% / p99 ${((gapAll.sort((a, b) => a - b)[Math.floor(gapAll.length * 0.99)] ?? 0) * 100).toFixed(1)}cm 最大 ${(gapMax * 100).toFixed(1)}cm (${gapAt}) 3cm超の道路: ${[...gapBad].join(',')}`);
-  check(`全道路を自動操縦で両方向に走破 (${total}本)`, results.length === 0,
+  check(`${label}走行中のタイヤと路面の隙間 (4輪の接地点から当てはめた車体の面との差、全道路)`, gapAll.length > 0 && (gapAll.filter(v => v > 0.03).length / gapAll.length) < 0.0005, `3cm超 ${(gapAll.filter(v => v > 0.03).length / gapAll.length * 100).toFixed(3)}% / p99 ${((gapAll.sort((a, b) => a - b)[Math.floor(gapAll.length * 0.99)] ?? 0) * 100).toFixed(1)}cm 最大 ${(gapMax * 100).toFixed(1)}cm (${gapAt}) 3cm超の道路: ${[...gapBad].join(',')}`);
+  check(`${label}全道路を自動操縦で両方向に走破 (${total}本)`, results.length === 0,
     results.length ? '\n    ' + results.join('\n    ') : `走行 ${(simT / 60).toFixed(0)}分ぶん (計算 ${((Date.now() - tw) / 1000).toFixed(1)}s)`);
+  st.traffic.maxAgents = keep;
 }
+driveAll(st, '');
 
 // ---- 交通 (M3) ----
 {
@@ -1536,9 +1542,110 @@ for (const LAT of [0.7, 0.9]) {
   }
 }
 
+// ---- C3: 瑞都の地形と道路 ----
+const tCity = Date.now();
+const city = createCity();
+const cityMs = Date.now() - tCity;
+{
+  const C = city, cn = C.net, K = CITY_CONST;
+  const byId = (id: string) => cn.roads.find((r) => r.id === id);
+  check('瑞都 (C3): 作るのにかかる時間', cityMs < 4000, `${cityMs} ms (内訳 ${Object.entries(C.phaseMs).filter(([, v]) => v >= 50).map(([k, v]) => `${k} ${v}`).join('・')})、道路 ${cn.roads.length} 本、建物 ${C.town.buildings.length} 棟`);
+  // 地形: 北は海 (湾)、東は山並み (潮見との境)、南と西は丘、街の中は平ら
+  const sea = cityNatural(0, -1500) < 0 && cityNatural(-1000, -1450) < 0, eastM = cityNatural(2300, 0), southH = cityNatural(0, 1900), westH = cityNatural(-2350, 0);
+  let flatMax = 0;
+  for (let x = K.GRID.x0; x <= K.GRID.x1; x += 60) for (let z = K.GRID.z0; z <= K.GRID.z1; z += 60) flatMax = Math.max(flatMax, Math.abs(cityNatural(x + 30, z) - cityNatural(x, z)) / 30, Math.abs(cityNatural(x, z + 30) - cityNatural(x, z)) / 30);
+  check('瑞都の地形: 北は湾、東は山並み、南・西は丘、盆地 (格子の中) は なだらか', sea && eastM > 150 && southH > 60 && westH > 80 && flatMax < 0.02,
+    `海 ${sea ? 'あり' : 'なし'}、東の山 ${eastM.toFixed(0)} m、南の丘 ${southH.toFixed(0)} m、西の丘 ${westH.toFixed(0)} m、盆地の最大勾配 ${(flatMax * 100).toFixed(2)}%`);
+  // 寸法: 大幹線は 片側 4 車線・歩道込みで 40〜50 m
+  const bv = SECTIONS.boulevard, bvAll = sectionWidth(bv) + 2 * bv.sidewalk;
+  const nBv = cn.roads.filter((r) => r.type === 'boulevard').length;
+  check('瑞都の大幹線: 片側 4 車線、歩道を含めて 40〜50 m、5 本', bv.lanesPerSide >= 4 && bvAll >= 40 && bvAll <= 50 && nBv === 5,
+    `片側 ${bv.lanesPerSide} 車線 × ${bv.laneWidth} m、分離帯 ${bv.median} m、車道 ${sectionWidth(bv)} m + 歩道 ${bv.sidewalk} m × 2 = ${bvAll} m、${nBv} 本`);
+  // 勾配・半径: すべての道路が 種類ごとの限度の内
+  const badG: string[] = [], badR: string[] = [];
+  for (const r of cn.roads) {
+    const g = maxGrade(r.h, r.s, 50).grade, lim = r.sec.maxGrade;
+    if (g > lim + 0.05) badG.push(`${r.id} ${g.toFixed(1)}%>${lim}`);
+    if (r.sec.minRadius > 0 && r.n > 20) {
+      const { R } = minRadius(Array.from({ length: r.n }, (_, i) => [r.x[i], r.z[i]] as P2));
+      if (R < r.sec.minRadius * 0.97) badR.push(`${r.id} R${R.toFixed(0)}<${r.sec.minRadius}`);
+    }
+  }
+  const gOf = (id: string) => { const r = byId(id); return r ? maxGrade(r.h, r.s, 50).grade.toFixed(1) : '-'; };
+  check('瑞都の道路: 勾配と半径が 種類ごとの限度の内', badG.length === 0 && badR.length === 0,
+    `${cn.roads.length} 本。最大勾配 高速 ${gOf('exp')}%・環状 ${gOf('ring-s')}%・放射線 ${gOf('rad')}%・跨道橋 ${gOf('sz360')}%・アンダーパス ${gOf('avenue')}%・峠道 ${gOf('pass')}%、環状の最小半径 ${minRadius(Array.from({ length: byId('ring-n')!.n }, (_, i) => [byId('ring-n')!.x[i], byId('ring-n')!.z[i]] as P2)).R.toFixed(0)} m${badG.length + badR.length ? '、' + [...badG, ...badR].slice(0, 6).join(', ') : ''}`);
+  // 高さ分け: 交わる中心線の高さの差は 3.5 m 未満 (平面交差) か 5.5 m 以上 (立体交差: 桁下 4.5 m + 床版)。高速・ランプは 平面で街路と交わらない
+  let nSep = 0, minSep = Infinity; const badSep: string[] = [];
+  const seen = new Set<string>();
+  for (const r of cn.roads) for (let i = 0; i < r.n - 1; i += 1) {
+    cn.forEachNear((r.x[i] + r.x[i + 1]) / 2, (r.z[i] + r.z[i + 1]) / 2, Math.hypot(r.x[i + 1] - r.x[i], r.z[i + 1] - r.z[i]) / 2 + 1, (o, k) => {
+      if (o.index <= r.index) return;
+      const ax = r.x[i], az = r.z[i], ux = r.x[i + 1] - ax, uz = r.z[i + 1] - az, vx = o.x[k + 1] - o.x[k], vz = o.z[k + 1] - o.z[k], den = ux * vz - uz * vx;
+      if (Math.abs(den) < 1e-9) return;
+      const t = ((o.x[k] - ax) * vz - (o.z[k] - az) * vx) / den, u = ((o.x[k] - ax) * uz - (o.z[k] - az) * ux) / den;
+      if (t < 0 || t > 1 || u < 0 || u > 1) return;
+      const key = `${r.index}:${o.index}:${Math.round((ax + ux * t) / 20)}:${Math.round((az + uz * t) / 20)}`;
+      if (seen.has(key)) return; seen.add(key);
+      const dh = Math.abs(r.h[i] + (r.h[i + 1] - r.h[i]) * t - (o.h[k] + (o.h[k + 1] - o.h[k]) * u));
+      const fast = (q: Road) => q.type === 'expressway' || q.sec.oneWay;
+      if (dh > LEVEL_SEP) { nSep++; minSep = Math.min(minSep, dh); if (dh < 5.5) badSep.push(`${r.id}×${o.id} ${dh.toFixed(1)}m`); }
+      else if (fast(r) !== fast(o) && !(r.sec.oneWay && o.type === 'link') && !(o.sec.oneWay && r.type === 'link')) badSep.push(`${r.id}×${o.id} 平面交差`);
+    });
+  }
+  const ex = (id: string, x: number, z: number) => { const q = byId(id)!; let b = 0, bd = Infinity; for (let i = 0; i < q.n; i++) { const d = (q.x[i] - x) ** 2 + (q.z[i] - z) ** 2; if (d < bd) { bd = d; b = i; } } return q.h[b]; };
+  const over = ex('sz360', 0, K.OVER.z) - ex('avenue', 0, K.OVER.z), under = ex('sz-360', 0, K.UNDER.z) - ex('avenue', 0, K.UNDER.z);
+  check('瑞都の立体交差: 交わる道路は 平面 (高さの差 3.5 m 未満) か 立体 (5.5 m 以上)。高速・ランプは 街路と平面で交わらない',
+    badSep.length === 0 && nSep > 50 && over > 5.5 && under > 5.5,
+    `立体交差 ${nSep} か所 (最小の差 ${minSep.toFixed(1)} m)、跨道橋 ${over.toFixed(1)} m、アンダーパス ${under.toFixed(1)} m${badSep.length ? '、' + badSep.slice(0, 6).join(', ') : ''}`);
+  // 構造: 環状線・放射線は 高架、高速は 盆地で高架・両端の山で トンネル、3 つの出入口の道は 東の端で トンネル
+  const frac = (id: string, k: number) => { const q = byId(id)!; let c = 0; for (let i = 0; i < q.n; i++) if (q.struct[i] === k) c++; return c / q.n; };
+  const endsTunnel = (id: string) => { const q = byId(id)!; return q.struct[q.n - 1] === 1 && q.x[q.n - 1] > 2400; };
+  const ends = ['exp', 'coast', 'pass'].map((id) => `${id} ${endsTunnel(id) ? 'トンネル' : '×'}`);
+  check('瑞都の構造: 環状線・放射線は高架、高速は盆地で高架・山でトンネル、出入口の 3 本 (高速・海沿い・峠) は 東の端でトンネルへ',
+    frac('ring-s', 2) > 0.99 && frac('ring-n', 2) > 0.99 && frac('rad', 2) > 0.95 && frac('exp', 2) > 0.5 && frac('exp', 1) > 0.15 && ['exp', 'coast', 'pass'].every(endsTunnel),
+    `高架の割合 環状 ${(frac('ring-s', 2) * 100).toFixed(0)}%・放射線 ${(frac('rad', 2) * 100).toFixed(0)}%・高速 ${(frac('exp', 2) * 100).toFixed(0)}% (トンネル ${(frac('exp', 1) * 100).toFixed(0)}%)、${ends.join('・')}`);
+  // 橋: 川を渡る道路は 橋
+  const riverBr = C.town.bridges.filter((b) => !b.noDeck).length, deckBr = C.town.bridges.filter((b) => b.noDeck).length;
+  check('瑞都の橋: 川を渡る道路と 跨道橋・アンダーパスの上は 橋', riverBr >= 8 && deckBr >= 2, `川の橋 ${riverBr}、歩道つきの高架の橋 ${deckBr}`);
+  // 信号: 平面の交差点 (街路・大幹線・斜めの大通り・取付道路) はすべて信号。スクランブルは 2 か所。斜めの交差点で 交わる 2 本が 同時に青にならない
+  const nodes = C.traffic.g.nodes;
+  let noSig = 0, sigN = 0, scr = 0, conflict = 0, noHead = 0; const noSigAt: string[] = [];
+  const atGrade = (r: Road) => r.rank >= 3 && !r.sec.oneWay && r.type !== 'expressway';
+  for (const n of nodes) {
+    const rs = [...new Set(n.approaches.map((a) => a.road))];
+    const cross = rs.length >= 2 && rs.every(atGrade) && !n.parallel;
+    if (cross && !n.signal) { noSig++; if (noSigAt.length < 4) noSigAt.push(`(${n.x.toFixed(0)},${n.z.toFixed(0)}) ${rs.map((r) => r.id).join('×')}`); }
+    if (!n.signal) continue;
+    sigN++; if (n.plan === 2) scr++;
+    for (const a of n.approaches) for (const b of n.approaches) {
+      if (a.road === b.road) continue;
+      const pa = pointAt(a.road, a.s, 0), pb = pointAt(b.road, b.s, 0);
+      if (Math.abs(pa.tx * pb.tz - pa.tz * pb.tx) > 0.6 && signalAxis(a) === signalAxis(b)) conflict++;
+    }
+    if (!C.town.signals.some((q) => Math.hypot(q.x - n.x, q.z - n.z) < 60)) noHead++;
+  }
+  check('瑞都の信号: 平面の交差点は すべて信号 (灯器つき)、スクランブル交差点 2 か所、交わる向きが 同時に青にならない',
+    noSig === 0 && scr >= 2 && conflict === 0 && noHead === 0 && sigN > 200,
+    `信号の交差点 ${sigN} (灯器 ${C.town.signals.length} 基)、スクランブル ${scr}、信号なしの平面交差 ${noSig}${noSigAt.length ? ' ' + noSigAt.join(' ') : ''}、同時に青 ${conflict}、灯器のない信号 ${noHead}`);
+  // 交通: 都心 (中央交差点) と 南 (環状線と高速の間) で 1 分ずつ走らせて、高速・環状線・放射線・大幹線・斜めの大通りに 車が走り、赤信号の無視なし
+  const T = C.traffic; T.maxAgents = 160;
+  const pl = { x: 0, z: 0, y: 100, vx: 0, vz: 0, heading: 0 };
+  const onType = new Map<string, number>();
+  for (let k = 0; k < 2400; k++) {
+    if (k === 1200) { pl.x = 90; pl.z = 1000; }
+    T.update(0.05, 2000 + k * 0.05, pl, () => false);
+    if (k % 200 === 199) for (const a of T.agents) { const key = a.road.id.startsWith('ring') ? 'ring' : a.road.id === 'rad' ? 'rad' : a.road.id === 'diag' ? 'diag' : a.road.type; onType.set(key, (onType.get(key) ?? 0) + 1); }
+  }
+  const need = ['expressway', 'ring', 'rad', 'boulevard', 'diag', 'ramp'];
+  check('瑞都の交通: 都心と 南 (環状線と高速の間) で 1 分ずつ。高速・環状線・放射線・ランプ・大幹線・斜めの大通りを 車が走る、赤信号を無視しない',
+    T.agents.length > 60 && need.every((k) => (onType.get(k) ?? 0) > 0) && T.stats.redRun === 0,
+    `${T.agents.length} 台、${need.map((k) => `${k} ${onType.get(k) ?? 0}`).join('・')}、交差点に入った ${T.stats.entered} 回、赤信号の無視 ${T.stats.redRun}`);
+}
+
+driveAll(city, '瑞都: ');
+
 // ---- C1: マップ移動の出入口 (潮見 ⇄ 瑞都) ----
 {
-  const city = new CityStage();
   const maps: Record<string, Stage & { gates: readonly Gate[] }> = { town: st, city };
   const lines: string[] = [], bad: string[] = [];
   for (const [mk, S] of Object.entries(maps)) for (const g of S.gates) {

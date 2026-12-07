@@ -43,16 +43,16 @@ renderer.shadowMap.autoUpdate = false;          // 影は1フレーム1回だけ
 // ---------- stage ----------
 // 瑞都 (大都会) は 来た時だけ読み込む
 const cityMod = settings.stage === 'city' ? await import('./stage/city/index') : null;
-const city = cityMod ? new cityMod.CityStage() : null;
+const city = cityMod ? cityMod.createCity() : null;
 const stage: Stage = city ?? (settings.stage === 'town' ? new TownStage() : new CircuitStage(new Track()));
 const track: Track | null = stage instanceof CircuitStage ? stage.track : null;
 const world = new World(renderer);
-const scenery: Scenery = stage instanceof TownStage ? new TownScene(stage, world.aniso) : city && cityMod ? new cityMod.CityScene(city) : new CircuitScenery(track!, world.aniso);
+const scenery: Scenery = stage instanceof TownStage ? new TownScene(stage, world.aniso) : new CircuitScenery(track!, world.aniso);
 world.setScenery(scenery);
 const forestScene = scenery instanceof TownScene ? scenery.forest : null;
 if (forestScene && /[?&]trees=off\b/.test(location.search)) forestScene.enabled = false;
 const minimap = stage instanceof TownStage ? new Minimap($('minimap') as HTMLCanvasElement, stage) : null;
-document.body.classList.toggle('town', stage.kind === 'town');
+document.body.classList.toggle('town', stage instanceof TownStage);
 document.body.classList.toggle('city', stage.kind === 'city');
 /** 到着する出入口 (読み込み直しの前に 通った出入口の 行き先) */
 const arriveGate: Gate | null = arrival ? stage.gates?.find((g) => g.id === arrival.gate) ?? null : null;

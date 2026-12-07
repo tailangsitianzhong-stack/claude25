@@ -91,7 +91,11 @@ export function furnishRoadside(layout: TownLayout, net: RoadNetwork, terrain: T
   const delineators: Delineator[] = [], mirrors: Prop[] = [], boards: Board[] = [], posts: Post[] = [], beams: Beam[] = [];
   const containers: Container[] = [], cranes: Crane[] = [], boats: Boat[] = [], tetrapods: Tetrapod[] = [], harborLights: HarborLight[] = [];
   const walls: Wall[] = [], corners: Corner[] = [];
-  const box = (x: number, z: number, s: number) => walls.push({ ax: x - s, az: z - s, bx: x + s, bz: z - s }, { ax: x + s, az: z - s, bx: x + s, bz: z + s }, { ax: x + s, az: z + s, bx: x - s, bz: z + s }, { ax: x - s, az: z + s, bx: x - s, bz: z - s });
+  // 柱の当たり判定。高さ y (根もと) があれば その上下だけ (高架の上の柱が 下の道路の車に当たらない)
+  const box = (x: number, z: number, s: number, y?: number) => {
+    const yy = y === undefined ? {} : { y0: y - 2, y1: y + 8 };
+    walls.push({ ax: x - s, az: z - s, bx: x + s, bz: z - s, ...yy }, { ax: x + s, az: z - s, bx: x + s, bz: z + s, ...yy }, { ax: x + s, az: z + s, bx: x - s, bz: z + s, ...yy }, { ax: x - s, az: z + s, bx: x - s, bz: z - s, ...yy });
+  };
   const rect = (cx: number, cz: number, ux: number, uz: number, hl: number, hw: number) => {
     const vx = -uz, vz = ux, c: P2[] = [[cx - ux * hl - vx * hw, cz - uz * hl - vz * hw], [cx + ux * hl - vx * hw, cz + uz * hl - vz * hw], [cx + ux * hl + vx * hw, cz + uz * hl + vz * hw], [cx - ux * hl + vx * hw, cz - uz * hl + vz * hw]];
     for (let k = 0; k < 4; k++) walls.push({ ax: c[k][0], az: c[k][1], bx: c[(k + 1) % 4][0], bz: c[(k + 1) % 4][1] });
@@ -107,7 +111,7 @@ export function furnishRoadside(layout: TownLayout, net: RoadNetwork, terrain: T
   const nearJunction = (r: Road, x: number, z: number, m: number) => net.onOtherRoad(r, x, z, m);
 
   // ---- 速度規制 (丸い標識): 道路の両端から 60 m と 1 km ごと、進行方向の左 ----
-  const LIMIT: Record<string, number> = { expressway: 100, avenue: 50, coast: 50, touge: 40, 'touge-wide': 50, link: 50, rural: 40 };
+  const LIMIT: Record<string, number> = { expressway: 100, boulevard: 60, avenue: 50, coast: 50, touge: 40, 'touge-wide': 50, link: 50, rural: 40 };
   /** 1本柱の標識 (左側、off は舗装端からの距離) */
   const roadSign = (r: Road, s: number, dir: number, faces: Face[], clearance = 1.6) => {
     const i = at(r, s);
@@ -124,7 +128,7 @@ export function furnishRoadside(layout: TownLayout, net: RoadNetwork, terrain: T
       boards.push({ x: p.x + fx * 0.07, y: y + f.h / 2, z: p.z + fz * 0.07, nx: fx, nz: fz, w: f.w, h: f.h, face: f });
       y += f.h + 0.08;
     }
-    box(p.x, p.z, 0.12);
+    box(p.x, p.z, 0.12, p.y);
   };
   for (const r of net.roads) {
     const lim = LIMIT[r.type];
@@ -180,7 +184,7 @@ export function furnishRoadside(layout: TownLayout, net: RoadNetwork, terrain: T
           const fF = c.dir > 0 ? 'chev:R' : 'chev:L', fB = c.dir > 0 ? 'chev:L' : 'chev:R';
           posts.push({ x: p.x, z: p.z, y0: p.y - 0.3, y1: p.y + 1.75, r: 0.04, color: 0x8d9196 });
           boards.push({ x: p.x, y: p.y + 1.45, z: p.z, nx: -r.tx[i], nz: -r.tz[i], w: 0.45, h: 0.6, face: { key: fF, w: 0.45, h: 0.6 }, back: { key: fB, w: 0.45, h: 0.6 } });
-          box(p.x, p.z, 0.1);
+          box(p.x, p.z, 0.1, p.y);
         }
       }
       // カーブミラー: 見通しの悪い急カーブ (R < 45 m) の外側、頂点に
@@ -188,7 +192,7 @@ export function furnishRoadside(layout: TownLayout, net: RoadNetwork, terrain: T
         const i = c.apex, sd = -c.dir, p = side(r, i, sd * (r.hw + 1.4));
         if (!nearJunction(r, p.x, p.z, 2)) {
           mirrors.push({ x: p.x, z: p.z, y: p.y, dx: r.tz[i] * sd, dz: -r.tx[i] * sd });   // 鏡はカーブの内側を向く
-          box(p.x, p.z, 0.12);
+          box(p.x, p.z, 0.12, p.y);
         }
       }
     }
@@ -232,7 +236,7 @@ export function furnishRoadside(layout: TownLayout, net: RoadNetwork, terrain: T
     const fx = -dir * exp.tx[i], fz = -dir * exp.tz[i], mid = -dir * (inner + outer) / 2 * 1.0;
     const m = side(exp, i, mid);
     boards.push({ x: m.x + fx * 0.3, y: top - 0.9, z: m.z + fz * 0.3, nx: fx, nz: fz, w: 7.5, h: 2.6, face: { key: `guide:green|${text}|${sub}`, w: 7.5, h: 2.6 } });
-    box(a.x, a.z, 0.3); box(b.x, b.z, 0.3);
+    box(a.x, a.z, 0.3, ya); box(b.x, b.z, 0.3, yb);
   };
   if (exp && def.key === 'town') {        // 潮見の IC・PA・SA の予告 (瑞都は C3 で)
     const sIC = exp.s[idxX(exp, 0)], sW = exp.s[idxX(exp, -1250)], sE = exp.s[idxX(exp, 1300)];

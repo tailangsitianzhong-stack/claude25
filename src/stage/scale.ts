@@ -33,7 +33,7 @@ export const SCALE = {
   bridge: { deck: 1.0, parapet: 1.0 },
 } as const;
 
-export type RoadType = 'ramp' | 'expressway' | 'avenue' | 'arterial' | 'collector' | 'local' | 'coast' | 'touge' | 'touge-wide' | 'link' | 'railway' | 'rural' | 'farm';
+export type RoadType = 'ramp' | 'expressway' | 'boulevard' | 'avenue' | 'arterial' | 'collector' | 'local' | 'coast' | 'touge' | 'touge-wide' | 'link' | 'railway' | 'rural' | 'farm';
 
 /** 道路の断面と設計の限度 */
 export interface Section {
@@ -70,6 +70,8 @@ export interface Section {
 
 export const SECTIONS: Record<RoadType, Section> = {
   expressway: { name: '高速道路', lanesPerSide: 3, laneWidth: 3.5, median: 4.0, innerShoulder: 0.75, outerShoulder: 2.5, sidewalk: 0, centerLine: 'none', laneLine: 'expressway', edgeLine: true, rails: 'both', designSpeed: 100, minRadius: 460, maxGrade: 5, maxBank: 0.04, rank: 9 },
+  // 大幹線 (瑞都): 片側4車線、植栽の中央分離帯 6 m、歩道 6 m。歩道を含めて 47 m
+  boulevard: { name: '大幹線', lanesPerSide: 4, laneWidth: 3.25, median: 6.0, innerShoulder: 0, outerShoulder: 1.5, sidewalk: 6.0, centerLine: 'none', laneLine: 'general', edgeLine: true, rails: 'none', designSpeed: 60, minRadius: 150, maxGrade: 6, maxBank: 0.02, rank: 8 },
   avenue: { name: '大通り', lanesPerSide: 2, laneWidth: 3.25, median: 3.0, innerShoulder: 0, outerShoulder: 4.0, sidewalk: 4.0, centerLine: 'none', laneLine: 'general', edgeLine: true, rails: 'none', designSpeed: 60, minRadius: 150, maxGrade: 7, maxBank: 0.02, rank: 8 },   // 勾配: 跨線橋の取り付けは 道路構造令の特例値 (60 km/h で 7%) まで
   coast: { name: '海岸線ロード', lanesPerSide: 1, laneWidth: 3.0, median: 0, innerShoulder: 0, outerShoulder: 0.75, sidewalk: 0, centerLine: 'white', laneLine: 'none', edgeLine: true, rails: 'dropoff', designSpeed: 60, minRadius: 100, maxGrade: 8, maxBank: 0.05, rank: 7 },
   touge: { name: '峠 (テクニカル)', lanesPerSide: 1, laneWidth: 2.75, median: 0, innerShoulder: 0, outerShoulder: 0.5, sidewalk: 0, centerLine: 'yellow', laneLine: 'none', edgeLine: true, rails: 'both', designSpeed: 50, minRadius: 20, maxGrade: 10, maxBank: 0.06, rank: 6 },

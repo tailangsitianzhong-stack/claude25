@@ -28,6 +28,10 @@ export interface MapDef extends Land {
   farm(stage: TownStage): Farm;
   /** 信号のある交差点 */
   signalized(a: Road, b: Road): boolean;
+  /** 交差点 (x, z) の信号の周期 (0 = ふつう、2 = スクランブル)。なければ 0 */
+  signalPlan?(x: number, z: number): number;
+  /** 格子の外の 信号を描く道路 (斜めの大通りなど) */
+  freeSignals?: string[];
   /** マップ移動の出入口 */
   gates(stage: TownStage): Gate[];
 }

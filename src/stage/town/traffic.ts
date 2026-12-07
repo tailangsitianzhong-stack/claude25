@@ -40,7 +40,7 @@ import type { CrossingSystem, GateRun } from './crossings';
 
 export type Turn = 'S' | 'L' | 'R';
 
-export interface Approach { node: TNode; road: Road; dir: 1 | -1; s: number; /** 止まる位置 (前端) */ stopS: number }
+export interface Approach { node: TNode; road: Road; dir: 1 | -1; s: number; /** 止まる位置 (前端) */ stopS: number; /** 信号の向き (斜めの交差点で決めた時だけ) */ axis?: 0 | 1 }
 export interface Exit { node: TNode; road: Road; dir: 1 | -1; s: number; /** 交差点を出て車線に戻る位置 */ startS: number }
 export interface Move { from: Approach; to: Exit; turn: Turn; /** 同じ道路をそのまま進む */ through: boolean; kind: 'normal' | 'merge' | 'diverge' | 'cont' }
 export interface TNode {
@@ -64,11 +64,11 @@ export const KIND_SIZE: [number, number, number][] = CAR_SPECS.map((c) => { cons
 export const KIND_FRONT = CAR_SPECS.map((c) => c.L / 2);
 export const KIND_BACK = CAR_SPECS.map((c) => comboSize(c).L - c.L / 2);
 /** バスが走る道路 */
-const BUS_ROADS = new Set(['avenue', 'arterial', 'collector']);
+const BUS_ROADS = new Set(['boulevard', 'avenue', 'arterial', 'collector']);
 /** トレーラーが走る道路 (高速・IC・大通り・幹線街路) */
-export const TRAILER_ROADS = new Set(['expressway', 'ramp', 'link', 'avenue', 'arterial']);
+export const TRAILER_ROADS = new Set(['expressway', 'ramp', 'link', 'boulevard', 'avenue', 'arterial']);
 /** トレーラーが曲がって入ってよい道路 (幹線街路へは曲がって入らない: 端が行き止まりの T 字路で 狭い街路へ曲がることになるため) */
-const TRAILER_TRUNK = new Set(['expressway', 'ramp', 'link', 'avenue']);
+const TRAILER_TRUNK = new Set(['expressway', 'ramp', 'link', 'boulevard', 'avenue']);
 /** トラクターが走る道路 */
 const FARM_ROADS = new Set(['farm', 'rural']);
 /** 走らせる車種 (すべて) */
@@ -77,7 +77,7 @@ export const ENABLED_KINDS = CAR_SPECS.map((_, i) => i);
 function mixClass(t: string): keyof CarSpec['mix'] {
   if (t === 'expressway' || t === 'link' || t === 'ramp') return 'exp';
   if (t === 'farm' || t === 'rural') return 'farm';
-  if (t === 'avenue' || t === 'arterial' || t === 'collector') return 'town';
+  if (t === 'boulevard' || t === 'avenue' || t === 'arterial' || t === 'collector') return 'town';
   if (t === 'local') return 'local';
   return 'rural';
 }
@@ -127,8 +127,8 @@ export function agentBoxes(a: Agent, cb: (x: number, z: number, heading: number,
 
 export interface PlayerState { x: number; z: number; y: number; vx: number; vz: number; heading: number }
 
-const ROAD_V: Record<string, number> = { expressway: 92, avenue: 50, arterial: 45, collector: 40, local: 30, coast: 55, touge: 40, 'touge-wide': 50, link: 55, ramp: 50, rural: 42, farm: 25 };
-const ROAD_W: Record<string, number> = { expressway: 2, avenue: 3, arterial: 2.6, collector: 2, local: 1.1, coast: 1.2, touge: 0.25, 'touge-wide': 0.4, link: 0.8, ramp: 0.4, rural: 0.5, farm: 0.15 };
+const ROAD_V: Record<string, number> = { expressway: 92, boulevard: 55, avenue: 50, arterial: 45, collector: 40, local: 30, coast: 55, touge: 40, 'touge-wide': 50, link: 55, ramp: 50, rural: 42, farm: 25 };
+const ROAD_W: Record<string, number> = { expressway: 2, boulevard: 4, avenue: 3, arterial: 2.6, collector: 2, local: 1.1, coast: 1.2, touge: 0.25, 'touge-wide': 0.4, link: 0.8, ramp: 0.4, rural: 0.5, farm: 0.15 };
 
 const LAT_G = 0.25 * 9.81;        // カーブで許す横加速度
 const LOOK_FAN = 35;
@@ -167,7 +167,7 @@ function turnSpeed(m: Move, g: TrafficGraph) {
 }
 
 /** 信号の向き: 0 = 東西に走る道路 (signals.ts と townscape の灯器と同じ) */
-export function signalAxis(app: Approach) { return Math.abs(pointAt(app.road, app.s, 0).tx) > 0.7 ? 0 : 1; }
+export function signalAxis(app: Approach) { return app.axis ?? (Math.abs(pointAt(app.road, app.s, 0).tx) > 0.7 ? 0 : 1); }
 
 /** 交差点のグラフ */
 export class TrafficGraph {
@@ -180,7 +180,7 @@ export class TrafficGraph {
   slots: { road: Road; s: number; x: number; z: number; w: number }[] = [];
   readonly roads: Road[];
 
-  constructor(readonly net: RoadNetwork, signalized: (a: Road, b: Road) => boolean) {
+  constructor(readonly net: RoadNetwork, signalized: (a: Road, b: Road) => boolean, private planAt?: (x: number, z: number) => number) {
     this.roads = net.roads.filter((r) => r.type !== 'railway');
     this.buildNodes(signalized);
     for (const r of this.roads) {
@@ -319,6 +319,12 @@ export class TrafficGraph {
     // 信号: 交差する2本がどちらも対象 (街の補助幹線以上どうし)
     for (const a of touches) for (const b of touches) if (a !== b && signalized(a.road, b.road)) node.signal = true;
     if (node.signal && touches.some((t) => t.road.id === 'ic0-stem')) node.plan = 1;
+    if (node.signal && this.planAt) node.plan = this.planAt(x, z);
+    // 斜めの道路の交差点: 交わる 2 本が 同じ向きの信号になってしまう時は、東西に近い方を 0、もう一方を 1 に
+    if (node.signal && touches.length === 2) {
+      const ax = touches.map((t) => Math.abs(pointAt(t.road, t.s, 0).tx));
+      if ((ax[0] > 0.7) === (ax[1] > 0.7)) for (const a of node.approaches) a.axis = Math.abs(pointAt(a.road, a.s, 0).tx) === Math.max(...ax) ? 0 : 1;
+    }
     node.parallel = [...node.moves.values()].every((l) => l.every((m) => m.through || m.kind !== 'normal'));
     // 交わる道路がある交差点では、道路の続きも普通の直進 (信号・一時停止に従う)
     if (!node.parallel) for (const l of node.moves.values()) for (const m of l) if (m.kind === 'cont') m.kind = 'normal';

@@ -98,7 +98,7 @@ export class TownStage implements Stage {
     lap('channels');
     this.net.buildWalls((x, z) => this.terrain.hf.sample(x, z), [...this.town.walls, ...this.roadside.walls, ...(this.railSide?.walls ?? []), ...this.farm.walls], (x, z) => padAt(this.sites, x, z) !== null);
     lap('net');
-    const graph = new TrafficGraph(this.net, def.signalized);
+    const graph = new TrafficGraph(this.net, def.signalized, def.signalPlan);
     this.traffic = new TrafficSim(graph, (Date.now() & 0xffff) + 1);
     lap('traffic');
     // バス停の標柱は 街灯・電柱・信号から 1.5 m 離す
