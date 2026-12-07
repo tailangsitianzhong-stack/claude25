@@ -15,8 +15,27 @@ export interface GroundInfo extends Surface {
   road: string;
 }
 
+/** マップ (ステージ) の種類。潮見 と 山向こうの大都会 (瑞都) は トンネルの出入口で行き来する */
+export type MapKey = 'town' | 'city';
+
+/**
+ * マップ移動の出入口 (トンネルの奥)。(x, z) を過ぎて 向き (dx, dz) へ進むと 移動が始まる (横は ±hw の中)。
+ * to: 行き先のマップと 出入口の id。arrive: ここから出てくる時の姿勢 (外へ向かって走り出す)
+ */
+export interface Gate {
+  id: string;
+  name: string;
+  x: number; z: number;
+  dx: number; dz: number;
+  hw: number;
+  to: { map: MapKey; gate: string };
+  arrive: Pose & { y: number };
+}
+
 export interface Stage {
-  readonly kind: 'circuit' | 'town';
+  readonly kind: 'circuit' | 'town' | 'city';
+  /** マップ移動の出入口 */
+  readonly gates?: readonly Gate[];
   ground(x: number, z: number, out: GroundInfo): GroundInfo;
   /** 壁・ガードレールとの衝突。戻り値は衝突速度 [m/s] */
   collide(car: Car): number;

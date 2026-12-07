@@ -4,7 +4,7 @@ export type TimeOfDay = 'day' | 'sunset' | 'night';
 export type Mode = 'free' | 'attack' | 'drift';
 export type Assist = 'high' | 'low' | 'off' | 'drift';
 export type SteerUI = 'wheel' | 'button';
-export type StageKey = 'circuit' | 'town';
+export type StageKey = 'circuit' | 'town' | 'city';
 export type TrafficKey = 'normal' | 'few' | 'off';
 export type TrainsKey = 'many' | 'normal' | 'few' | 'off';
 export type CourseKey = 'w-up' | 'w-down' | 'e-up' | 'e-down';
@@ -35,7 +35,7 @@ export function loadSettings(): Settings {
     if (!(m.assist in ASSIST_VALUE)) m.assist = d.assist;
     if (m.steerUI !== 'wheel' && m.steerUI !== 'button') m.steerUI = d.steerUI;
     if (m.mode !== 'free' && m.mode !== 'attack' && m.mode !== 'drift') m.mode = d.mode;
-    if (m.stage !== 'circuit' && m.stage !== 'town') m.stage = d.stage;
+    if (m.stage !== 'circuit' && m.stage !== 'town' && m.stage !== 'city') m.stage = d.stage;
     if (!['normal', 'few', 'off'].includes(m.traffic)) m.traffic = d.traffic;
     if (!['many', 'normal', 'few', 'off'].includes(m.trains)) m.trains = d.trains;
     if (!['w-up', 'w-down', 'e-up', 'e-down'].includes(m.course)) m.course = d.course;

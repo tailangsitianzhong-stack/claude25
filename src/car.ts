@@ -160,6 +160,16 @@ export class Car {
     this.boost = this.load = 0; this.limiter = this.shifting = false;
   }
 
+  /** 前へ速さ v [m/s] で走っている状態にする (マップ移動の到着)。ギアは回転数が 2,500〜6,000 rpm に入る段 */
+  launch(v: number) {
+    const fx = -Math.sin(this.heading), fz = -Math.cos(this.heading);
+    this.vx = fx * v; this.vz = fz * v; this.vf = this.speed = v;
+    const rpmAt = (g: number) => (v / WHEEL_R) * GEARS[g - 1] * FINAL * (60 / (2 * Math.PI));
+    let g = 1;
+    while (g < GEARS.length && rpmAt(g) > 6000) g++;
+    this.gear = g; this.rpm = Math.max(IDLE, Math.min(REDLINE - 300, rpmAt(g)));
+  }
+
   /** カウントダウン中: ニュートラルで空ぶかしだけできる */
   idle(dt: number, throttle: number) {
     this.vx = this.vz = this.omega = this.rearSlip = 0;

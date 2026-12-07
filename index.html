@@ -30,6 +30,18 @@
   body:not(.town) .townonly { display:none; }
   #loading { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; flex-direction:column; gap:10px; background:#05080e; color:#fff; z-index:30; font-size:16px; letter-spacing:.06em; }
   #loading small { opacity:.55; font-size:12px; }
+  #ldName { font-size:22px; font-weight:800; letter-spacing:.12em; }
+  #loading.travel #ldName { font-size:34px; }
+  #ldBar { width:min(60vw,320px); height:4px; border-radius:2px; background:rgba(255,255,255,.14); overflow:hidden; margin-top:6px; }
+  #ldBar i { display:block; width:35%; height:100%; background:#fff; border-radius:2px; animation:ldmove 1.1s ease-in-out infinite; }
+  @keyframes ldmove { from { transform:translateX(-110%); } to { transform:translateX(300%); } }
+  #loading.ready #ldBar { display:none; }
+  #go, #goKey { display:none; }
+  #loading.ready #go { display:block; margin-top:14px; padding:14px 40px; border:0; border-radius:12px; background:#fff; color:#111; font-size:18px; font-weight:800; font-family:inherit; }
+  #loading.ready:not(.touchdev) #goKey { display:block; }
+  /* マップ移動の暗転 (トンネルの奥で黒くなり、着いた先で明ける) */
+  #fade { position:fixed; inset:0; background:#000; opacity:0; pointer-events:none; z-index:25; }
+  #fade.in { transition:opacity 1.2s ease-out; }
   #speed { position:absolute; bottom:max(10px,env(safe-area-inset-bottom)); left:50%; transform:translateX(-50%); font-size:20px; font-weight:700; font-variant-numeric:tabular-nums; opacity:.85; }
 
   #touch { position:fixed; inset:0; pointer-events:none; display:none; }
@@ -117,6 +129,7 @@
     <div class="row"><label>ステージ</label>
       <div class="seg" data-key="stage">
         <button data-v="town">潮見 (街・峠・高速)</button>
+        <button data-v="city">瑞都 (大都会・建設中)</button>
         <button data-v="circuit">サーキット</button>
       </div></div>
     <div class="row"><label>モード</label>
@@ -161,7 +174,8 @@
   </div>
 </div>
 <div id="rotate">📱 横向きにしてください</div>
-<div id="loading">ステージを読み込んでいます…<small>地形を生成中 (数秒かかることがあります)</small></div>
+<div id="fade"></div>
+<div id="loading"><div id="ldName">ステージを読み込んでいます…</div><small id="ldSub">地形を生成中 (数秒かかることがあります)</small><div id="ldBar"><i></i></div><button id="go">タップで出発</button><small id="goKey">Enter / Space でも出発</small></div>
 <script type="module" src="/src/main.ts"></script>
 </body>
 </html>

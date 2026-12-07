@@ -33,6 +33,9 @@ import { buildFieldMap, Crop, CROP_NAMES } from '../src/stage/town/fields';
 import { rectCorners, inRect, type Rect } from '../src/stage/town/farm';
 import { FarmScene } from '../src/stage/town/farm-scene';
 import * as THREE from 'three';
+import { CityStage } from '../src/stage/city/index';
+import { inGate } from '../src/travel';
+import { newGround as newGround2, type Gate, type Stage } from '../src/stage/stage';
 
 let failed = 0;
 function check(name: string, ok: boolean, detail: string) {
@@ -1501,6 +1504,51 @@ for (const LAT of [0.7, 0.9]) {
       farm.steads.length >= 10 && farm.greenhouses.length >= 10 && farm.scarecrows.length >= 5 && farm.pumps.length >= 2 && nBad === 0 && fs.triangles < 30000,
       `農家 ${farm.steads.length} (木 ${farm.steads.reduce((a, s) => a + s.trees.length, 0)})、ハウス ${farm.greenhouses.length}、かかし ${farm.scarecrows.length}、ポンプ小屋 ${farm.pumps.length}、当たり判定 ${farm.walls.length} 枚、三角形 ${fs.triangles}、かかる ${nBad}${bad}`);
   }
+}
+
+// ---- C1: マップ移動の出入口 (潮見 ⇄ 瑞都) ----
+{
+  const city = new CityStage();
+  const maps: Record<string, Stage & { gates: readonly Gate[] }> = { town: st, city };
+  const lines: string[] = [], bad: string[] = [];
+  for (const [mk, S] of Object.entries(maps)) for (const g of S.gates) {
+    // 行き先に 対になる出入口がある (戻ると ここへ来る)
+    const back = maps[g.to.map]?.gates.find((q) => q.id === g.to.gate);
+    if (!back || back.to.map !== mk || back.to.gate !== g.id) bad.push(`${mk}:${g.id} の行き先 ${g.to.map}:${g.to.gate} が対になっていない`);
+    const car = new Car(), gi = newGround2();
+    // 1) 近づく: 出入口の 80 m 手前の 左の車線から 30 m/s。移動ゾーンに入ってから 暗くなりきる 1.0 s は 300 km/h でも 壁に当たらない
+    const lat = 11.5, sx = g.x - g.dx * 80 + g.dz * lat, sz = g.z - g.dz * 80 - g.dx * lat;
+    car.reset(sx, sz, Math.atan2(-g.dx, -g.dz)); S.setLevel?.(g.arrive.y);
+    let tIn = -1, hitApproach = 0, hitFade = 0, off = 0;
+    for (let k = 0; k < 600 && tIn < 0; k++) {
+      car.vx = g.dx * 30; car.vz = g.dz * 30; car.x += car.vx * 0.01; car.z += car.vz * 0.01;
+      hitApproach = Math.max(hitApproach, S.collide(car));
+      if (!S.ground(car.x, car.z, gi).onRoad) off++;
+      if (inGate(g, car.x, car.z, car.vx, car.vz)) tIn = k * 0.01;
+    }
+    for (let k = 0; k < 100; k++) { car.vx = g.dx * 83; car.vz = g.dz * 83; car.x += car.vx * 0.01; car.z += car.vz * 0.01; hitFade = Math.max(hitFade, S.collide(car)); }
+    // 2) 着く: 到着の姿勢から 30 m/s で 3 秒。どの出入口にも入らず、壁に当たらず、舗装の上
+    const a = g.arrive, c2 = new Car();
+    c2.reset(a.x, a.z, a.heading); S.setLevel?.(a.y);
+    const fx = -Math.sin(a.heading), fz = -Math.cos(a.heading);
+    let reenter = 0, hitArr = 0, offA = 0;
+    for (let k = 0; k < 300; k++) {
+      c2.vx = fx * 30; c2.vz = fz * 30; c2.x += c2.vx * 0.01; c2.z += c2.vz * 0.01;
+      hitArr = Math.max(hitArr, S.collide(c2));
+      if (!S.ground(c2.x, c2.z, gi).onRoad) offA++;
+      for (const q of S.gates) if (inGate(q, c2.x, c2.z, c2.vx, c2.vz)) reenter++;
+    }
+    const dirOk = fx * g.dx + fz * g.dz < -0.95;
+    if (tIn < 0) bad.push(`${mk}:${g.id} 移動ゾーンに入らない`);
+    if (hitApproach > 0 || hitFade > 0 || off > 0) bad.push(`${mk}:${g.id} 近づく途中で 壁 ${hitApproach.toFixed(1)}/${hitFade.toFixed(1)}・舗装の外 ${off}`);
+    if (reenter || hitArr > 0 || offA || !dirOk) bad.push(`${mk}:${g.id} 到着: 再び入る ${reenter}・壁 ${hitArr.toFixed(1)}・舗装の外 ${offA}・向き ${dirOk ? 'OK' : '逆'}`);
+    lines.push(`${mk}:${g.id} (${g.name}) → ${g.to.map}:${g.to.gate} 入るまで ${tIn.toFixed(2)}s`);
+  }
+  const tg = st.gates.find((g) => g.id === 'exp');
+  const exp = net.roads.find((r) => r.id === 'exp')!;
+  const inTunnel = tg ? (() => { const q = net.query(tg.x, tg.z, 1); return !!q && exp.struct[Math.round(q.s / (exp.length / (exp.n - 1)))] === 1; })() : false;
+  check('マップ移動 (C1): 出入口が対になり、近づくと移動ゾーンに入り (暗転の 1 秒は 300 km/h でも壁に当たらない)、着いた所から外へ走り出せる',
+    bad.length === 0 && lines.length >= 2 && inTunnel, `${lines.join(' / ')}、潮見の出入口は トンネルの中 ${inTunnel ? 'はい' : 'いいえ'}${bad.length ? '、' + bad.join(' / ') : ''}`);
 }
 
 console.log(failed ? `\n${failed} 件失敗` : '\nすべてOK');

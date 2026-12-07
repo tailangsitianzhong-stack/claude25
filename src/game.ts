@@ -21,6 +21,9 @@ import { TrafficScene } from './stage/town/traffic-scene';
 import { TougeAttack, tougeCourses } from './stage/town/touge';
 import { buildTougeGates } from './stage/town/touge-scene';
 import { TrainEars } from './train-audio';
+import { MAP_INFO, inGate, saveArrival, takeArrival } from './travel';
+import type { Gate } from './stage/stage';
+import type { Scenery } from './world';
 
 const $ = (id: string) => document.getElementById(id)!;
 const canvas = $('c') as HTMLCanvasElement;
@@ -28,6 +31,9 @@ const isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in win
 if (isTouch) document.body.classList.add('touch');
 
 const settings: Settings = loadSettings();
+// マップ移動の到着 (トンネルの奥から 読み込み直して来た)。行き先のマップを優先する
+const arrival = takeArrival();
+if (arrival && settings.stage !== arrival.map) { settings.stage = arrival.map; saveSettings(settings); }
 
 // ---------- renderer / scene ----------
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: !isTouch, powerPreference: 'high-performance' });
@@ -35,15 +41,25 @@ renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.shadowMap.autoUpdate = false;          // 影は1フレーム1回だけ更新 (ミラー描画で二重に作らない)
 
 // ---------- stage ----------
-const stage: Stage = settings.stage === 'town' ? new TownStage() : new CircuitStage(new Track());
+// 瑞都 (大都会) は 来た時だけ読み込む
+const cityMod = settings.stage === 'city' ? await import('./stage/city/index') : null;
+const city = cityMod ? new cityMod.CityStage() : null;
+const stage: Stage = city ?? (settings.stage === 'town' ? new TownStage() : new CircuitStage(new Track()));
 const track: Track | null = stage instanceof CircuitStage ? stage.track : null;
 const world = new World(renderer);
-const scenery = stage instanceof TownStage ? new TownScene(stage, world.aniso) : new CircuitScenery(track!, world.aniso);
+const scenery: Scenery = stage instanceof TownStage ? new TownScene(stage, world.aniso) : city && cityMod ? new cityMod.CityScene(city) : new CircuitScenery(track!, world.aniso);
 world.setScenery(scenery);
 const forestScene = scenery instanceof TownScene ? scenery.forest : null;
 if (forestScene && /[?&]trees=off\b/.test(location.search)) forestScene.enabled = false;
 const minimap = stage instanceof TownStage ? new Minimap($('minimap') as HTMLCanvasElement, stage) : null;
 document.body.classList.toggle('town', stage.kind === 'town');
+document.body.classList.toggle('city', stage.kind === 'city');
+/** 到着する出入口 (読み込み直しの前に 通った出入口の 行き先) */
+const arriveGate: Gate | null = arrival ? stage.gates?.find((g) => g.id === arrival.gate) ?? null : null;
+let arriveAt: { gate: Gate; speed: number } | null = arriveGate ? { gate: arriveGate, speed: Math.max(0, Math.min(90, arrival!.speed)) } : null;
+/** 到着で 峠アタックを フリー走行にした時の 元のモード (次の移動で 元へ戻して保存する) */
+let startMode: Settings['mode'] | null = null;
+if (arriveAt && settings.mode === 'attack') { startMode = 'attack'; settings.mode = 'free'; }
 /** タイムアタック: サーキットは周回、潮見は峠アタック */
 const mode = () => settings.mode;
 const town = stage instanceof TownStage ? stage : null;
@@ -216,6 +232,14 @@ function fmt(t: number | null) {
   return `${m}:${s.toFixed(2).padStart(5, '0')}`;
 }
 function resetCar() {
+  if (arriveAt) {        // マップ移動の到着: 出入口から 同じ速さで走り出す
+    const { gate, speed } = arriveAt; arriveAt = null;
+    stage.setLevel?.(gate.arrive.y);
+    car.reset(gate.arrive.x, gate.arrive.z, gate.arrive.heading);
+    car.launch(speed);
+    snapGround();
+    return;
+  }
   if (touge) stage.setLevel?.(null);
   const p = touge ? touge.startPose() : stage.start();
   car.reset(p.x, p.z, p.heading);
@@ -284,6 +308,7 @@ document.querySelectorAll<HTMLElement>('.seg').forEach((seg) => {
     (settings as unknown as Record<string, string>)[key] = b.dataset.v!;
     saveSettings(settings);
     if (key === 'mode' || key === 'course') needsReset = true;
+    if (key === 'mode') startMode = null;
     if (key === 'traffic' && town) town.traffic.maxAgents = trafficCount();
     if (key === 'trains' && town) town.trains.freq = settings.trains;
     if (key === 'stage') {
@@ -329,7 +354,8 @@ async function enterPlay(restart: boolean) {
     try { await (screen.orientation as unknown as { lock?: (o: string) => Promise<void> }).lock?.('landscape'); } catch { /* ignore */ }
     try { await (navigator as unknown as { wakeLock?: { request: (t: string) => Promise<unknown> } }).wakeLock?.request('screen'); } catch { /* ignore */ }
   }
-  if (restart || needsReset || !startedOnce) { resetGame(); startedOnce = true; audio.ignite(); }
+  const arriving = arriveAt !== null;
+  if (restart || needsReset || !startedOnce) { resetGame(); startedOnce = true; if (!arriving) audio.ignite(); }
   else state = pausedFrom;
   resize();
 }
@@ -346,6 +372,66 @@ function openMenu() {
 $('start').addEventListener('click', () => void enterPlay(false));
 $('restart').addEventListener('click', () => void enterPlay(true));
 document.addEventListener('visibilitychange', () => { if (document.hidden) openMenu(); });
+
+// ---------- マップ移動 ----------
+/** 出入口を過ぎてから 暗くなりきるまで [s]。その間も 車は走り続ける */
+const FADE_OUT = 0.9;
+let travelling: { gate: Gate; t: number; done: boolean } | null = null;
+function updateTravel(dt: number) {
+  if (travelling) {
+    travelling.t += dt;
+    $('fade').style.opacity = String(Math.min(1, travelling.t / FADE_OUT));
+    if (travelling.t >= FADE_OUT + 0.1 && !travelling.done) goTravel(travelling);
+    return;
+  }
+  if (state !== 'run' || debugCam || !stage.gates) return;
+  for (const g of stage.gates) {
+    if (!inGate(g, car.x, car.z, car.vx, car.vz)) continue;
+    travelling = { gate: g, t: 0, done: false };
+    $('fade').classList.remove('in');
+    showMsg(`${MAP_INFO[g.to.map].name} へ`, 1500, false, true);
+    break;
+  }
+}
+function goTravel(tr: { gate: Gate; done: boolean }) {
+  tr.done = true;
+  const g = tr.gate;
+  saveArrival({ map: g.to.map, gate: g.to.gate, speed: Math.max(0, car.speed), from: g.name, at: Date.now() });
+  settings.stage = g.to.map;
+  if (startMode) settings.mode = startMode;      // 到着で フリーにしたモードは 元へ戻して保存
+  saveSettings(settings);
+  audio.suspend();
+  const ld = $('loading');
+  ld.classList.add('travel');
+  $('ldName').textContent = MAP_INFO[g.to.map].name;
+  $('ldSub').textContent = `${MAP_INFO[g.to.map].sub} ― ${g.name} から`;
+  ld.style.display = 'flex';
+  setTimeout(() => location.reload(), 30);
+}
+/** 到着のとき「タップで出発」を待つ (読み込み直しで止まった音を 操作で戻すため) */
+function waitDeparture() {
+  const ld = $('loading');
+  ld.classList.add('travel', 'ready');
+  ld.classList.toggle('touchdev', isTouch);
+  $('ldName').textContent = MAP_INFO[stage.kind === 'city' ? 'city' : 'town'].name;
+  $('ldSub').textContent = `${MAP_INFO[stage.kind === 'city' ? 'city' : 'town'].sub} ― ${arriveGate!.name} に着きました`;
+  $('menu').style.display = 'none';
+  const fade = $('fade');
+  fade.style.opacity = '1';
+  let gone = false;
+  const go = () => {
+    if (gone) return;
+    gone = true;
+    removeEventListener('keydown', key);
+    ld.style.display = 'none';
+    ld.classList.remove('ready', 'travel');
+    void enterPlay(false);
+    requestAnimationFrame(() => { fade.classList.add('in'); fade.style.opacity = '0'; });
+  };
+  const key = (e: KeyboardEvent) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } };
+  $('go').addEventListener('click', go);
+  addEventListener('keydown', key);
+}
 
 // ---------- physics ----------
 const PHYS_DT = 1 / 240;
@@ -466,6 +552,7 @@ function frame(now: number) {
     waterT = gnd.water ? waterT + dt : 0;
     if (waterT > 0.6) { respawn(); showMsg('海に落ちました', 1200, true); }
     updateRailHits();
+    updateTravel(dt);
     dist += Math.abs(car.speed) * dt;
     if (mode() === 'drift' && state === 'run') {
       const onRoad = gnd.onRoad;
@@ -600,8 +687,10 @@ car.assist = ASSIST_VALUE[settings.assist];
 car.driftAssist = DRIFT_ASSIST_VALUE[settings.assist];
 applyTod();
 cockpit.head.visible = false;
+const firstArrive = arriveAt;
 resetCar();
-$('loading').style.display = 'none';
+if (firstArrive) { arriveAt = firstArrive; waitDeparture(); }   // resetCar で使った到着を 出発の時にもう一度
+else $('loading').style.display = 'none';
 syncSeg();
 QualityManager.calibrate().then((hz) => {
   quality.refreshHz = hz;
@@ -615,4 +704,5 @@ QualityManager.calibrate().then((hz) => {
 (window as unknown as { __game: unknown }).__game = { car, audio, drift, track, stage, scenery, world, settings, quality, input, cockpit, body, camera, setView, renderer, get state() { return state; },
   setDebugCam: (c: number[] | null) => { debugCam = c; if (!c) setView(view); },
   place: (x: number, z: number, heading: number, y: number) => { car.reset(x, z, heading); stage.setLevel?.(y); snapGround(); },
-  get touge() { return touge; }, traffic: town?.traffic };
+  get touge() { return touge; }, traffic: town?.traffic,
+  launch: (v: number) => car.launch(v), get travelling() { return travelling; }, arrival, arriveGate };

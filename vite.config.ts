@@ -1,2 +1,3 @@
 import { defineConfig } from 'vite';
-export default defineConfig({ base: './' });
+// es2022: 大都会のステージを 必要な時だけ読み込む (game.ts の top-level await)
+export default defineConfig({ base: './', build: { target: 'es2022' } });

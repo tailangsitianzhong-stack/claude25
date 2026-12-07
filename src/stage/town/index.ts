@@ -1,14 +1,14 @@
 /** 潮見ステージ (物理側): 道路網 + 地形 + 壁。描画は scene.ts */
 import type { Car } from '../../car';
 import { SCALE } from '../scale';
-import { RoadNetwork } from '../roads';
+import { RoadNetwork, type Road } from '../roads';
 import { buildTerrain, Ground, type Terrain } from '../terrain';
 import { BOUNDS, buildTownLayout, type TownLayout } from './layout';
 import { furnish, planLots, type TownData } from './blocks';
 import { padAt, padGround, planSites, type Sites } from './sites';
 import { ChannelGround } from './water';
 import { furnishRoadside, type Roadside } from './roadside';
-import type { GroundInfo, Pose, Stage } from '../stage';
+import type { Gate, GroundInfo, Pose, Stage } from '../stage';
 import { CrossingSystem } from './crossings';
 import { TrainSystem, trackOffset } from './trains';
 import { CAR as TCAR } from './train-model';
@@ -61,6 +61,8 @@ export class TownStage implements Stage {
   /** 遮断かんを折った回数 (game がメッセージに使う) */
   barrierHits = 0;
 
+  /** マップ移動の出入口 (瑞都へ) */
+  readonly gates: Gate[];
   /** 生成の段階ごとの時間 [ms] (検査用) */
   readonly phaseMs: Record<string, number> = {};
 
@@ -109,6 +111,9 @@ export class TownStage implements Stage {
     const rail = this.net.roads.find((r) => r.type === 'railway');
     this.trains = new TrainSystem(rail ? rail.s[rail.n - 1] : 0, this.railSide?.stationS);
     lap('trains');
+    // マップ移動の出入口: 湾岸高速の西の端のトンネル (C7 で 西峠・海岸線ロードも足す)
+    const exp = this.net.roads.find((r) => r.id === 'exp');
+    this.gates = exp ? [roadGate(exp, 'exp', '湾岸高速 (西)', 120, -1, 200, { map: 'city', gate: 'exp' })] : [];
     this.buildMs = Date.now() - t0;
   }
 
@@ -242,14 +247,9 @@ export class TownStage implements Stage {
     const lc = this.town.levels[id];
     if (!lc) return null;
     const dir = side > 0 ? -1 : 1, st = lc.stop.find((q) => q.dir === dir)!, r = lc.road;
-    const sv = Math.max(1, Math.min(r.s[r.n - 1] - 1, st.s - dir * 12));
-    let i = 0; while (i < r.n - 2 && r.s[i + 1] <= sv) i++;
-    const u = (sv - r.s[i]) / ((r.s[i + 1] - r.s[i]) || 1), tx = r.tx[i] * dir, tz = r.tz[i] * dir;
-    const sc = r.sec, off = sc.oneWay ? 0 : sc.median / 2 + sc.innerShoulder + (sc.lanesPerSide - 0.5) * sc.laneWidth;
-    this.level = r.h[i] + (r.h[i + 1] - r.h[i]) * u;
-    const cx = r.x[i] + (r.x[i + 1] - r.x[i]) * u, cz = r.z[i] + (r.z[i + 1] - r.z[i]) * u;
-    // 左側通行: 進む向きの左 = (tz, −tx)
-    return { x: cx + tz * off, z: cz - tx * off, heading: Math.atan2(-tx, -tz) };
+    const p = lanePose(r, st.s - dir * 12, dir);
+    this.level = p.y;
+    return p;
   }
 
   start(): Pose { const s = this.layout.start; return this.respawn(s.x, s.z, s.heading); }
@@ -268,4 +268,30 @@ export class TownStage implements Stage {
     if (s.oneWay) { dx = r.tx[i]; dz = r.tz[i]; }          // 一方通行 (ランプ) は道路の向きへ
     return { x: cx + dz * off, z: cz - dx * off, heading: Math.atan2(-dx, -dz) };
   }
+}
+
+/** 道路 r の距離 s の、向き dir (+1 = s の増える向き) に進む 左の端の車線 (左側通行) の姿勢 */
+export function lanePose(r: Road, s: number, dir: 1 | -1): Pose & { y: number } {
+  const sv = Math.max(1, Math.min(r.s[r.n - 1] - 1, s));
+  let i = 0; while (i < r.n - 2 && r.s[i + 1] <= sv) i++;
+  const u = (sv - r.s[i]) / ((r.s[i + 1] - r.s[i]) || 1), tx = r.tx[i] * dir, tz = r.tz[i] * dir;
+  const sc = r.sec, off = sc.oneWay ? 0 : sc.median / 2 + sc.innerShoulder + (sc.lanesPerSide - 0.5) * sc.laneWidth;
+  const cx = r.x[i] + (r.x[i + 1] - r.x[i]) * u, cz = r.z[i] + (r.z[i + 1] - r.z[i]) * u;
+  // 左側通行: 進む向きの左 = (tz, −tx)
+  return { x: cx + tz * off, z: cz - tx * off, heading: Math.atan2(-tx, -tz), y: r.h[i] + (r.h[i + 1] - r.h[i]) * u };
+}
+
+/**
+ * 道路の上の 出入口: 距離 sGate を 向き dir に過ぎると 移動。到着は 距離 sArrive に 反対向き (外へ) で出てくる。
+ * 横の範囲は 舗装の幅 (歩道は除く) + 1 m
+ */
+export function roadGate(r: Road, id: string, name: string, sGate: number, dir: 1 | -1, sArrive: number, to: Gate['to']): Gate {
+  let i = 0; while (i < r.n - 2 && r.s[i + 1] <= sGate) i++;
+  const u = (sGate - r.s[i]) / ((r.s[i + 1] - r.s[i]) || 1);
+  return {
+    id, name, to,
+    x: r.x[i] + (r.x[i + 1] - r.x[i]) * u, z: r.z[i] + (r.z[i + 1] - r.z[i]) * u,
+    dx: r.tx[i] * dir, dz: r.tz[i] * dir, hw: r.hw + 1,
+    arrive: lanePose(r, sArrive, dir > 0 ? -1 : 1),
+  };
 }
