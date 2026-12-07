@@ -42,13 +42,15 @@ export interface TrainEmit {
   near: number;
   /** 止まる直前の ブレーキの きしみ 0..1 */
   squeal: number;
+  /** 聞き手との距離 [m] (遠いほど高域が減る) */
+  dist: number;
 }
 
 /** 継ぎ目を乗り越えた 1 軸ぶんの打撃 */
 export interface TrainClick { gain: number; pan: number; v: number }
 
 export class TrainAudio {
-  private bus: GainNode; private panner: StereoPannerNode;
+  private bus: GainNode; private distF: BiquadFilterNode; private panner: StereoPannerNode;
   private rollF: BiquadFilterNode; private rollG: GainNode;
   private rumbleG: GainNode; private rumbleOsc: OscillatorNode;
   private windF: BiquadFilterNode; private windG: GainNode;
@@ -58,11 +60,12 @@ export class TrainAudio {
   constructor(private ctx: AudioContext, out: AudioNode, private noise: AudioBuffer) {
     this.bus = ctx.createGain(); this.bus.gain.value = 0;
     this.panner = ctx.createStereoPanner();
-    this.bus.connect(this.panner).connect(out);
+    this.distF = ctx.createBiquadFilter(); this.distF.type = 'lowpass'; this.distF.frequency.value = 9000; this.distF.Q.value = 0.4;
+    this.bus.connect(this.distF).connect(this.panner).connect(out);
     const noiseSrc = () => { const s = ctx.createBufferSource(); s.buffer = noise; s.loop = true; s.start(0, Math.random() * 1.5); return s; };
 
     // 転がり音
-    this.rollF = ctx.createBiquadFilter(); this.rollF.type = 'bandpass'; this.rollF.frequency.value = 500; this.rollF.Q.value = 0.7;
+    this.rollF = ctx.createBiquadFilter(); this.rollF.type = 'bandpass'; this.rollF.frequency.value = 500; this.rollF.Q.value = 0.35;
     this.rollG = ctx.createGain(); this.rollG.gain.value = 0;
     noiseSrc().connect(this.rollF).connect(this.rollG).connect(this.bus);
     // 床下のうなり
@@ -81,7 +84,7 @@ export class TrainAudio {
     this.motorF = ctx.createBiquadFilter(); this.motorF.type = 'lowpass'; this.motorF.frequency.value = 2600; this.motorF.Q.value = 1.2;
     this.motorG = ctx.createGain(); this.motorG.gain.value = 0;
     this.motorF.connect(this.motorG).connect(this.bus);
-    for (const [type, mul, g] of [['sawtooth', 1, 0.55], ['square', 2, 0.18], ['triangle', 0.5, 0.4]] as const) {
+    for (const [type, mul, g] of [['sawtooth', 1, 0.3], ['square', 2, 0.05], ['sine', 1, 0.6], ['triangle', 0.5, 0.25]] as const) {
       const o = ctx.createOscillator(); o.type = type; o.frequency.value = 220 * mul; (o as OscillatorNode & { mul: number }).mul = mul;
       const og = ctx.createGain(); og.gain.value = g;
       o.connect(og).connect(this.motorF); o.start(); this.motorO.push(o);
@@ -98,10 +101,11 @@ export class TrainAudio {
     if (!e) { this.bus.gain.setTargetAtTime(0, now, 0.15); this.motorG.gain.setTargetAtTime(0, now, 0.1); this.sqG.gain.setTargetAtTime(0, now, 0.1); return; }
     const d = e.doppler, vn = clamp(e.v / VMAX, 0, 1.4);
     this.bus.gain.setTargetAtTime(e.gain, now, 0.12);
+    this.distF.frequency.setTargetAtTime(500 + 9500 / (1 + (e.dist / 45) ** 1.3), now, 0.12);
     this.panner.pan.setTargetAtTime(e.pan, now, 0.1);
     // 転がり音: 速いほど 大きく 高く
-    this.rollG.gain.setTargetAtTime(0.5 * vn ** 1.4, now, 0.15);
-    this.rollF.frequency.setTargetAtTime((350 + 1100 * vn) * d, now, 0.1);
+    this.rollG.gain.setTargetAtTime(0.75 * vn ** 1.3, now, 0.15);
+    this.rollF.frequency.setTargetAtTime((300 + 1300 * vn) * d, now, 0.1);
     this.rumbleG.gain.setTargetAtTime(0.75 * vn ** 1.1, now, 0.15);
     this.rumbleOsc.frequency.setTargetAtTime((38 + 40 * vn) * d, now, 0.1);
     this.windG.gain.setTargetAtTime(0.9 * vn ** 2 * e.near ** 2, now, 0.08);
@@ -112,31 +116,39 @@ export class TrainAudio {
       const semis = SCALE[i % 7] + 12 * Math.floor(i / 7);
       const f = 196 * 2 ** (semis / 12) * d;
       for (const o of this.motorO) o.frequency.setTargetAtTime(f * (o as OscillatorNode & { mul: number }).mul, now, 0.025);
-      this.motorF.frequency.setTargetAtTime(1600 + 1800 * vn, now, 0.1);
+      this.motorF.frequency.setTargetAtTime(1100 + 1400 * vn, now, 0.1);
     }
-    const mg = e.drive === 'power' ? 0.11 : e.drive === 'regen' ? 0.075 : e.drive === 'coast' ? 0.012 : 0;
+    const mg = e.drive === 'power' ? 0.09 : e.drive === 'regen' ? 0.06 : e.drive === 'coast' ? 0.012 : 0;
     this.motorG.gain.setTargetAtTime(mg * clamp(e.v / 1.2, 0, 1), now, e.drive === 'coast' ? 0.5 : 0.06);
     // ブレーキのきしみ: 低速で止まる直前だけ
     this.sqG.gain.setTargetAtTime(0.075 * e.squeal, now, 0.12);
     this.sqF.frequency.setTargetAtTime((2300 + 1300 * clamp(e.v / 8, 0, 1)) * d, now, 0.1);
   }
 
-  /** 継ぎ目の打撃 (1 軸) */
+  /** 継ぎ目の打撃 (1 軸): 鋭い立ち上がり (広帯域) + レールの金属の響き + 台車の低い「ゴトッ」(車体・床の共鳴) */
   click(c: TrainClick) {
     const ctx = this.ctx, t = ctx.currentTime;
-    const v = clamp(c.v / VMAX, 0.15, 1.3);
-    const env = ctx.createGain();
-    env.gain.setValueAtTime(0, t);
-    env.gain.linearRampToValueAtTime(c.gain * (0.45 + 0.4 * v), t + 0.003);
-    env.gain.exponentialRampToValueAtTime(0.001, t + 0.07 + 0.05 * (1 - v));
-    const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 700 + 500 * v + Math.random() * 250; bp.Q.value = 0.9;
-    const pan = ctx.createStereoPanner(); pan.pan.value = c.pan;
-    const src = ctx.createBufferSource(); src.buffer = this.noise; src.start(t, Math.random() * 1.5, 0.16);
-    src.connect(bp).connect(env).connect(pan).connect(this.bus);
-    // 低い「ゴトッ」(台車が 沈む音)
-    const o = ctx.createOscillator(); o.type = 'sine'; o.frequency.setValueAtTime(95, t); o.frequency.exponentialRampToValueAtTime(48, t + 0.1);
-    const og = ctx.createGain(); og.gain.setValueAtTime(0, t); og.gain.linearRampToValueAtTime(c.gain * 0.5, t + 0.004); og.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
-    o.connect(og).connect(pan); o.start(t); o.stop(t + 0.16);
+    const v = clamp(c.v / VMAX, 0.15, 1.3), g = c.gain * (0.5 + 0.5 * v);
+    const pan = ctx.createStereoPanner(); pan.pan.value = c.pan; pan.connect(this.bus);
+    const env = (peak: number, att: number, dec: number) => {
+      const e = ctx.createGain(); e.gain.setValueAtTime(0, t); e.gain.linearRampToValueAtTime(peak, t + att);
+      e.gain.exponentialRampToValueAtTime(0.0008, t + att + dec); e.connect(pan); return e;
+    };
+    // 立ち上がりの「カッ」: 高域の短いノイズ
+    const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 1400;
+    const sh = ctx.createBufferSource(); sh.buffer = this.noise; sh.start(t, Math.random() * 1.5, 0.05);
+    sh.connect(hp).connect(env(g * 0.9, 0.0008, 0.018));
+    // レールの響き: 少し長く鳴る 2 つの帯域 (継ぎ目ごとに 少し変える)
+    for (const [f, q, pk, dec] of [[850 + Math.random() * 180, 7, 0.5, 0.09], [2100 + Math.random() * 400, 9, 0.28, 0.05]] as const) {
+      const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = f; bp.Q.value = q;
+      const n = ctx.createBufferSource(); n.buffer = this.noise; n.start(t, Math.random() * 1.5, 0.2);
+      n.connect(bp).connect(env(g * pk * 2.2, 0.001, dec));
+    }
+    // 床と台車の「ゴトッ」: 減衰する低い音 2 つ
+    for (const [f0, f1, pk, dec] of [[150, 90, 0.9, 0.16], [270, 170, 0.45, 0.1]] as const) {
+      const o = ctx.createOscillator(); o.type = 'sine'; o.frequency.setValueAtTime(f0 * (0.95 + Math.random() * 0.1), t); o.frequency.exponentialRampToValueAtTime(f1, t + dec);
+      const e = env(g * pk, 0.002, dec); o.connect(e); o.start(t); o.stop(t + dec + 0.05);
+    }
   }
 
   /** 停車・発車の空気の音 (プシュー) */
@@ -162,7 +174,7 @@ export interface Listener { x: number; z: number; vx: number; vz: number; /** �
  */
 export class TrainEars {
   private prev = new Map<number, { head: number; phase: string; v: number }>();
-  private emit: TrainEmit = { gain: 0, pan: 0, doppler: 1, v: 0, drive: 'idle', near: 0, squeal: 0 };
+  private emit: TrainEmit = { gain: 0, pan: 0, doppler: 1, v: 0, drive: 'idle', near: 0, squeal: 0, dist: 0 };
 
   update(rail: Road, trains: Train[], L: Listener, au: TrainAudio, enabled: boolean) {
     if (!enabled) { au.update(null); this.prev.clear(); return; }
@@ -216,7 +228,7 @@ export class TrainEars {
     e.gain = clamp(1 / (1 + (d / 28) ** 1.6), 0, 1) * clamp(1 - d / HEAR, 0, 1) * 1.35;
     e.pan = clamp(((px - L.x) * -L.dz + (pz - L.z) * L.dx) / Math.max(8, d), -1, 1);
     e.doppler = SOUND_V / clamp(SOUND_V - vr, SOUND_V * 0.8, SOUND_V * 1.25);
-    e.v = t.v;
+    e.v = t.v; e.dist = d;
     e.drive = t.phase === 'brake' ? 'regen' : t.v < 0.3 ? 'idle' : t.phase === 'depart' || (t.phase === 'cruise' && t.v < VMAX - 0.3) ? 'power' : 'coast';
     e.near = clamp(1 - (d - 3) / 22, 0, 1);
     e.squeal = t.phase === 'brake' && t.v < 8 && t.v > 0.4 ? clamp(1 - t.v / 8, 0, 1) ** 0.7 : 0;
