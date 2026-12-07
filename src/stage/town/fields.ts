@@ -45,7 +45,8 @@ export function plotAt(x: number, z: number) {
   return { crop, orient, tint: 0.5 + 0.5 * hash(ix, iz, p + 9), id: (ix * 16 + iz) * 8 + p };
 }
 
-export function buildFieldMap(st: TownStage): FieldMap {
+/** clears: 部品 (農家の屋敷・ハウス・ポンプ小屋) の下は 畑にしない (向きのある矩形) */
+export function buildFieldMap(st: TownStage, clears: { x: number; z: number; ux: number; uz: number; hl: number; hw: number }[] = []): FieldMap {
   const { x0, z0, step } = FIELD;
   const nx = Math.round((FIELD.x1 - x0) / step), nz = Math.round((FIELD.z1 - z0) / step);
   const hf = st.terrain.hf, shaped = st.terrain.shaped, kind = st.terrain.kind;
@@ -93,6 +94,14 @@ export function buildFieldMap(st: TownStage): FieldMap {
     for (let j = Math.max(0, Math.floor((p.z - R - z0) / step)); j <= Math.min(nz - 1, Math.floor((p.z + R - z0) / step)); j++)
       for (let i = Math.max(0, Math.floor((p.x - R - x0) / step)); i <= Math.min(nx - 1, Math.floor((p.x + R - x0) / step)); i++)
         if (pondRho(p, x0 + (i + 0.5) * step, z0 + (j + 0.5) * step, c, s) < 1.35) ids[j * nx + i] = -1;
+  }
+  for (const r of clears) {
+    const R = Math.hypot(r.hl, r.hw) + 1;
+    for (let j = Math.max(0, Math.floor((r.z - R - z0) / step)); j <= Math.min(nz - 1, Math.floor((r.z + R - z0) / step)); j++)
+      for (let i = Math.max(0, Math.floor((r.x - R - x0) / step)); i <= Math.min(nx - 1, Math.floor((r.x + R - x0) / step)); i++) {
+        const dx = x0 + (i + 0.5) * step - r.x, dz = z0 + (j + 0.5) * step - r.z;
+        if (Math.abs(dx * r.ux + dz * r.uz) <= r.hl && Math.abs(-dx * r.uz + dz * r.ux) <= r.hw) ids[j * nx + i] = -1;
+      }
   }
   // 畦: 右・下の隣が 別の区画 (または 田畑でない) なら 草
   const area: Record<number, number> = {}, seen = new Set<number>();

@@ -17,6 +17,7 @@ import { RoadsideScene } from './roadside-scene';
 import { ForestScene } from './forest-scene';
 import { buildWaterScene } from './water-scene';
 import { buildFieldMap } from './fields';
+import { FarmScene } from './farm-scene';
 import { forestCover, forestStand } from './forest';
 import { sstep } from '../geom';
 import { FOREST_BUDGET } from './forest-lod';
@@ -68,6 +69,8 @@ export class TownScene implements Scenery {
   private crossingScene: CrossingScene;
   private trainScene: TrainScene | null = null;
   private railSideScene: RailSideScene | null = null;
+  /** 田舎の部品 (F4) */
+  private farmScene: FarmScene;
   /** 線路の上の 踏切の区間 [s0, s1] (電車の車輪の高さに使う) */
   railCross: [number, number][] = [];
   private roadside: RoadsideScene;
@@ -82,7 +85,7 @@ export class TownScene implements Scenery {
     // 森の地面: 頂点ごとの「森の濃さ」(aForest) の所に 木の頭のつぶつぶ模様 (64 m ごとに繰り返す) を重ねる
     const canopy = canopyTexture(aniso);
     // 田畑 (F3): 区画の図 (2 m 刻み) を 世界の座標で引いて、畝・苗・稲穂の模様を描く
-    const fm = buildFieldMap(stage);
+    const fm = buildFieldMap(stage, stage.farm.clears);
     const fieldTex = new THREE.DataTexture(fm.data, fm.nx, fm.nz, THREE.RGBAFormat);
     fieldTex.magFilter = THREE.NearestFilter; fieldTex.minFilter = THREE.NearestFilter; fieldTex.generateMipmaps = false; fieldTex.needsUpdate = true;
     const fbox = new THREE.Vector4(fm.x0, fm.z0, 1 / (fm.nx * fm.step), 1 / (fm.nz * fm.step));
@@ -177,6 +180,8 @@ export class TownScene implements Scenery {
     const railRoad = stage.net.roads.find((r) => r.type === 'railway');
     if (railRoad) { this.trainScene = new TrainScene(railRoad, this.railCross); this.group.add(this.trainScene.group); }
     if (stage.railSide) { this.railSideScene = new RailSideScene(stage.railSide, (x, z) => stage.terrain.hf.sample(x, z)); this.group.add(this.railSideScene.group); }
+    this.farmScene = new FarmScene(stage.farm, (x, z) => stage.terrain.hf.sample(x, z));
+    this.group.add(this.farmScene.group);
     this.forest = new ForestScene(stage.forest);
     this.group.add(this.forest.group);
     this.buildSea();

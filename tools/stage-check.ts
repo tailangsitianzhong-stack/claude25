@@ -30,6 +30,8 @@ import { ForestPicker, FOREST_BUDGET, TRIS, INST } from '../src/stage/town/fores
 import { buildTreeGeometries } from '../src/stage/town/forest-scene';
 import { buildWaterScene } from '../src/stage/town/water-scene';
 import { buildFieldMap, Crop, CROP_NAMES } from '../src/stage/town/fields';
+import { rectCorners, inRect, type Rect } from '../src/stage/town/farm';
+import { FarmScene } from '../src/stage/town/farm-scene';
 import * as THREE from 'three';
 
 let failed = 0;
@@ -1390,6 +1392,32 @@ for (const LAT of [0.7, 0.9]) {
       kinds.length === 5 && fm.plots >= 25 && ha > 40 && onRoad === 0 && onWater === 0 && steep === 0,
       `区画 ${fm.plots}、田畑 ${ha.toFixed(0)} ha (${[1, 2, 3, 4, 5].map((c) => `${CROP_NAMES[c]} ${((fm.area[c] ?? 0) / 10000).toFixed(0)}`).join(' / ')})、道路の上 ${onRoad}${onRoad ? ' ' + roadAt : ''}、用水・溜池の上 ${onWater}${onWater ? ' ' + waterAt2 : ''}、急な所 ${steep}`);
     void Crop;
+
+    // ---- 9) 田舎の部品 (F4) ----
+    const farm = st.farm, fm2 = buildFieldMap(st, farm.clears);
+    const rects: { name: string; r: Rect }[] = [];
+    farm.steads.forEach((s, i) => { s.parts.forEach((p) => rects.push({ name: `屋敷${i}/${p.kind}`, r: p })); s.trees.forEach((t) => rects.push({ name: `屋敷${i}/木`, r: { x: t.x, z: t.z, ux: 1, uz: 0, hl: 0.45, hw: 0.45 } })); });
+    farm.greenhouses.forEach((g, i) => rects.push({ name: `ハウス${i}`, r: g }));
+    farm.pumps.forEach((p, i) => rects.push({ name: `ポンプ小屋${i}`, r: p }));
+    farm.scarecrows.forEach((c, i) => rects.push({ name: `かかし${i}`, r: { x: c.x, z: c.z, ux: 1, uz: 0, hl: 0.5, hw: 0.5 } }));
+    let bad = '', nBad = 0;
+    const fail = (m: string) => { nBad++; if (nBad <= 4) bad += ` ${m}`; };
+    for (const { name, r } of rects) {
+      for (const [x, z] of [...rectCorners(r), [r.x, r.z] as [number, number]]) {
+        if (st.net.query(x, z, 1.0)) fail(`${name} 道路 (${x.toFixed(0)}, ${z.toFixed(0)})`);
+        for (const w of st.layout.waterways) { const sp = WATER_SPEC[w.kind]; let d = Infinity; for (let k = 0; k < w.pts.length - 1; k++) { const a = w.pts[k], b2 = w.pts[k + 1]; if (Math.abs(a[0] - x) > 40 && Math.abs(b2[0] - x) > 40) continue; d = Math.min(d, segProject(x, z, a[0], a[1], b2[0], b2[1]).d); } if (d < (isChannel(w.kind) ? sp.t + sp.apron : sp.W)) fail(`${name} 水路 ${w.id}`); }
+        for (const p of st.layout.ponds) if (pondRho(p, x, z) < 1.2) fail(`${name} 溜池`);
+        const i = Math.floor((x - fm2.x0) / fm2.step), j = Math.floor((z - fm2.z0) / fm2.step);
+        if (i >= 0 && j >= 0 && i < fm2.nx && j < fm2.nz && fm2.data[(j * fm2.nx + i) * 4] && !name.startsWith('かかし')) fail(`${name} 畑の上`);
+      }
+    }
+    // 屋敷どうし・ハウスと屋敷が重ならない (母屋・納屋・物置は 屋敷の中で別)
+    const big = [...farm.steads.map((s) => ({ name: '屋敷', r: s.yard })), ...farm.greenhouses.map((g) => ({ name: 'ハウス', r: g })), ...farm.pumps.map((p) => ({ name: 'ポンプ', r: p }))];
+    for (let a = 0; a < big.length; a++) for (let b2 = a + 1; b2 < big.length; b2++) if (rectCorners(big[a].r).some(([x, z]) => inRect(big[b2].r, x, z)) || rectCorners(big[b2].r).some(([x, z]) => inRect(big[a].r, x, z))) fail(`${big[a].name}×${big[b2].name}`);
+    const fs = new FarmScene(farm, (x, z) => st.terrain.hf.sample(x, z));
+    check('田舎の部品: 農家・ハウス・かかし・ポンプ小屋が 道・水・畑・互いに かからず、三角形が 見積り内',
+      farm.steads.length >= 10 && farm.greenhouses.length >= 10 && farm.scarecrows.length >= 5 && farm.pumps.length >= 2 && nBad === 0 && fs.triangles < 30000,
+      `農家 ${farm.steads.length} (木 ${farm.steads.reduce((a, s) => a + s.trees.length, 0)})、ハウス ${farm.greenhouses.length}、かかし ${farm.scarecrows.length}、ポンプ小屋 ${farm.pumps.length}、当たり判定 ${farm.walls.length} 枚、三角形 ${fs.triangles}、かかる ${nBad}${bad}`);
   }
 }
 

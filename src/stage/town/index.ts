@@ -14,6 +14,7 @@ import { TrainSystem, trackOffset } from './trains';
 import { CAR as TCAR } from './train-model';
 import { railFrame } from './rail-profile';
 import { planRailSide, type RailSide } from './rail-side';
+import { planFarm, type Farm } from './farm';
 import { KIND_SIZE, TrafficGraph, TrafficSim, agentBoxes, townSignalized } from './traffic';
 import { buildParking, ParkedIndex, planBusStops, type BusStop } from './parking';
 import { Forest, TRUNK_HALF } from './forest';
@@ -51,6 +52,8 @@ export class TownStage implements Stage {
   private wet = { wet: false };
   /** 線路ぎわ: 架線柱と潮見駅 */
   readonly railSide: RailSide | null;
+  /** 田舎の部品: 農家の屋敷・ビニールハウス・かかし・ポンプ小屋 */
+  readonly farm: Farm;
   /** この相対速度 [m/s] を超えてぶつかった車 (game が音などに使う) */
   lastCarHit = 0;
   /** 電車にぶつかった時刻と その踏切 (game が 約 2 秒後に 踏切の手前へ戻す) */
@@ -69,9 +72,10 @@ export class TownStage implements Stage {
     this.roadside = furnishRoadside(this.layout, this.net, this.terrain, this.sites, this.town);
     const stn = this.layout.pois.find((p) => p.kind === 'station') ?? { x: 180, z: 300 };
     this.railSide = planRailSide(this.net, this.town.levels, stn);
+    this.farm = planFarm(this);
     this.forest = new Forest(this.net, this.terrain, this.sites, this.layout.groves);
     this.channels = new ChannelGround(this.layout, this.terrain);
-    this.net.buildWalls((x, z) => this.terrain.hf.sample(x, z), [...this.town.walls, ...this.roadside.walls, ...(this.railSide?.walls ?? [])], (x, z) => padAt(this.sites, x, z) !== null);
+    this.net.buildWalls((x, z) => this.terrain.hf.sample(x, z), [...this.town.walls, ...this.roadside.walls, ...(this.railSide?.walls ?? []), ...this.farm.walls], (x, z) => padAt(this.sites, x, z) !== null);
     const graph = new TrafficGraph(this.net, townSignalized);
     this.traffic = new TrafficSim(graph, (Date.now() & 0xffff) + 1);
     // バス停の標柱は 街灯・電柱・信号から 1.5 m 離す
