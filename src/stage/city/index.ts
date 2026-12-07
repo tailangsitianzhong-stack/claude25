@@ -146,8 +146,8 @@ export class CityScene implements Scenery {
     const H = T.tunnelH, hw = T.hw, PH = H + 6, WING = hw + 48;
     const sst = (a: number, b: number, x: number) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
     const hill = (x: number, z: number) => {
-      const base = 260 * Math.max(0, 1 - ((x - 1900) / 750) ** 2 - (z / 1500) ** 2);
-      const ridge = (PH + (x - T.tx0) * 0.5) * (1 - sst(hw + 8, WING, Math.abs(z)));
+      const base = 170 * Math.max(0, 1 - ((x - 1900) / 750) ** 2 - (z / 1500) ** 2) ** 0.6;   // まるい山
+      const ridge = Math.min(40, PH + (x - T.tx0) * 0.5) * (1 - sst(hw + 8, WING, Math.abs(z)));
       return Math.max(base, ridge);
     };
     {
