@@ -10,7 +10,7 @@ import { CrossingScene } from './crossing-scene';
 import { TrainScene } from './train-scene';
 import { RailSideScene } from './rail-side-scene';
 import { BALLAST_TOP, TAPER, railLevel } from './rail-profile';
-import { BBuf, TownProps, addBuilding, buildingMaterial, wireSegments } from './townscape';
+import { BBuf, TownProps, addBuilding, addTower, buildingMaterial, towerMaterial, wireSegments } from './townscape';
 import { Buf } from './buf';
 import { RoadsideScene } from './roadside-scene';
 import { ForestScene } from './forest-scene';
@@ -63,6 +63,11 @@ export class TownScene implements Scenery {
   private nlx: number; private nlz: number;
   private buildQueue: { c: Chunk; lod: number }[] = [];
   private buildingMat: THREE.MeshStandardMaterial;
+  /** 超高層 (C4) */
+  private towerMat: THREE.MeshStandardMaterial | null = null;
+  private towers: THREE.Mesh[] = [];
+  /** 影を落とす高さ (超高層のある街は 高く) */
+  readonly shadowReach: number;
   private riverMat: THREE.MeshStandardMaterial;
   private props: TownProps;
   private crossingScene: CrossingScene;
@@ -78,6 +83,7 @@ export class TownScene implements Scenery {
   private seaNormal: THREE.Texture;
 
   constructor(private stage: TownStage, aniso: number) {
+    this.shadowReach = stage.town.buildings.some((b) => b.tower) ? 420 : 120;
     const hf = stage.terrain.hf;
     const detailTex = groundDetailTexture(aniso);
     this.terrainMat = new THREE.MeshStandardMaterial({ map: detailTex, vertexColors: true, roughness: 0.95, metalness: 0 });
@@ -605,7 +611,24 @@ export class TownScene implements Scenery {
   /** 建物: チャンクごとに1つのメッシュ */
   private buildBuildings() {
     const bufs = new Map<Chunk, BBuf>();
+    // 超高層 (C4): 描画距離の外でも見える (スカイライン)。512 m 四方ごとに 1 つのメッシュ (視錐台で除く)
+    const tbufs = new Map<string, BBuf>();
     for (const bd of this.stage.town.buildings) {
+      if (!bd.tower) continue;
+      const key = `${Math.floor((bd.x0 + bd.x1) / 2 / 512)},${Math.floor((bd.z0 + bd.z1) / 2 / 512)}`;
+      let b = tbufs.get(key); if (!b) { b = new BBuf(); b.cell = []; tbufs.set(key, b); }
+      addTower(b, bd);
+    }
+    if (tbufs.size) {
+      this.towerMat = towerMaterial(this.buildingMat);
+      for (const b of tbufs.values()) {
+        const m = new THREE.Mesh(b.geometry(), this.towerMat);
+        m.castShadow = true; m.receiveShadow = true;
+        this.towers.push(m); this.group.add(m);
+      }
+    }
+    for (const bd of this.stage.town.buildings) {
+      if (bd.tower) continue;
       const c = this.chunkAt((bd.x0 + bd.x1) / 2, (bd.z0 + bd.z1) / 2);
       let b = bufs.get(c); if (!b) { b = new BBuf(); bufs.set(c, b); }
       addBuilding(b, bd);
@@ -683,6 +706,7 @@ export class TownScene implements Scenery {
   /** 夜: 窓と店の明かり、街灯・防犯灯と路面の灯りの輪 */
   applyTod(windows: number, lamps: number) {
     this.buildingMat.emissiveIntensity = windows * 0.38;
+    if (this.towerMat) this.towerMat.emissiveIntensity = windows * 0.42;
     this.props.setNight(lamps);
     this.crossingScene.setNight(lamps);
     this.trainScene?.setNight(lamps);
@@ -697,6 +721,7 @@ export class TownScene implements Scenery {
   setEnvMap(env: THREE.Texture | null) {
     this.seaMat.envMap = env; this.seaMat.needsUpdate = true;
     this.riverMat.envMap = env; this.riverMat.needsUpdate = true;
+    if (this.towerMat) { this.towerMat.envMap = env; this.towerMat.needsUpdate = true; }
     this.roadside.setEnvMap(env);
   }
 
@@ -744,6 +769,7 @@ export class TownScene implements Scenery {
       if (!c.group.visible) continue;
       c.group.traverseVisible((o) => { const m = o as THREE.Mesh; if (m.isMesh) { calls++; tris += (m.geometry.index?.count ?? 0) / 3; } });
     }
+    for (const m of this.towers) { calls++; tris += (m.geometry.index?.count ?? 0) / 3; }
     const f = this.forest.stats();
     return { tris: tris + f.tris, calls: calls + f.calls, forest: f };
   }

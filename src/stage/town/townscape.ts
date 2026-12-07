@@ -11,6 +11,7 @@ import { makeCanvas, mulberry32 } from '../../textures';
 import { SCALE } from '../scale';
 import type { Building, Prop, Signal, TownData } from './blocks';
 import { signalPhase } from './signals';
+import { PODIUM_FH, towerParts, type PartSkin } from './tower';
 
 // ---------- アトラス (1024 x 1024) ----------
 const A = 1024;
@@ -24,6 +25,11 @@ const R_HOUSE = px(512, 0, 512, 512);    // 8 × 8
 const R_SHOP = px(0, 512, 512, 128);     // 8 スパン × 1 階
 const R_OLD = px(0, 640, 512, 256);      // 木造 8 × 4
 const R_PLAIN = px(512, 512, 128, 128);
+// 超高層 (C4)。潮見の区画の後ろの 空いた所に描き足す (潮見の見た目は変わらない)
+const R_GLASS = px(512, 640, 512, 256);  // カーテンウォール 8 スパン × 4 階
+const R_RES = px(0, 896, 512, 128);      // タワーマンションのバルコニー 8 × 2 階
+const R_LIT = px(640, 512, 128, 128);    // 夜に光る面 (冠)
+const R_RED = px(768, 512, 128, 128);    // 航空障害灯
 
 function atlas(aniso: number) {
   const day = makeCanvas(A, A), night = makeCanvas(A, A);
@@ -82,6 +88,36 @@ function atlas(aniso: number) {
     if (lit(0.5)) { e.fillStyle = '#ffcf8a'; e.fillRect(x + 14, y + 16, 36, 30); e.fillStyle = '#000'; for (let k = 0; k < 36; k += 6) e.fillRect(x + 14 + k, y + 16, 2, 30); }
   }
   g.fillStyle = '#ffffff'; g.fillRect(512, 512, 128, 128);
+  // ---- 超高層 (C4): 夜の窓は すべて点けて描き、点くかどうかは シェーダが 窓ごとに決める ----
+  const cool = () => ['#f4e6cc', '#e4eaf4', '#f2d6aa', '#d8e2f0', '#f0eadc'][Math.floor(rnd() * 5)];
+  // カーテンウォール: 細い方立、床の帯 (スパンドレル)、空の映る ガラス
+  for (let j = 0; j < 4; j++) for (let i = 0; i < 8; i++) {
+    const x = 512 + i * 64, y = 640 + j * 64;
+    const grd = g.createLinearGradient(0, y, 0, y + 64);
+    const t = 0.85 + rnd() * 0.15;
+    grd.addColorStop(0, `rgb(${Math.round(222 * t)},${Math.round(232 * t)},${Math.round(240 * t)})`); grd.addColorStop(0.75, `rgb(${Math.round(150 * t)},${Math.round(168 * t)},${Math.round(186 * t)})`);
+    g.fillStyle = grd; g.fillRect(x, y, 64, 64);
+    g.fillStyle = '#5c646c'; g.fillRect(x, y + 54, 64, 10);                          // 床の帯
+    g.fillStyle = '#d8dde2'; g.fillRect(x, y, 2, 64); g.fillRect(x + 32, y, 1, 54);   // 方立
+    const eg = e.createLinearGradient(0, y + 2, 0, y + 52);                       // 天井の照明 (上が明るい)
+    eg.addColorStop(0, cool()); eg.addColorStop(1, '#5a5046');
+    e.fillStyle = eg; e.fillRect(x + 2, y + 2, 62, 50);
+    e.fillStyle = 'rgba(0,0,0,.55)'; e.fillRect(x + 32, y + 2, 1, 50); e.fillRect(x + 2, y + 2, 62, 3);
+  }
+  // タワーマンション: バルコニーの床 (白) とガラスの手すり、奥の窓、隣との仕切り
+  for (let j = 0; j < 2; j++) for (let i = 0; i < 8; i++) {
+    const x = i * 64, y = 896 + j * 64;
+    g.fillStyle = '#e9e7e2'; g.fillRect(x, y, 64, 64);
+    g.fillStyle = '#3b4650'; g.fillRect(x + 4, y + 8, 56, 34);                       // 奥の窓
+    g.fillStyle = '#c8ccce'; g.fillRect(x + 31, y + 8, 2, 34);
+    g.fillStyle = 'rgba(170,196,210,.75)'; g.fillRect(x, y + 38, 64, 16);            // ガラスの手すり
+    g.fillStyle = '#f4f3f0'; g.fillRect(x, y + 54, 64, 10);                          // バルコニーの床
+    g.fillStyle = '#d6d3cc'; g.fillRect(x, y + 8, 3, 46);                            // 仕切り
+    e.fillStyle = warm(); e.fillRect(x + 4, y + 8, 56, 30);
+    e.fillStyle = 'rgba(0,0,0,.4)'; e.fillRect(x + 31, y + 8, 2, 30);
+  }
+  g.fillStyle = '#e4e6e8'; g.fillRect(640, 512, 128, 128); e.fillStyle = '#fff6e4'; e.fillRect(640, 512, 128, 128);
+  g.fillStyle = '#8a2a24'; g.fillRect(768, 512, 128, 128); e.fillStyle = '#ff2a1a'; e.fillRect(768, 512, 128, 128);
   const mk = (c: HTMLCanvasElement) => {
     const t = new THREE.CanvasTexture(c);
     t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = aniso;
@@ -111,9 +147,72 @@ export function buildingMaterial(aniso: number) {
   return m;
 }
 
+/**
+ * 超高層の材質 (C4): 建物と同じアトラスに 2 つを足す。
+ *  1) 夜の窓: acell (区画の中の スパン × 階の数) がある面は、窓ごと (階ごとの傾向 + 窓ごとの乱数) に 点く/消えるを決める。
+ *     遠くで 窓が 1 画素より細かくなったら 平均の明るさに寄せる (ちらつかない)
+ *  2) 高さで薄くなる霧: 高い所ほど霧を薄くして、遠くの超高層が 霧の上に スカイラインとして見える
+ */
+export function towerMaterial(base: THREE.MeshStandardMaterial) {
+  const m = base.clone();
+  m.roughness = 0.42; m.metalness = 0.35; m.envMapIntensity = 0.9;   // ガラスに空が映る
+  m.onBeforeCompile = (sh) => {
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute vec4 arect;\nattribute vec2 acell;\nvarying vec4 vRect;\nvarying vec2 vCell;\nvarying float vWY;')
+      .replace('#include <uv_vertex>', '#include <uv_vertex>\nvRect = arect; vCell = acell;')
+      .replace('#include <fog_vertex>', '#include <fog_vertex>\nvWY = (modelMatrix * vec4(transformed, 1.0)).y;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', `#include <common>
+        varying vec4 vRect; varying vec2 vCell; varying float vWY;
+        float h21(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }`)
+      .replace('#include <map_fragment>', `
+        vec2 aUv = vRect.xy + fract(vMapUv) * vRect.zw;
+        vec2 aGx = dFdx(vMapUv) * vRect.zw, aGy = dFdy(vMapUv) * vRect.zw;
+        diffuseColor *= textureGrad(map, aUv, aGx, aGy);`)
+      .replace('#include <emissivemap_fragment>', `
+        vec3 eTex = textureGrad(emissiveMap, aUv, aGx, aGy).rgb;
+        if (vCell.x > 0.0) {
+          vec2 cu = vMapUv * vCell, c = floor(cu);
+          float fl = h21(vec2(c.y * 0.37, 7.1)), win = h21(c + vec2(3.7, 1.3));
+          float on = step(0.66, 0.55 * fl + 0.45 * win + 0.12 * h21(vec2(floor(c.x / 4.0), c.y)));
+          vec2 fw = fwidth(cu);
+          on = mix(on, 0.32, smoothstep(0.35, 0.9, max(fw.x, fw.y)));
+          eTex *= on * (0.5 + 0.5 * win);
+        }
+        totalEmissiveRadiance *= eTex;`)
+      .replace('#include <fog_fragment>', `
+        #ifdef USE_FOG
+          float fogD = fogDensity * mix(1.0, 0.3, smoothstep(25.0, 260.0, vWY)), fogE = fogD * 0.55;
+          float fF = 1.0 - exp(-fogD * fogD * vFogDepth * vFogDepth), fE = 1.0 - exp(-fogE * fogE * vFogDepth * vFogDepth);
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, fogColor, fF);
+          // 窓の明かりは 霧を通りやすい (夜景のスカイライン)
+          gl_FragColor.rgb += min(totalEmissiveRadiance, vec3(1.0)) * max(0.0, fF - fE) * 0.9;
+        #endif`);
+  };
+  m.customProgramCacheKey = () => 'atlas-tower';
+  return m;
+}
+
 /** 建物のメッシュ用バッファ */
 class BBuf {
   pos: number[] = []; nor: number[] = []; col: number[] = []; uv: number[] = []; rect: number[] = []; idx: number[] = [];
+  /** 超高層用: 頂点ごとの 窓の数 (区画の中の スパン × 階)。null = 使わない (ふつうの建物) */
+  cell: number[] | null = null;
+  /** 次に足す面の 窓の数 */
+  curCell: [number, number] = [0, 0];
+  private pushCell(n: number) { if (this.cell) for (let i = 0; i < n; i++) this.cell.push(this.curCell[0], this.curCell[1]); }
+  /** 四角形 (頂点ごとの uv) */
+  quadUV(a: number[], b: number[], c: number[], d: number[], color: THREE.Color, uv: number[], r: Rect) {
+    const k = this.pos.length / 3;
+    this.pos.push(...a, ...b, ...c, ...d);
+    const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = d[0] - a[0], vy = d[1] - a[1], vz = d[2] - a[2];
+    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    const l = Math.hypot(nx, ny, nz) || 1; nx /= l; ny /= l; nz /= l;
+    for (let i = 0; i < 4; i++) { this.nor.push(nx, ny, nz); this.col.push(color.r, color.g, color.b); this.rect.push(...r); }
+    this.uv.push(...uv);
+    this.idx.push(k, k + 1, k + 2, k, k + 2, k + 3);
+    this.pushCell(4);
+  }
   /** 四角形 a,b,c,d (外から見て反時計回り)。uv は [u0,v0,u1,v1] (区画の繰り返し回数単位) */
   quad(a: number[], b: number[], c: number[], d: number[], color: THREE.Color, uv: number[], r: Rect) {
     const k = this.pos.length / 3;
@@ -124,6 +223,7 @@ class BBuf {
     for (let i = 0; i < 4; i++) { this.nor.push(nx, ny, nz); this.col.push(color.r, color.g, color.b); this.rect.push(...r); }
     this.uv.push(uv[0], uv[1], uv[2], uv[1], uv[2], uv[3], uv[0], uv[3]);
     this.idx.push(k, k + 1, k + 2, k, k + 2, k + 3);
+    this.pushCell(4);
   }
   tri(a: number[], b: number[], c: number[], color: THREE.Color, r: Rect) {
     const k = this.pos.length / 3;
@@ -133,6 +233,7 @@ class BBuf {
     const l = Math.hypot(nx, ny, nz) || 1; nx /= l; ny /= l; nz /= l;
     for (let i = 0; i < 3; i++) { this.nor.push(nx, ny, nz); this.col.push(color.r, color.g, color.b); this.rect.push(...r); this.uv.push(0.5, 0.5); }
     this.idx.push(k, k + 1, k + 2);
+    this.pushCell(3);
   }
   get empty() { return this.idx.length === 0; }
   geometry() {
@@ -142,6 +243,7 @@ class BBuf {
     g.setAttribute('color', new THREE.Float32BufferAttribute(this.col, 3));
     g.setAttribute('uv', new THREE.Float32BufferAttribute(this.uv, 2));
     g.setAttribute('arect', new THREE.Float32BufferAttribute(this.rect, 4));
+    if (this.cell) g.setAttribute('acell', new THREE.Float32BufferAttribute(this.cell, 2));
     g.setIndex(this.idx);
     g.computeBoundingSphere();
     return g;
@@ -198,6 +300,77 @@ export function addBuilding(buf: BBuf, b: Building) {
     }
   }
 }
+/** 超高層の部品の外形 (長方形 / 角を落とした八角形)。addBuilding の C と同じ回り */
+function outline(x0: number, z0: number, x1: number, z1: number, c: number): number[][] {
+  if (c <= 0.05) return [[x0, z0], [x0, z1], [x1, z1], [x1, z0]];
+  return [[x0, z0 + c], [x0, z1 - c], [x0 + c, z1], [x1 - c, z1], [x1, z1 - c], [x1, z0 + c], [x1 - c, z0], [x0 + c, z0]];
+}
+const SKIN_RECT: Record<PartSkin, Rect> = { glass: R_GLASS, office: R_OFFICE, res: R_RES, shop: R_SHOP, roof: R_PLAIN, plain: R_PLAIN, lit: R_LIT, red: R_RED };
+/** 区画の中の スパン × 階 (シェーダが 窓ごとに点ける)。0 = アトラスの模様のまま */
+const SKIN_CELL: Record<PartSkin, [number, number]> = { glass: [8, 4], res: [8, 2], office: [0, 0], shop: [0, 0], roof: [0, 0], plain: [0, 0], lit: [0, 0], red: [0, 0] };
+const SKIN_ROWS: Record<PartSkin, number> = { glass: 4, res: 2, office: 8, shop: 1, roof: 1, plain: 1, lit: 1, red: 1 };
+const PLAIN_COL: Partial<Record<PartSkin, number>> = { roof: 0x8e8e8a, plain: 0xa8a8a4, lit: 0xe8e8e8, red: 0xb03028 };
+
+/** 超高層 1 棟 (C4)。部品ごとに 側面 (窓の帯は 階にそろえ、周りを回って続く) と 上面 (平ら・斜め・四角錐) */
+export function addTower(buf: BBuf, b: Building) {
+  const parts = towerParts(b.tower!, b);
+  const wall = new THREE.Color(b.wall), tint = new THREE.Color();
+  const bay = SCALE.building.bay, off = (b.seed % 8) / 8;
+  for (const p of parts) {
+    const ring = outline(p.x0, p.z0, p.x1, p.z1, p.chamfer);
+    const t = p.taper, sx = p.x1 - p.x0, sz = p.z1 - p.z0;
+    const top = t > 0 ? outline(p.x0 + t, p.z0 + t, p.x1 - t, p.z1 - t, p.chamfer * Math.max(0, 1 - 2 * t / Math.min(sx, sz))) : ring;
+    const yTop = (x: number, z: number) => p.y1 + (p.slant ? p.slant.dy * (p.slant.axis === 0 ? (x - p.x0) / sx : (z - p.z0) / sz) : 0);
+    const plain = PLAIN_COL[p.walls];
+    const col = plain !== undefined ? tint.set(plain) : p.walls === 'shop' ? wall : wall;
+    // 台座: 1 階は店舗、上は 本体と同じ外装 (マンションは 窓の並ぶ壁)
+    const upper: PartSkin = b.tower!.skin === 'glass' ? 'glass' : 'office';
+    let u = off;
+    for (let k = 0; k < ring.length; k++) {
+      const [ax, az] = ring[k], [bx, bz] = ring[(k + 1) % ring.length], [tax, taz] = top[k], [tbx, tbz] = top[(k + 1) % ring.length];
+      const len = Math.hypot(bx - ax, bz - az), du = Math.max(0.25, Math.round(len / bay)) / 8;
+      const ya = yTop(tax, taz), yb = yTop(tbx, tbz);
+      const band = (skin: PartSkin, y0: number, y1a: number, y1b: number, base: number, fh: number, ta: number[], tb: number[]) => {
+        const rows = SKIN_ROWS[skin], v0 = (y0 - base) / fh / rows, v1a = (y1a - base) / fh / rows, v1b = (y1b - base) / fh / rows;
+        buf.curCell = SKIN_CELL[skin];
+        const c = PLAIN_COL[skin] !== undefined ? tint.set(PLAIN_COL[skin]!) : col;
+        const plainUv = PLAIN_COL[skin] !== undefined;
+        buf.quadUV([ax, y0, az], [bx, y0, bz], [tb[0], y1b, tb[1]], [ta[0], y1a, ta[1]], c,
+          plainUv ? [0, 0, 1, 0, 1, 1, 0, 1] : [u, v0, u + du, v0, u + du, v1b, u, v1a], SKIN_RECT[skin]);
+      };
+      if (p.walls === 'shop') {
+        const g1 = p.base + PODIUM_FH;
+        // 1 階 (店舗) は 縦に まっすぐ
+        buf.curCell = [0, 0];
+        buf.quadUV([ax, p.y0, az], [bx, p.y0, bz], [bx, g1, bz], [ax, g1, az], wall, [u, 0, u + du, 0, u + du, (g1 - p.y0) / PODIUM_FH * 0.92, u, (g1 - p.y0) / PODIUM_FH * 0.92], R_SHOP);
+        if (p.y1 > g1 + 0.1) {
+          const fhU = upper === 'glass' ? PODIUM_FH : SCALE.floor.shop;
+          const rows = SKIN_ROWS[upper];
+          buf.curCell = SKIN_CELL[upper];
+          buf.quadUV([ax, g1, az], [bx, g1, bz], [bx, p.y1, bz], [ax, p.y1, az], wall, [u, 0, u + du, 0, u + du, (p.y1 - g1) / fhU / rows, u, (p.y1 - g1) / fhU / rows], SKIN_RECT[upper]);
+        }
+      } else band(p.walls, p.y0, ya, yb, p.base, p.fh, [tax, taz], [tbx, tbz]);
+      u += du;
+    }
+    // 上面
+    buf.curCell = [0, 0];
+    const capCol = tint.set(PLAIN_COL[p.cap] ?? 0x5a6670);
+    const capR = p.cap === 'glass' || p.cap === 'office' || p.cap === 'res' ? R_PLAIN : SKIN_RECT[p.cap];
+    if (p.apex) {
+      const cx = (p.x0 + p.x1) / 2, cz = (p.z0 + p.z1) / 2, ay = p.y1 + p.apex;
+      const roofC = tint.set(0x6f7a84);
+      for (let k = 0; k < top.length; k++) { const a = top[k], c = top[(k + 1) % top.length]; buf.tri([a[0], p.y1, a[1]], [c[0], p.y1, c[1]], [cx, ay, cz], roofC, R_PLAIN); }
+    } else {
+      // 扇形 (外形は凸): 回りの向きを 上向きの法線に
+      for (let k = 1; k < top.length - 1; k++) {
+        const a = top[0], c1 = top[k], c2 = top[k + 1];
+        buf.tri([a[0], yTop(a[0], a[1]), a[1]], [c1[0], yTop(c1[0], c1[1]), c1[1]], [c2[0], yTop(c2[0], c2[1]), c2[1]], capCol, capR);
+      }
+    }
+  }
+  buf.curCell = [0, 0];
+}
+
 function addBox(buf: BBuf, x0: number, z0: number, x1: number, z1: number, y0: number, y1: number, c: THREE.Color) {
   const C = [[x0, z0], [x0, z1], [x1, z1], [x1, z0]];
   for (let k = 0; k < 4; k++) { const [ax, az] = C[k], [bx, bz] = C[(k + 1) % 4]; buf.quad([ax, y0, az], [bx, y0, bz], [bx, y1, bz], [ax, y1, az], c, [0, 0, 1, 1], R_PLAIN); }

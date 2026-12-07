@@ -14,6 +14,8 @@ export interface Scenery {
   fogDensityMin(): number;
   /** カメラの位置の暗さ (トンネルの中 = 1) */
   shade?(cam: THREE.Vector3): number;
+  /** 影を落とす物の高さの目安 (光源を 注視点から この距離に置く。既定 120 m) */
+  readonly shadowReach?: number;
 }
 
 interface TodParams {
@@ -193,7 +195,9 @@ export class World {
     const pd = c.dot(d);
     c.copy(r).multiplyScalar(pr).addScaledVector(u, pu).addScaledVector(d, pd);
     this.sun.target.position.copy(c);
-    this.sun.position.copy(c).addScaledVector(d, 120);
+    const reach = this.scenery?.shadowReach ?? 120;
+    this.sun.position.copy(c).addScaledVector(d, reach);
+    if (this.sun.shadow.camera.far !== reach + 140) { this.sun.shadow.camera.far = reach + 140; this.sun.shadow.camera.updateProjectionMatrix(); }
     this.sun.target.updateMatrixWorld();
   }
 }

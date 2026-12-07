@@ -22,6 +22,7 @@ import {
 import type { MapDef } from '../town/mapdef';
 import { emptyFarm } from '../town/mapdef';
 import { roadGate } from '../town/gates';
+import { planCityBlock } from './blocks';
 
 const STEP = 2;
 
@@ -273,7 +274,8 @@ export const CITY_DEF: MapDef = {
   layout: buildCityLayout,
   zoneAt: cityZone,
   keepOut: [],
-  cbdFloors: { base: 8, extra: 44, radius: 900, jitter: 6 },
+  cbdFloors: { base: 6, extra: 18, radius: 900, jitter: 4 },
+  planBlock: planCityBlock,
   sites: () => ({ pads: [], islands: [] }),
   farm: () => emptyFarm(),
   signalized: citySignalized,

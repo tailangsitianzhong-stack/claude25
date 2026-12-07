@@ -35,6 +35,9 @@ import { FarmScene } from '../src/stage/town/farm-scene';
 import * as THREE from 'three';
 import { createCity } from '../src/stage/city/index';
 import { cityNatural, CITY_CONST } from '../src/stage/city/def';
+import { cityDistrict } from '../src/stage/city/blocks';
+import { towerParts } from '../src/stage/town/tower';
+import { BBuf, addBuilding, addTower } from '../src/stage/town/townscape';
 import { PROBE_DEF } from './probe-def';
 import { inGate } from '../src/travel';
 import { newGround as newGround2, type Gate, type Stage } from '../src/stage/stage';
@@ -1643,6 +1646,81 @@ const cityMs = Date.now() - tCity;
 }
 
 driveAll(city, '瑞都: ');
+
+// ---- C4: 瑞都の超高層と街区 ----
+{
+  const C = city, cn = C.net, B = C.town.buildings, TW = B.filter((b) => b.tower);
+  // 建物 (超高層の台座を含む) は どの道路の 舗装 + 歩道 からも 0.75 m 以上
+  let worst = Infinity, at = '';
+  for (const b of B) {
+    for (let k = 0; k <= 8; k++) {
+      const u = k / 8;
+      for (const [x, z] of [[b.x0 + (b.x1 - b.x0) * u, b.z0], [b.x0 + (b.x1 - b.x0) * u, b.z1], [b.x0, b.z0 + (b.z1 - b.z0) * u], [b.x1, b.z0 + (b.z1 - b.z0) * u]]) cn.forEachNear(x, z, 40, (o, _i, _t, d) => {
+        const gap = d - o.hw - o.sec.sidewalk;
+        if (gap < worst) { worst = gap; at = `${o.id} (${x.toFixed(0)}, ${z.toFixed(0)})`; }
+      });
+    }
+  }
+  // 超高層の部品 (本体・冠) は 敷地の中 (道路の上に はみ出さない)
+  let outside = 0, outAt = '';
+  for (const b of TW) for (const p of towerParts(b.tower!, b)) if (p.x0 < b.x0 - 0.01 || p.z0 < b.z0 - 0.01 || p.x1 > b.x1 + 0.01 || p.z1 > b.z1 + 0.01) { outside++; outAt = ` (${b.x0.toFixed(0)}, ${b.z0.toFixed(0)})`; }
+  // 建物どうしが重ならない
+  const cell = new Map<number, number[]>(), key = (i: number, j: number) => i * 4096 + j;
+  B.forEach((b, k) => { for (let i = Math.floor(b.x0 / 40); i <= Math.floor(b.x1 / 40); i++) for (let j = Math.floor(b.z0 / 40); j <= Math.floor(b.z1 / 40); j++) { const c = key(i, j); if (!cell.has(c)) cell.set(c, []); cell.get(c)!.push(k); } });
+  const seen = new Set<number>();
+  let over = 0, overAt = '';
+  for (const ks of cell.values()) for (let p = 0; p < ks.length; p++) for (let q = p + 1; q < ks.length; q++) {
+    const A = B[ks[p]], D = B[ks[q]], id = Math.min(ks[p], ks[q]) * 100000 + Math.max(ks[p], ks[q]);
+    if (seen.has(id)) continue; seen.add(id);
+    if (Math.min(A.x1, D.x1) - Math.max(A.x0, D.x0) > 0.05 && Math.min(A.z1, D.z1) - Math.max(A.z0, D.z0) > 0.05) { over++; if (!overAt) overAt = ` 例 (${A.x0.toFixed(0)}, ${A.z0.toFixed(0)})`; }
+  }
+  check(`瑞都 (C4): 建物 (${B.length} 棟、超高層 ${TW.length}) が 道路・歩道にかからない・重ならない、超高層の本体と冠は 敷地の中`, worst >= 0.75 && over === 0 && outside === 0,
+    `道路まで 最小 ${worst.toFixed(2)} m ${at}、重なり ${over} 組${overAt}、敷地の外の部品 ${outside}${outAt}`);
+  // 高さ: 都心は 150〜300 m (最も高い ランドマーク 280 m 以上)、業務地 55〜160 m、湾岸のタワーマンション 90〜175 m
+  const hOf = (b: typeof B[number]) => b.y1 - (b.tower!.ground ?? b.y0);
+  const by: Record<string, number[]> = { core: [], office: [], bay: [], shop: [] };
+  for (const b of TW) by[b.tower!.district ?? 'core'].push(hOf(b));
+  const rng = (a: number[]) => a.length ? `${Math.min(...a).toFixed(0)}〜${Math.max(...a).toFixed(0)} m (${a.length} 棟)` : 'なし';
+  const coreOk = by.core.length >= 25 && Math.min(...by.core) >= 150 && Math.max(...by.core) <= 300 && Math.max(...by.core) >= 280;
+  const offOk = by.office.length >= 40 && Math.min(...by.office) >= 55 && Math.max(...by.office) <= 165;
+  const bayOk = by.bay.length >= 15 && Math.min(...by.bay) >= 90 && Math.max(...by.bay) <= 175 && TW.every((b) => (b.tower!.district === 'bay') === (b.tower!.skin === 'res'));
+  const others = B.filter((b) => !b.tower).map((b) => b.y1 - b.y0);
+  const crowns = new Set(TW.map((b) => b.tower!.crown)), skins = new Set(TW.map((b) => b.tower!.skin));
+  const stepped = TW.filter((b) => b.tower!.tiers.length >= 2).length, podium = TW.filter((b) => b.tower!.podium > 0).length;
+  check('瑞都の超高層: 都心 150〜300 m・業務地 55〜165 m・湾岸のタワーマンション 90〜175 m。冠 5 種・外装 3 種・段つき・台座あり。ほかの建物は 70 m 未満',
+    coreOk && offOk && bayOk && crowns.size === 5 && skins.size === 3 && stepped > TW.length * 0.3 && podium > TW.length * 0.4 && Math.max(...others) < 70 && by.shop.length === 0,
+    `都心 ${rng(by.core)}、業務地 ${rng(by.office)}、湾岸 ${rng(by.bay)}、冠 ${[...crowns].join('・')}、外装 ${[...skins].join('・')}、段つき ${stepped}・台座 ${podium}、ほかの建物 最高 ${Math.max(...others).toFixed(0)} m`);
+  // 区域ごとの街区: 都心・業務地・商業地・湾岸・それ以外 (中層・住宅)
+  const zoneN: Record<string, number> = {};
+  for (const b of B) { const d = cityDistrict((b.x0 + b.x1) / 2, (b.z0 + b.z1) / 2) ?? 'other'; zoneN[d] = (zoneN[d] ?? 0) + 1; }
+  const shopB = B.filter((b) => cityDistrict((b.x0 + b.x1) / 2, (b.z0 + b.z1) / 2) === 'shop');
+  check('瑞都の街区: 都心・業務地・商業地 (店の入った 5 階以上)・湾岸・中層住宅の区域がある', Object.keys(zoneN).length === 5 && shopB.length > 30 && shopB.filter((b) => b.shop && b.floors >= 5).length > shopB.length * 0.7,
+    Object.entries(zoneN).map(([k, v]) => `${k} ${v} 棟`).join('・') + `、商業地の 店の入った 5 階以上 ${shopB.filter((b) => b.shop && b.floors >= 5).length}/${shopB.length}`);
+  // 三角形: 建物 (描画距離 1,500 m の中のチャンク) + 超高層 (いつも全部)。高画質の全体 40 万のうち 建物は 18 万まで
+  const hf = C.terrain.hf, CH = 256;
+  const chunkTris = new Map<string, number>();
+  let towerTris = 0;
+  for (const b of B) {
+    const buf = new BBuf();
+    if (b.tower) { buf.cell = []; addTower(buf, b); towerTris += buf.idx.length / 3; continue; }
+    addBuilding(buf, b);
+    const k = `${Math.floor(((b.x0 + b.x1) / 2 - hf.x0) / CH)},${Math.floor(((b.z0 + b.z1) / 2 - hf.z0) / CH)}`;
+    chunkTris.set(k, (chunkTris.get(k) ?? 0) + buf.idx.length / 3);
+  }
+  const views: [string, number, number][] = [['中央交差点', 0, 0], ['商業地', -400, -200], ['出発点', -8, 560], ['湾岸', 0, -900]];
+  const vis = views.map(([n, x, z]) => {
+    let t = towerTris;
+    for (const [k, v] of chunkTris) {
+      const [ci, cj] = k.split(',').map(Number), x0 = hf.x0 + ci * CH, z0 = hf.z0 + cj * CH;
+      if (Math.hypot(Math.max(x0 - x, 0, x - x0 - CH), Math.max(z0 - z, 0, z - z0 - CH)) < 1500) t += v;
+    }
+    return [n, t] as const;
+  });
+  const perTower = towerTris / TW.length;
+  check('瑞都の描画の重さ: 超高層は 1 棟 平均 300 三角形以内 (窓は シェーダ)、建物の三角形は どこから見ても 18 万以内 (高画質の目標 40 万のうち)',
+    perTower < 300 && vis.every(([, t]) => t < 180000),
+    `超高層 ${TW.length} 棟で ${(towerTris / 1e4).toFixed(1)} 万 (1 棟 平均 ${perTower.toFixed(0)})、${vis.map(([n, t]) => `${n} ${(t / 1e4).toFixed(1)} 万`).join('・')}`);
+}
 
 // ---- C1: マップ移動の出入口 (潮見 ⇄ 瑞都) ----
 {

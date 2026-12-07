@@ -12,8 +12,9 @@ import type { Terrain } from '../terrain';
 import { WATER_SPEC, isChannel } from '../terrain';
 import type { Lot, TownLayout, Zone } from './layout';
 import type { MapDef } from './mapdef';
+import { towerParts, towerTop, type TowerSpec } from './tower';
 
-export type BuildingKind = 'office' | 'house' | 'apartment' | 'old';
+export type BuildingKind = 'office' | 'house' | 'apartment' | 'old' | 'tower';
 
 export interface Building {
   x0: number; z0: number; x1: number; z1: number;
@@ -29,6 +30,8 @@ export interface Building {
   wall: number; roofColor: number;
   /** 窓の点灯パターンをずらす */
   seed: number;
+  /** 超高層 (C4)。x0..z1 は台座 (または本体の最下段) の外形 */
+  tower?: TowerSpec;
 }
 
 /** 立っている部品 (位置と、腕・正面の向き) */
@@ -96,6 +99,12 @@ const WALLS = {
   office: [0xc9c6bd, 0xb7b9b8, 0xd8d2c4, 0xa9b3b8, 0xe2ddd2, 0x9fa4a6, 0xc4b59e],
   house: [0xe8e1d0, 0xd9d4c8, 0xcfc4ad, 0xe4dccb, 0xc9cdbf, 0xd6c3a6, 0xbfb6a6],
   old: [0x6b5442, 0x7a6450, 0xd9d2c0, 0x5e4a3a],
+};
+/** 超高層の外装の色 (ガラスは 映り込みの色味、窓は 壁の色) */
+const TOWER_WALLS = {
+  glass: [0xdce8f0, 0xd0dee8, 0xe6eef2, 0xc8d8e4, 0xdde6dc, 0xd4dcea, 0xeef0f2, 0xc8d4d8],
+  office: [0xd8d4ca, 0xc4c2bc, 0xb8b2a6, 0xe0dcd2, 0xa8acae],
+  res: [0xeae6dc, 0xdcd8ce, 0xd2ccc0, 0xe6e2da, 0xc8ccc8],
 };
 const ROOFS = [0x4a4f57, 0x3f4650, 0x5a4a3e, 0x6a3f33, 0x44505e, 0x575a5e];
 
@@ -207,6 +216,7 @@ export function planLots(layout: TownLayout, net: RoadNetwork, def: MapDef): Lot
   const roadX = (x: number, zm: number) => sxAt(byId, x, zm);
   const roadZ = (z: number) => byId.get(`sz${z}`);
   const B = SCALE.building, rnd = mulberry32(2024), lots: Lot[] = [];
+  const keep = lotFilter(layout, net, def);
 
   for (let a = 0; a < xs.length - 1; a++) for (let b = 0; b < zs.length - 1; b++) {
     const xa = xs[a], xb = xs[a + 1], za = zs[b], zb = zs[b + 1];
@@ -215,6 +225,7 @@ export function planLots(layout: TownLayout, net: RoadNetwork, def: MapDef): Lot
     const clr = (r: Road | undefined) => (r ? r.hw + r.sec.sidewalk : 4) + back;
     const zm = (za + zb) / 2, X0 = xa + clr(roadX(xa, zm)), X1 = xb - clr(roadX(xb, zm)), Z0 = za + clr(roadZ(za)), Z1 = zb - clr(roadZ(zb));
     if (X1 - X0 < 20 || Z1 - Z0 < 20) continue;
+    if (def.planBlock?.({ layout, net, zone, a, b, x0: X0, z0: Z0, x1: X1, z1: Z1, lots, clear: (x0, z0, x1, z1) => keep({ x: x0, z: z0, w: x1 - x0, d: z1 - z0, floors: 0, zone }) })) continue;
     // 奥行き・間口・すき間 (区域ごと)
     const depth = zone === 'cbd' ? 24 + rnd() * 10 : zone === 'mixed' ? 16 + rnd() * 6 : zone === 'old' ? 9 + rnd() * 2 : 10 + rnd() * 3;
     const front = (): number => zone === 'cbd' ? 18 + rnd() * 18 : zone === 'mixed' ? 12 + rnd() * 12 : zone === 'old' ? 7 + rnd() * 4 : 9.5 + rnd() * 4;
@@ -240,11 +251,15 @@ export function planLots(layout: TownLayout, net: RoadNetwork, def: MapDef): Lot
     const IX0 = X0 + D + yard, IX1 = X1 - D - yard, IZ0 = Z0 + D + yard, IZ1 = Z1 - D - yard;
     if (IX1 - IX0 >= 14 && IZ1 - IZ0 >= 14) fillInterior(lots, layout, zone, r2, IX0, IZ0, IX1, IZ1);
   }
-  // 川・線路・神社の丘・道路にかかるものは除く
-  const rail = byId.get('rail');
+  return lots.filter(keep);
+}
+
+/** 敷地の選別: 川・線路・神社の丘・道路にかかるものは除く */
+function lotFilter(layout: TownLayout, net: RoadNetwork, def: MapDef) {
+  const rail = net.roads.find((r) => r.id === 'rail');
   const railPts = rail ? Array.from({ length: rail.n }, (_, i) => [rail.x[i], rail.z[i]] as P2) : null;
   const wbox = layout.waterways.map((w) => [w, [Math.min(...w.pts.map((p) => p[0])), Math.min(...w.pts.map((p) => p[1])), Math.max(...w.pts.map((p) => p[0])), Math.max(...w.pts.map((p) => p[1]))]] as const);
-  return lots.filter((l) => {
+  return (l: Lot) => {
     const cx = l.x + l.w / 2, cz = l.z + l.d / 2, R = Math.hypot(l.w, l.d) / 2;
     if (def.keepOut.some((k) => Math.hypot(cx - k.x, cz - k.z) < k.r + R)) return false;
     for (const [w, bb] of wbox) {
@@ -254,7 +269,7 @@ export function planLots(layout: TownLayout, net: RoadNetwork, def: MapDef): Lot
     }
     if (rail && railPts && distToLine(railPts, cx, cz) < rail.hw + 4 + R) return false;
     return clearOfRoads(net, l.x, l.z, l.x + l.w, l.z + l.d, 0.8);
-  });
+  };
 }
 
 /** 地形ができた後: 建物の高さ、街の部品、当たり判定 */
@@ -273,6 +288,16 @@ export function furnish(layout: TownLayout, net: RoadNetwork, terrain: Terrain, 
     const x0 = l.x, z0 = l.z, x1 = l.x + l.w, z1 = l.z + l.d;
     const hs = [hf.sample(x0, z0), hf.sample(x1, z0), hf.sample(x0, z1), hf.sample(x1, z1), hf.sample((x0 + x1) / 2, (z0 + z1) / 2)];
     const lo = Math.min(...hs), hi = Math.max(...hs);
+    if (l.tower) {                             // 超高層 (C4)
+      const tw: TowerSpec = { ...l.tower, ground: hi };
+      const floors = tw.podium + tw.tiers.reduce((s, t) => s + t[0], 0);
+      buildings.push({
+        x0, z0, x1, z1, y0: lo - 0.3, y1: towerTop(towerParts(tw, { x0, z0, x1, z1 })), floors, fh: tw.fh, kind: 'tower', shop: tw.podium > 0, roof: 'flat', ridgeX: l.w >= l.d,
+        wall: TOWER_WALLS[tw.skin][Math.floor(rnd() * TOWER_WALLS[tw.skin].length)], roofColor: 0x8c8c88, seed: Math.floor(rnd() * 64), tower: tw,
+      });
+      walls.push({ ax: x0, az: z0, bx: x1, bz: z0 }, { ax: x1, az: z0, bx: x1, bz: z1 }, { ax: x1, az: z1, bx: x0, bz: z1 }, { ax: x0, az: z1, bx: x0, bz: z0 });
+      continue;
+    }
     const dc = Math.hypot((x0 + x1) / 2 - T.cbd[0], (z0 + z1) / 2 - T.cbd[1]);
     let kind: BuildingKind, floors: number;
     if (l.zone === 'cbd') { const F = def.cbdFloors; kind = 'office'; floors = F.base + Math.floor(rnd() * rnd() * F.extra * (1 - dc / F.radius)) + Math.floor(rnd() * F.jitter); }

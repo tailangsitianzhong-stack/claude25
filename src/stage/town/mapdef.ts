@@ -4,7 +4,7 @@
  */
 import type { Gate, MapKey } from '../stage';
 import type { Road, RoadNetwork } from '../roads';
-import { buildTownLayout, TOWN_LAND, type Land, type TownLayout, type Zone } from './layout';
+import { buildTownLayout, TOWN_LAND, type Land, type Lot, type TownLayout, type Zone } from './layout';
 import { planSites, type Sites } from './sites';
 import { planFarm, type Farm } from './farm';
 import { townSignalized } from './traffic';
@@ -32,8 +32,23 @@ export interface MapDef extends Land {
   signalPlan?(x: number, z: number): number;
   /** 格子の外の 信号を描く道路 (斜めの大通りなど) */
   freeSignals?: string[];
+  /**
+   * 街区の割り付け (C4)。格子の 1 区画 (道路・歩道・後退の内側 x0..x1, z0..z1) に 敷地を足して true を返すと
+   * ふつうの割り付け (外周の列 + 内側) をしない。false なら ふつうの割り付け
+   */
+  planBlock?(ctx: BlockCtx): boolean;
   /** マップ移動の出入口 */
   gates(stage: TownStage): Gate[];
+}
+
+export interface BlockCtx {
+  layout: TownLayout; net: RoadNetwork; zone: Zone;
+  /** 区画の番号 (格子の x, z の何番目) */
+  a: number; b: number;
+  x0: number; z0: number; x1: number; z1: number;
+  lots: Lot[];
+  /** 敷地が 道路・川・線路・置かない円に かからないか (最後の選別と同じ) */
+  clear(x0: number, z0: number, x1: number, z1: number): boolean;
 }
 
 export const emptyFarm = (): Farm => ({ steads: [], greenhouses: [], scarecrows: [], pumps: [], walls: [], clears: [] });

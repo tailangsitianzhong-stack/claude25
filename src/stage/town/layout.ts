@@ -3,6 +3,7 @@
  * 設計案ページ (潮見ステージ 設計案) と同じ線形。峠の降り区間は探索で求めた結果を固定値にしている。
  * 道路の縦断 (標高) はここで決め、地形はあとで道路に合わせて整形する (terrain.ts)。
  */
+import type { TowerSpec } from './tower';
 import { catmull, clamp, cumLength, movingAverage, mulberry32, primLength, sstep, turtle, type P2, type Prim } from '../geom';
 import type { RoadType } from '../scale';
 
@@ -78,6 +79,8 @@ export interface Lot {
   use?: 'path' | 'parking' | 'yard';
   kind?: 'office' | 'house' | 'apartment' | 'old';
   shop?: boolean;
+  /** 超高層 (C4): 敷地は台座の外形 */
+  tower?: TowerSpec;
 }
 export type Zone = 'cbd' | 'mixed' | 'res' | 'old';
 
