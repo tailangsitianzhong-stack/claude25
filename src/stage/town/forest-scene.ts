@@ -111,19 +111,17 @@ export function buildTreeGeometries() {
     m.cone(5, 0.12, 1.0, 0.88, C(0x213d26), C(0x365e36));
     push(m);
   }
-  { // 簡単な広葉樹: 幹 (三角柱) + 八面体
+  { // 簡単な広葉樹: 幹 (三角柱) + 正二十面体 (丸い樹冠)
     const m = new Mesh();
     m.trunk(3, 0.09, 0.07, 0.45, BARK);
-    m.blob('oct', 0, 0.66, 0, 0.92, 0.34, C(0x3e5d28), C(0x638a3a), 3);
+    m.blob('ico', 0, 0.68, 0, 0.9, 0.36, C(0x3e5d28), C(0x668d3b), 3);
     push(m);
   }
-  for (let k = 0; k < 2; k++) { // 林の板: 十字に交わる 2 枚 (法線は上向き = 地面と同じ明るさ)
+  for (let k = 0; k < 2; k++) { // 林の板: 1 枚 (描く時に 水平にカメラの方を向く。法線は上向き = 地面と同じ明るさ)
     const m = new Mesh(), w = C(0xffffff);
-    for (const [ax, az] of [[1, 0], [0, 1]]) {
-      const a = m.v(-0.5 * ax, 0, -0.5 * az, 0, 1, 0, w, 0, 0), b = m.v(0.5 * ax, 0, 0.5 * az, 0, 1, 0, w, 1, 0);
-      const c = m.v(0.5 * ax, 1, 0.5 * az, 0, 1, 0, w, 1, 1), d = m.v(-0.5 * ax, 1, -0.5 * az, 0, 1, 0, w, 0, 1);
-      m.t(a, b, c); m.t(a, c, d);
-    }
+    const a = m.v(-0.5, 0, 0, 0, 1, 0, w, 0, 0), b = m.v(0.5, 0, 0, 0, 1, 0, w, 1, 0);
+    const c = m.v(0.5, 1, 0, 0, 1, 0, w, 1, 1), d = m.v(-0.5, 1, 0, 0, 1, 0, w, 0, 1);
+    m.t(a, b, c); m.t(a, c, d);
     push(m);
   }
   return { geos: out, tris };
@@ -184,15 +182,42 @@ export class ForestScene {
   private col = new THREE.Color();
   /** 選び直しにかかった時間 [ms] (計測用) */
   lastMs = 0;
+  private wind = { value: 0 };
 
   constructor(forest: Forest) {
     this.picker = new ForestPicker(forest);
     const { geos } = buildTreeGeometries();
     const treeMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+    // 風の揺れ: 木の上ほど大きく、1 本ごとに位相をずらして ゆっくり (根元の動きはゼロ)
+    treeMat.onBeforeCompile = (sh) => {
+      sh.uniforms.uWind = this.wind;
+      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nuniform float uWind;')
+        .replace('#include <begin_vertex>', `#include <begin_vertex>
+        {
+          float ph = instanceMatrix[3].x * 0.071 + instanceMatrix[3].z * 0.053;
+          float hh = transformed.y * transformed.y;
+          transformed.x += (sin(uWind * 1.3 + ph) + 0.5 * sin(uWind * 2.9 + ph * 1.7)) * 0.022 * hh;
+          transformed.z += (sin(uWind * 1.1 + ph * 1.3) + 0.5 * sin(uWind * 2.3 + ph)) * 0.016 * hh;
+        }`);
+    };
     const cardMats = [false, true].map((b) => {
       const m = new THREE.MeshLambertMaterial({ map: clumpTexture(b), alphaTest: 0.45, side: THREE.DoubleSide });
-      // 板の法線は上向き (地面と同じ明るさ)。裏から見ても 法線を裏返さない (暗い影絵にならない)
-      m.onBeforeCompile = (sh) => { sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_begin>', 'float faceDirection = 1.0;\nvec3 normal = normalize( vNormal );\nvec3 nonPerturbedNormal = normal;'); };
+      m.onBeforeCompile = (sh) => {
+        // 法線は上向きのまま (裏から見ても暗い影絵にならない)
+        sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_begin>', 'float faceDirection = 1.0;\nvec3 normal = normalize( vNormal );\nvec3 nonPerturbedNormal = normal;');
+        // 板は 水平にカメラの方を向ける (上から見ても X にならない)。幅・高さは インスタンスの大きさ
+        sh.vertexShader = sh.vertexShader.replace('#include <project_vertex>', `
+        vec3 bbC = instanceMatrix[3].xyz;
+        vec3 bbR = normalize(vec3(viewMatrix[0][0], 0.0, viewMatrix[2][0]));
+        // 上から見下ろす時は 板の上を カメラから遠い側へ倒す (樹冠を上から見た面になる)
+        vec3 bbV = normalize(cameraPosition - bbC);
+        float bbT = clamp(asin(clamp(bbV.y, 0.0, 1.0)), 0.0, 1.1) * 0.85;
+        vec2 bbL = -normalize(bbV.xz + vec2(1e-4, 0.0));
+        vec3 bbU = vec3(bbL.x * sin(bbT), cos(bbT), bbL.y * sin(bbT));
+        vec3 bbW = bbC + bbR * transformed.x * length(instanceMatrix[0].xyz) + bbU * transformed.y * instanceMatrix[1][1];
+        vec4 mvPosition = viewMatrix * vec4(bbW, 1.0);
+        gl_Position = projectionMatrix * mvPosition;`);
+      };
       return m;
     });
     for (let b = 0; b < BUCKETS; b++) {
@@ -215,6 +240,7 @@ export class ForestScene {
 
   /** 毎フレーム。camera があれば 画面の外 (50 m より先) を除く */
   update(cam: THREE.Vector3, camera?: THREE.Camera, now = performance.now()) {
+    this.wind.value = now * 0.001;
     let fx = 0, fz = -1;
     if (camera) { const e = camera.matrixWorld.elements; fx = -e[8]; fz = -e[10]; const l = Math.hypot(fx, fz) || 1; fx /= l; fz /= l; }
     const L = this.last, moved = Math.hypot(cam.x - L.x, cam.z - L.z), turned = Math.acos(Math.max(-1, Math.min(1, fx * L.fx + fz * L.fz)));
