@@ -29,6 +29,7 @@ import { Ground, WATER_SPEC, isChannel, channelSurface, pondRho } from '../src/s
 import { ForestPicker, FOREST_BUDGET, TRIS, INST } from '../src/stage/town/forest-lod';
 import { buildTreeGeometries } from '../src/stage/town/forest-scene';
 import { buildWaterScene } from '../src/stage/town/water-scene';
+import { buildFieldMap, Crop, CROP_NAMES } from '../src/stage/town/fields';
 import * as THREE from 'three';
 
 let failed = 0;
@@ -1368,6 +1369,28 @@ for (const LAT of [0.7, 0.9]) {
       nS > 5000 && gaps === 0 && walls === 0, `${paths.length} 本 ${nS} 点、水面なし ${gaps}${gaps ? ` (${gapAt})` : ''}、壁 ${walls}${walls ? ` (${wallAt})` : ''}`);
   }
 
+
+  // ---- 8) 田畑の区画 (F3) ----
+  {
+    const fm = buildFieldMap(st);
+    let n = 0, onRoad = 0, onWater = 0, steep = 0, roadAt = '', waterAt2 = '';
+    const wl = st.layout.waterways.filter((w) => isChannel(w.kind));
+    for (let j = 0; j < fm.nz; j++) for (let i = 0; i < fm.nx; i++) {
+      if (!fm.data[(j * fm.nx + i) * 4]) continue;
+      n++;
+      const x = fm.x0 + (i + 0.5) * fm.step, z = fm.z0 + (j + 0.5) * fm.step;
+      if (st.net.query(x, z, 1.0)) { onRoad++; roadAt = `(${x.toFixed(0)}, ${z.toFixed(0)})`; }
+      for (const w of wl) { let d = Infinity; for (let k = 0; k < w.pts.length - 1; k += 1) { const a = w.pts[k], b = w.pts[k + 1]; if (Math.abs(a[0] - x) > 12 && Math.abs(b[0] - x) > 12) continue; d = Math.min(d, segProject(x, z, a[0], a[1], b[0], b[1]).d); } if (d < WATER_SPEC[w.kind].t + 2) { onWater++; waterAt2 = `${w.id} (${x.toFixed(0)}, ${z.toFixed(0)})`; } }
+      for (const p of st.layout.ponds) if (pondRho(p, x, z) < 1.1) { onWater++; waterAt2 = `${p.id} (${x.toFixed(0)}, ${z.toFixed(0)})`; }
+      const g = { gx: 0, gz: 0 }; st.terrain.hf.gradient(x, z, g); if (Math.hypot(g.gx, g.gz) > 0.08) steep++;
+    }
+    const kinds = [1, 2, 3, 4, 5].filter((c) => (fm.area[c] ?? 0) > 5000);
+    const ha = n * fm.step * fm.step / 10000;
+    check('田畑の区画: 作物 5 種類がそろい、道路・用水・溜池の上と 急な所に 畑がない',
+      kinds.length === 5 && fm.plots >= 25 && ha > 40 && onRoad === 0 && onWater === 0 && steep === 0,
+      `区画 ${fm.plots}、田畑 ${ha.toFixed(0)} ha (${[1, 2, 3, 4, 5].map((c) => `${CROP_NAMES[c]} ${((fm.area[c] ?? 0) / 10000).toFixed(0)}`).join(' / ')})、道路の上 ${onRoad}${onRoad ? ' ' + roadAt : ''}、用水・溜池の上 ${onWater}${onWater ? ' ' + waterAt2 : ''}、急な所 ${steep}`);
+    void Crop;
+  }
 }
 
 console.log(failed ? `\n${failed} 件失敗` : '\nすべてOK');

@@ -16,6 +16,7 @@ import { Buf } from './buf';
 import { RoadsideScene } from './roadside-scene';
 import { ForestScene } from './forest-scene';
 import { buildWaterScene } from './water-scene';
+import { buildFieldMap } from './fields';
 import { forestCover, forestStand } from './forest';
 import { sstep } from '../geom';
 import { FOREST_BUDGET } from './forest-lod';
@@ -80,11 +81,52 @@ export class TownScene implements Scenery {
     this.terrainMat = new THREE.MeshStandardMaterial({ map: detailTex, vertexColors: true, roughness: 0.95, metalness: 0 });
     // 森の地面: 頂点ごとの「森の濃さ」(aForest) の所に 木の頭のつぶつぶ模様 (64 m ごとに繰り返す) を重ねる
     const canopy = canopyTexture(aniso);
+    // 田畑 (F3): 区画の図 (2 m 刻み) を 世界の座標で引いて、畝・苗・稲穂の模様を描く
+    const fm = buildFieldMap(stage);
+    const fieldTex = new THREE.DataTexture(fm.data, fm.nx, fm.nz, THREE.RGBAFormat);
+    fieldTex.magFilter = THREE.NearestFilter; fieldTex.minFilter = THREE.NearestFilter; fieldTex.generateMipmaps = false; fieldTex.needsUpdate = true;
+    const fbox = new THREE.Vector4(fm.x0, fm.z0, 1 / (fm.nx * fm.step), 1 / (fm.nz * fm.step));
     this.terrainMat.onBeforeCompile = (sh) => {
       sh.uniforms.uCanopy = { value: canopy };
-      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute float aForest;\nvarying float vForest;')
-        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvForest = aForest;');
-      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform sampler2D uCanopy;\nvarying float vForest;')
+      sh.uniforms.uField = { value: fieldTex }; sh.uniforms.uFieldBox = { value: fbox };
+      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute float aForest;\nvarying float vForest;\nvarying vec3 vWPos;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvForest = aForest;\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform sampler2D uCanopy;\nuniform sampler2D uField;\nuniform vec4 uFieldBox;\nvarying float vForest;\nvarying vec3 vWPos;')
+        .replace('#include <color_fragment>', `#include <color_fragment>
+        {
+          vec2 fuv = (vWPos.xz - uFieldBox.xy) * uFieldBox.zw;
+          if (fuv.x > 0.0 && fuv.y > 0.0 && fuv.x < 1.0 && fuv.y < 1.0) {
+            vec4 fd = texture2D(uField, fuv);
+            float crop = floor(fd.r * 255.0 + 0.5);
+            if (crop > 0.5) {
+              bool zrows = fd.g > 0.5;
+              float u = zrows ? vWPos.x : vWPos.z;            // 畝をまたぐ向き
+              float far = smoothstep(12.0, 60.0, length(vViewPosition));
+              vec3 col, avg;
+              if (crop < 1.5) {                              // 田 (苗): 泥水に 苗の点が 0.6 m 間隔
+                vec3 mud = vec3(0.26, 0.30, 0.25), seed = vec3(0.22, 0.45, 0.12);
+                float dd = length(fract(vWPos.xz / 0.6) - 0.5);
+                avg = mix(mud, seed, 0.55); col = mix(mud, seed, smoothstep(0.30, 0.20, dd));
+              } else if (crop < 2.5) {                       // 田 (実り)
+                vec3 a = vec3(0.70, 0.52, 0.15), b = vec3(0.54, 0.38, 0.11);
+                avg = mix(a, b, 0.35); col = mix(a, b, smoothstep(0.35, 0.5, abs(fract(u / 0.6) - 0.5)));
+              } else if (crop < 3.5) {                       // 野菜の畝: 1.5 m ごと
+                vec3 soil = vec3(0.30, 0.21, 0.14), leaf = vec3(0.16, 0.38, 0.10);
+                float f = abs(fract(u / 1.5) - 0.5);
+                avg = mix(soil, leaf, 0.5); col = mix(leaf, soil, smoothstep(0.17, 0.26, f));
+              } else if (crop < 4.5) {                       // 麦: 青い穂
+                vec3 a = vec3(0.50, 0.55, 0.17), b = vec3(0.38, 0.45, 0.12);
+                avg = mix(a, b, 0.3); col = mix(a, b, smoothstep(0.3, 0.5, abs(fract(u / 0.5) - 0.5)));
+              } else {                                       // 耕した畑: 溝
+                vec3 a = vec3(0.36, 0.25, 0.16), b = vec3(0.24, 0.16, 0.10);
+                avg = mix(a, b, 0.4); col = mix(a, b, smoothstep(0.2, 0.34, abs(fract(u / 1.1) - 0.5)));
+              }
+              col = pow(mix(col, avg, far), vec3(2.2));       // 上の色は 見た目の (sRGB) 値
+              float luma = texture2D(map, vMapUv).g;
+              diffuseColor.rgb = mix(diffuseColor.rgb, col * (0.88 + 0.24 * fd.b) * (0.9 + (luma - 0.5) * 0.5), 0.96);
+            }
+          }
+        }`)
         .replace('#include <map_fragment>', `#include <map_fragment>
         {
           float cf = vForest * (1.0 - smoothstep(380.0, 900.0, length(vViewPosition)));
