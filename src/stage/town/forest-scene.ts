@@ -189,7 +189,7 @@ export class ForestScene {
   lastMs = 0;
   private wind = { value: 0 };
 
-  constructor(forest: Forest) {
+  constructor(readonly forest: Forest) {
     this.picker = new ForestPicker(forest);
     const { geos } = buildTreeGeometries();
     const treeMat = new THREE.MeshLambertMaterial({ vertexColors: true });
@@ -241,6 +241,10 @@ export class ForestScene {
     }
     forest.solidOn = true;       // 木が見えるので 道ばたの幹に当たる
   }
+
+  /** 木を出す/出さない (実機で fps を比べる用: URL に ?trees=off)。切ると 幹の当たり判定も切れる */
+  set enabled(on: boolean) { this.group.visible = on; this.forest.solidOn = on; }
+  get enabled() { return this.group.visible; }
 
   setBudget(b: ForestBudget) { if (b !== this.budget) { this.budget = b; this.dirty = true; } }
 

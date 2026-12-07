@@ -39,6 +39,8 @@ const track: Track | null = stage instanceof CircuitStage ? stage.track : null;
 const world = new World(renderer);
 const scenery = stage instanceof TownStage ? new TownScene(stage, world.aniso) : new CircuitScenery(track!, world.aniso);
 world.setScenery(scenery);
+const forestScene = scenery instanceof TownScene ? scenery.forest : null;
+if (forestScene && /[?&]trees=off\b/.test(location.search)) forestScene.enabled = false;
 const minimap = stage instanceof TownStage ? new Minimap($('minimap') as HTMLCanvasElement, stage) : null;
 document.body.classList.toggle('town', stage.kind === 'town');
 /** タイムアタック: サーキットは周回、潮見は峠アタック */
@@ -549,7 +551,9 @@ function frame(now: number) {
     $('drift').innerHTML = mode() === 'drift' && drift.active
       ? `<div class="chain">+${Math.round(drift.chain).toLocaleString()}</div><div class="sub">${Math.round(drift.angle)}° ・ ×${drift.multiplier.toFixed(1)}</div>` : '';
     if (wrongWay > 1.5 && msgTimer <= 0) showMsg('逆走しています', 300, true);
-    $('dbg').textContent = `${Math.round(quality.lastFps)}fps ${quality.current.label}${quality.auto ? '(自動)' : ''} ${quality.refreshHz}Hz`;
+    const fs = forestScene?.enabled ? forestScene.stats() : null;
+    $('dbg').textContent = `${Math.round(quality.lastFps)}fps ${quality.current.label}${quality.auto ? '(自動)' : ''} ${quality.refreshHz}Hz`
+      + (forestScene ? (fs ? ` 木${fs.calls}命令・${(fs.tris / 1e4).toFixed(1)}万△` : ' 木OFF') : '');
   }
   if (msgTimer > 0) { msgTimer -= dt; if (msgTimer <= 0) $('msg').textContent = ''; }
 
