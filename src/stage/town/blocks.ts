@@ -77,6 +77,11 @@ const zoneAt = (layout: TownLayout, x: number, z: number): Zone => {
 
 /** 長方形が、どの道路の「舗装 + 歩道 + margin」にも触れないか */
 function clearOfRoads(net: RoadNetwork, x0: number, z0: number, x1: number, z1: number, margin: number) {
+  // 先に 外接円で: どの道路も 円の外 (舗装 + 歩道 + margin) なら そのまま可
+  const cx = (x0 + x1) / 2, cz = (z0 + z1) / 2, R = Math.hypot(x1 - x0, z1 - z0) / 2;
+  let far = true;
+  net.forEachNear(cx, cz, R + 30, (o, _i, _t, d) => { if (d < o.hw + o.sec.sidewalk + margin + R) far = false; });
+  if (far) return true;
   const pts: P2[] = [];
   const nx = Math.max(1, Math.ceil((x1 - x0) / 3)), nz = Math.max(1, Math.ceil((z1 - z0) / 3));
   for (let i = 0; i <= nx; i++) { const x = x0 + (x1 - x0) * i / nx; pts.push([x, z0], [x, z1]); }
@@ -96,6 +101,105 @@ const WALLS = {
   old: [0x6b5442, 0x7a6450, 0xd9d2c0, 0x5e4a3a],
 };
 const ROOFS = [0x4a4f57, 0x3f4650, 0x5a4a3e, 0x6a3f33, 0x44505e, 0x575a5e];
+
+type Rnd = () => number;
+
+/**
+ * 街区の内側 (外周の建物の列の裏) を埋める。
+ *  res: 裏の家並み + 路地 / 団地 / 公園 / 学校 / 駐車場、old: 細い路地の 長屋の並び、
+ *  mixed: 中層の中庭 / 駐車場 / 公園、cbd: 中庭の高い建物 / 低い店 / 駐車場
+ */
+function fillInterior(lots: Lot[], layout: TownLayout, zone: Zone, rnd: Rnd, x0: number, z0: number, x1: number, z1: number) {
+  const W = x1 - x0, H = z1 - z0;
+  const add = (ax: number, az: number, bx: number, bz: number, o: Partial<Lot> = {}) => {
+    if (bx - ax < 3 || bz - az < 3) return;
+    lots.push({ x: ax, z: az, w: bx - ax, d: bz - az, floors: 0, zone, ...o });
+  };
+  const park = (ax: number, az: number, bx: number, bz: number): boolean => {
+    const r = Math.min(bx - ax, bz - az) / 2;
+    const cx = (ax + bx) / 2, cz = (az + bz) / 2;
+    if (r < 12 || layout.waterways.some((w) => distToLine(w.pts, cx, cz) < r + 30)) return false;     // 川べりは 木を立てられない
+    layout.groves.push({ x: cx, z: cz, r: r + 4, d: 0.5 });
+    return true;
+  };
+  /** 長い方の向きに 家の列を並べる。列の間は 路地 (alley) と 裏庭 (back) を交互に */
+  const rows = (dep: () => number, front: () => number, gap: () => number, alley: number, back: number, o: Partial<Lot> = {}) => {
+    const alongX = W >= H, L0 = alongX ? z0 : x0, L1 = alongX ? z1 : x1, A0 = alongX ? x0 : z0, A1 = alongX ? x1 : z1;
+    const strips: { s0: number; s1: number; path: boolean }[] = [];
+    let p = L0;
+    for (let k = 0; ; k++) {
+      const d = dep();
+      if (p + d > L1) break;
+      strips.push({ s0: p, s1: p + d, path: false });
+      p += d;
+      if (k % 2 === 0) {                 // 路地 (向かい合う 2 列の前)
+        if (p + alley + 9 > L1) break;
+        strips.push({ s0: p, s1: p + alley, path: true });
+        p += alley;
+      } else p += back;                  // 裏庭 (背中合わせの 2 列の間)
+    }
+    // 余りは 列の間に配る (最後の列を 端まで寄せる)
+    const spare = L1 - (strips.length ? strips[strips.length - 1].s1 : L0);
+    const sh = (i: number) => strips.length > 1 ? spare * i / (strips.length - 1) : spare / 2;
+    strips.forEach((st, i) => {
+      const s0 = st.s0 + sh(i), s1 = st.s1 + sh(i);
+      if (st.path) {
+        if (alongX) add(A0, s0, A1, s1, { use: 'path' }); else add(s0, A0, s1, A1, { use: 'path' });
+        return;
+      }
+      let q = A0;
+      while (q < A1 - 5) {
+        const w = Math.min(front(), A1 - q);
+        if (w >= 5 && rnd() > 0.06) { if (alongX) add(q, s0, q + w, s1, o); else add(s0, q, s1, q + w, o); }
+        q += w + gap();
+      }
+    });
+  };
+  const houses = () => rows(() => 10 + rnd() * 3, () => 9.5 + rnd() * 4, () => 2.5 + rnd() * 2, 4.5, 3);
+  const bars = () => {                    // 団地: 奥行き 11 m の 4〜5 階の棟を 14 m おきに。棟の間は 駐車場
+    const alongX = W >= H, L0 = alongX ? z0 : x0, L1 = alongX ? z1 : x1, A0 = alongX ? x0 : z0, A1 = alongX ? x1 : z1;
+    const n = Math.max(1, Math.floor((L1 - L0 + 14) / 25)), used = n * 11 + (n - 1) * 14, off = (L1 - L0 - used) / 2;
+    const segs = A1 - A0 > 56 ? [[A0 + 2, (A0 + A1) / 2 - 3], [(A0 + A1) / 2 + 3, A1 - 2]] : [[A0 + 2, A1 - 2]];
+    for (let i = 0; i < n; i++) {
+      const s0 = L0 + off + i * 25, f = 4 + Math.floor(rnd() * 2);
+      for (const [p0, p1] of segs) { if (alongX) add(p0, s0, p1, s0 + 11, { kind: 'apartment', floors: f }); else add(s0, p0, s0 + 11, p1, { kind: 'apartment', floors: f }); }
+      if (i < n - 1) { const g0 = s0 + 11 + 3, g1 = s0 + 25 - 3; if (alongX) add(A0 + 2, g0, A1 - 2, g1, { use: 'parking' }); else add(g0, A0 + 2, g1, A1 - 2, { use: 'parking' }); }
+    }
+  };
+  const school = () => {                  // 学校: 長い方の 片側に 3 階の校舎、残りは 校庭
+    const alongX = W >= H, dep = 14;
+    if (alongX) { add(x0 + 4, z0, x1 - 4, z0 + dep, { kind: 'office', floors: 3, shop: false }); add(x0, z0 + dep + 4, x1, z1, { use: 'yard' }); }
+    else { add(x0, z0 + 4, x0 + dep, z1 - 4, { kind: 'office', floors: 3, shop: false }); add(x0 + dep + 4, z0, x1, z1, { use: 'yard' }); }
+  };
+  const lot = (o: Partial<Lot>, m = 0) => add(x0 + m, z0 + m, x1 - m, z1 - m, o);
+  const ring = (d: number, front: () => number, gap: () => number, o: Partial<Lot>) => {   // 中庭をかこむ 一回り小さな列
+    if (W < 2 * d + 8 || H < 2 * d + 8) { lot(o, 1); return; }
+    for (const side of [0, 1]) { let x = x0; while (x < x1 - 5) { const w = Math.min(front(), x1 - x); add(x, side ? z1 - d : z0, x + w, side ? z1 : z0 + d, o); x += w + gap(); } }
+    for (const side of [0, 1]) { let z = z0 + d + gap(); while (z < z1 - d - 5) { const w = Math.min(front(), z1 - d - 2 - z); add(side ? x1 - d : x0, z, side ? x1 : x0 + d, z + w, o); z += w + gap(); } }
+  };
+  const u = rnd(), small = Math.min(W, H);
+  if (zone === 'old') {
+    if (u < 0.85) rows(() => 8 + rnd() * 2, () => 6.5 + rnd() * 3.5, () => 0.6 + rnd() * 0.8, 2.5, 1.0);
+    else if (!park(x0, z0, x1, z1)) rows(() => 8 + rnd() * 2, () => 6.5 + rnd() * 3.5, () => 0.6 + rnd() * 0.8, 2.5, 1.0);
+  } else if (zone === 'res') {
+    if (small > 55 && u < 0.12) school();
+    else if (u < 0.6) houses();
+    else if (u < 0.75 && small >= 30) bars();
+    else if (u < 0.9 && park(x0, z0, x1, z1)) { /* 公園 */ }
+    else if (u < 0.9) houses();
+    else lot({ use: 'parking' }, 1);
+  } else if (zone === 'mixed') {
+    if (u < 0.5) ring(Math.min(15, small / 2 - 4), () => 12 + rnd() * 12, () => 1 + rnd() * 2, {});
+    else if (u < 0.75 || !park(x0, z0, x1, z1)) lot({ use: 'parking' }, 1);
+  } else {
+    const cx = (x0 + x1) / 2, cz = (z0 + z1) / 2, hw = Math.min(16, W / 2 - 3), hd = Math.min(16, H / 2 - 3);
+    if (u < 0.65 && hw > 6 && hd > 6) {        // 中庭の高い建物 + まわりは 広場
+      lot({ use: 'yard' }, 0.5);
+      add(cx - hw, cz - hd, cx + hw, cz + hd, { floors: 0 });
+    } else if (u < 0.85) ring(Math.min(12, small / 2 - 3), () => 10 + rnd() * 8, () => rnd() * 1.5, { kind: 'office', floors: 2 + Math.floor(rnd() * 2), shop: true });
+    else lot({ use: 'parking' }, 1);
+  }
+}
 
 /** 建物の敷地 (地形の前に決める) */
 export function planLots(layout: TownLayout, net: RoadNetwork): Lot[] {
@@ -134,22 +238,25 @@ export function planLots(layout: TownLayout, net: RoadNetwork): Lot[] {
       let z = Z0 + D + gap();
       while (z < Z1 - D - 5) { const w = Math.min(front(), Z1 - D - gap() - z); push(side ? X1 - D : X0, z, side ? X1 : X0 + D, z + w); z += w + gap(); }
     }
-    // 中心部の大きな街区は、中庭に高い建物をもう1棟
-    if (zone === 'cbd' && X1 - X0 - 2 * D > 26 && Z1 - Z0 - 2 * D > 26 && rnd() < 0.6) {
-      const cx = (X0 + X1) / 2, cz = (Z0 + Z1) / 2, hw = Math.min(16, (X1 - X0) / 2 - D - 5), hd = Math.min(16, (Z1 - Z0) / 2 - D - 5);
-      push(cx - hw, cz - hd, cx + hw, cz + hd);
-    }
+    // ---- 街区の内側 (B3): 外周の列の裏を 区域ごとに埋める。乱数は街区ごと (外周の並びは変えない) ----
+    const r2 = mulberry32(7919 + a * 131 + b * 17);
+    const yard = zone === 'old' ? 1.0 : zone === 'res' ? 3 : zone === 'mixed' ? 2 : 1.5;
+    const IX0 = X0 + D + yard, IX1 = X1 - D - yard, IZ0 = Z0 + D + yard, IZ1 = Z1 - D - yard;
+    if (IX1 - IX0 >= 14 && IZ1 - IZ0 >= 14) fillInterior(lots, layout, zone, r2, IX0, IZ0, IX1, IZ1);
   }
   // 川・線路・神社の丘・道路にかかるものは除く
   const rail = byId.get('rail');
+  const railPts = rail ? Array.from({ length: rail.n }, (_, i) => [rail.x[i], rail.z[i]] as P2) : null;
+  const wbox = layout.waterways.map((w) => [w, [Math.min(...w.pts.map((p) => p[0])), Math.min(...w.pts.map((p) => p[1])), Math.max(...w.pts.map((p) => p[0])), Math.max(...w.pts.map((p) => p[1]))]] as const);
   return lots.filter((l) => {
     const cx = l.x + l.w / 2, cz = l.z + l.d / 2, R = Math.hypot(l.w, l.d) / 2;
     if (Math.hypot(cx - shrine[0], cz - shrine[1]) < 70 + R) return false;
-    for (const w of layout.waterways) {
+    for (const [w, bb] of wbox) {
       const sp = WATER_SPEC[w.kind];
+      if (cx < bb[0] - R - 60 || cx > bb[2] + R + 60 || cz < bb[1] - R - 60 || cz > bb[3] + R + 60) continue;   // 外接箱から遠い
       if (distToLine(w.pts, cx, cz) < (isChannel(w.kind) ? sp.t + sp.apron + 4 : sp.W + 2) + R) return false;
     }
-    if (rail && distToLine(Array.from({ length: rail.n }, (_, i) => [rail.x[i], rail.z[i]] as P2), cx, cz) < rail.hw + 4 + R) return false;
+    if (rail && railPts && distToLine(railPts, cx, cz) < rail.hw + 4 + R) return false;
     return clearOfRoads(net, l.x, l.z, l.x + l.w, l.z + l.d, 0.8);
   });
 }
@@ -164,6 +271,7 @@ export function furnish(layout: TownLayout, net: RoadNetwork, terrain: Terrain):
 
   // ---- 建物 ----
   for (const l of layout.lots) {
+    if (l.use) continue;                       // 路地・駐車場・校庭: 地面だけ
     const x0 = l.x, z0 = l.z, x1 = l.x + l.w, z1 = l.z + l.d;
     const hs = [hf.sample(x0, z0), hf.sample(x1, z0), hf.sample(x0, z1), hf.sample(x1, z1), hf.sample((x0 + x1) / 2, (z0 + z1) / 2)];
     const lo = Math.min(...hs), hi = Math.max(...hs);
@@ -174,12 +282,14 @@ export function furnish(layout: TownLayout, net: RoadNetwork, terrain: Terrain):
     else if (l.zone === 'old') { kind = 'old'; floors = rnd() < 0.7 ? 2 : 1; }
     else if (rnd() < 0.12 && l.w * l.d > 110) { kind = 'apartment'; floors = 3 + Math.floor(rnd() * 3); }
     else { kind = 'house'; floors = 2; }
+    if (l.kind) kind = l.kind;
+    if (l.floors > 0) floors = l.floors;
     const fh = kind === 'office' ? SCALE.floor.shop : SCALE.floor.house;
     const gable = kind === 'house' || kind === 'old';
     const pal = kind === 'office' ? WALLS.office : kind === 'old' ? WALLS.old : WALLS.house;
     buildings.push({
       x0, z0, x1, z1, y0: lo - 0.3, y1: hi + floors * fh + (kind === 'office' ? 0.6 : 0.3), floors, fh, kind,
-      shop: kind === 'office' && (l.zone === 'cbd' || rnd() < 0.7), roof: gable ? 'gable' : 'flat', ridgeX: l.w >= l.d,
+      shop: l.shop ?? (kind === 'office' && (l.zone === 'cbd' || rnd() < 0.7)), roof: gable ? 'gable' : 'flat', ridgeX: l.w >= l.d,
       wall: pal[Math.floor(rnd() * pal.length)], roofColor: ROOFS[Math.floor(rnd() * ROOFS.length)], seed: Math.floor(rnd() * 64),
     });
     walls.push({ ax: x0, az: z0, bx: x1, bz: z0 }, { ax: x1, az: z0, bx: x1, bz: z1 }, { ax: x1, az: z1, bx: x0, bz: z1 }, { ax: x0, az: z1, bx: x0, bz: z0 });

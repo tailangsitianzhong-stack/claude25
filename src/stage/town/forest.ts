@@ -246,7 +246,7 @@ export class Forest {
     let v = 0;
     for (const g of this.groves) {
       if (g.open && Math.hypot(x - g.open.x, z - g.open.z) < g.open.r) return -1;
-      v = Math.max(v, 0.9 * (1 - sstep(g.r * 0.6, g.r, Math.hypot(x - g.x, z - g.z))));
+      v = Math.max(v, (g.d ?? 0.9) * (1 - sstep(g.r * 0.6, g.r, Math.hypot(x - g.x, z - g.z))));
     }
     return v;
   }

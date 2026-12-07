@@ -68,7 +68,16 @@ export interface RoadDef {
 }
 
 export interface Poi { name: string; x: number; z: number; kind: string; desc: string }
-export interface Lot { x: number; z: number; w: number; d: number; floors: number; zone: Zone }
+/**
+ * 敷地。use があれば 建物は建てず 地面 (灰色) だけ: path = 路地、parking = 駐車場、yard = 校庭・広場。
+ * kind / floors (> 0) / shop があれば その建物にする (なければ 区域から決める)
+ */
+export interface Lot {
+  x: number; z: number; w: number; d: number; floors: number; zone: Zone;
+  use?: 'path' | 'parking' | 'yard';
+  kind?: 'office' | 'house' | 'apartment' | 'old';
+  shop?: boolean;
+}
 export type Zone = 'cbd' | 'mixed' | 'res' | 'old';
 
 /**
@@ -82,7 +91,7 @@ export interface Waterway { id: string; name: string; kind: WaterKind; pts: P2[]
 /** 溜池 (楕円)。from: 流れ込む水路 */
 export interface Pond { id: string; name: string; x: number; z: number; rx: number; rz: number; rot: number; from: string }
 /** 木を必ず茂らせる所 (中洲の林など) */
-export interface Grove { x: number; z: number; r: number; /** 木を立てない 丸 (祠のまわり) */ open?: { x: number; z: number; r: number } }
+export interface Grove { x: number; z: number; r: number; /** 木を立てない 丸 (祠のまわり) */ open?: { x: number; z: number; r: number }; /** 濃さ (既定 0.9) */ d?: number }
 
 export interface TownLayout {
   roads: RoadDef[];

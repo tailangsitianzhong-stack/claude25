@@ -57,7 +57,7 @@ const st = new TownStage();
 const forestAtStart = st.forest.built;
 const buildMs = Date.now() - t0;
 const net = st.net, hf = st.terrain.hf;
-check('ステージ生成時間', buildMs < 3000, `${buildMs}ms (地形 ${st.terrain.stats.ms.toFixed(0)}ms)`);
+check('ステージ生成時間', buildMs < 3000, `${buildMs}ms (${Object.entries(st.phaseMs).sort((a, b) => b[1] - a[1]).filter(([, v]) => v >= 20).map(([k, v]) => `${k} ${v}`).join('・')})`);
 
 const isStreet = (r: Road) => r.type === 'arterial' || r.type === 'collector' || r.type === 'local';
 
@@ -138,6 +138,39 @@ for (const r of net.roads) {
     });
   }
   check(`建物が道路・歩道にかからない (${T.buildings.length}棟)`, worst >= 0.75, `最も近い建物 ${worst.toFixed(2)}m ${at}`);
+  // B3: 街区の内側。区画の中心 (外周の列の裏) が 建物・路地・駐車場・校庭・公園で埋まる。建物どうしは重ならない
+  {
+    const L = st.layout, TW = L.town, lots = L.lots;
+    let blocks = 0, filled = 0; const emptyAt: string[] = [];
+    for (let x = TW.x0; x < TW.x1; x += TW.cell) for (let z = TW.z0; z < TW.z1; z += TW.cell) {
+      const x0 = x + 25, x1 = x + TW.cell - 25, z0 = z + 25, z1 = z + TW.cell - 25;
+      const ring = lots.filter((l) => l.x < x + TW.cell && l.x + l.w > x && l.z < z + TW.cell && l.z + l.d > z);
+      if (ring.length < 6) continue;              // 川・線路・神社などで 区画にならない所
+      blocks++;
+      // 中心 70 m 角を 5 m 格子で見て、6 割以上が 敷地か公園
+      let n = 0, hit = 0;
+      for (let px = x0; px <= x1; px += 5) for (let pz = z0; pz <= z1; pz += 5) {
+        n++;
+        if (ring.some((l) => px >= l.x - 3 && px <= l.x + l.w + 3 && pz >= l.z - 3 && pz <= l.z + l.d + 3) || L.groves.some((g) => g.d !== undefined && Math.hypot(px - g.x, pz - g.z) < g.r)) hit++;
+      }
+      if (hit / n >= 0.6) filled++; else if (emptyAt.length < 3) emptyAt.push(`(${x + 60},${z + 60}) ${(hit / n * 100).toFixed(0)}%`);
+    }
+    const uses = { path: 0, parking: 0, yard: 0 } as Record<string, number>;
+    for (const l of lots) if (l.use) uses[l.use]++;
+    const parks = L.groves.filter((g) => g.d !== undefined).length;
+    check('街区の内側 (B3): 区画の中心が 建物・路地・駐車場・校庭・公園で埋まる (8 割以上の区画)', blocks > 100 && filled / blocks >= 0.8,
+      `${filled}/${blocks} 区画 (${(filled / blocks * 100).toFixed(0)}%)、路地 ${uses.path}・駐車場 ${uses.parking}・校庭/広場 ${uses.yard}・公園 ${parks}${emptyAt.length ? '、空いている例 ' + emptyAt.join(' / ') : ''}`);
+    const B = T.buildings, cell = new Map<number, number[]>(), key = (i: number, j: number) => i * 4096 + j;
+    let over = 0, overAt = '';
+    B.forEach((b, k) => { for (let i = Math.floor(b.x0 / 40); i <= Math.floor(b.x1 / 40); i++) for (let j = Math.floor(b.z0 / 40); j <= Math.floor(b.z1 / 40); j++) { const c = key(i, j); if (!cell.has(c)) cell.set(c, []); cell.get(c)!.push(k); } });
+    const seen = new Set<number>();
+    for (const ks of cell.values()) for (let p = 0; p < ks.length; p++) for (let q = p + 1; q < ks.length; q++) {
+      const A = B[ks[p]], C = B[ks[q]], id = Math.min(ks[p], ks[q]) * 100000 + Math.max(ks[p], ks[q]);
+      if (seen.has(id)) continue; seen.add(id);
+      if (Math.min(A.x1, C.x1) - Math.max(A.x0, C.x0) > 0.05 && Math.min(A.z1, C.z1) - Math.max(A.z0, C.z0) > 0.05) { over++; if (!overAt) overAt = ` 例 (${A.x0.toFixed(0)}, ${A.z0.toFixed(0)})`; }
+    }
+    check('建物どうしが重ならない', over === 0, `重なり ${over} 組${overAt}`);
+  }
   const hs = T.buildings.map((b) => b.y1 - b.y0), floorsOk = T.buildings.every((b) => b.floors >= 1 && b.floors <= 20);
   // 階数 × 階高 + 基礎 0.3 m。斜面の敷地では低い側が最大 4 m 長くなる (段差の基礎)
   const step = T.buildings.map((b) => b.y1 - b.y0 - b.floors * b.fh - (b.kind === 'office' ? 0.6 : 0.3) - 0.3);

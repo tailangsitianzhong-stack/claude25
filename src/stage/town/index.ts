@@ -61,32 +61,54 @@ export class TownStage implements Stage {
   /** 遮断かんを折った回数 (game がメッセージに使う) */
   barrierHits = 0;
 
+  /** 生成の段階ごとの時間 [ms] (検査用) */
+  readonly phaseMs: Record<string, number> = {};
+
   constructor() {
     const t0 = Date.now();
+    let tl = t0;
+    const lap = (k: string) => { const t = Date.now(); this.phaseMs[k] = (this.phaseMs[k] ?? 0) + t - tl; tl = t; };
     this.layout = buildTownLayout();
+    lap('layout');
     this.net = new RoadNetwork(this.layout.roads, BOUNDS);
+    lap('net');
     this.layout.lots = planLots(this.layout, this.net);
+    lap('lots');
     this.sites = planSites(this.layout, this.net);
+    lap('sites');
     this.terrain = buildTerrain(this.layout, this.net, this.sites);
+    lap('terrain');
     this.town = furnish(this.layout, this.net, this.terrain);
+    lap('town');
     this.roadside = furnishRoadside(this.layout, this.net, this.terrain, this.sites, this.town);
+    lap('roadside');
     const stn = this.layout.pois.find((p) => p.kind === 'station') ?? { x: 180, z: 300 };
     this.railSide = planRailSide(this.net, this.town.levels, stn, (x, z) => this.terrain.hf.sample(x, z));
+    lap('railSide');
     this.farm = planFarm(this);
+    lap('farm');
     this.forest = new Forest(this.net, this.terrain, this.sites, this.layout.groves);
+    lap('forest');
     this.channels = new ChannelGround(this.layout, this.terrain);
+    lap('channels');
     this.net.buildWalls((x, z) => this.terrain.hf.sample(x, z), [...this.town.walls, ...this.roadside.walls, ...(this.railSide?.walls ?? []), ...this.farm.walls], (x, z) => padAt(this.sites, x, z) !== null);
+    lap('net');
     const graph = new TrafficGraph(this.net, townSignalized);
     this.traffic = new TrafficSim(graph, (Date.now() & 0xffff) + 1);
+    lap('traffic');
     // バス停の標柱は 街灯・電柱・信号から 1.5 m 離す
     const props = [...this.town.lamps, ...this.town.poles, ...this.town.signals];
     this.busStops = planBusStops(this.net, graph, (x, z) => props.some((q) => Math.abs(q.x - x) < 1.5 && Math.abs(q.z - z) < 1.5), undefined, this.town.levels);
+    lap('busStops');
     this.parked = new ParkedIndex(buildParking(this.net, graph, this.busStops, undefined, this.town.levels));
+    lap('parked');
     this.traffic.attachCurb(this.parked, this.busStops);
     this.crossings = new CrossingSystem(this.town.levels);
+    lap('crossings');
     this.traffic.attachCrossings(this.crossings);
     const rail = this.net.roads.find((r) => r.type === 'railway');
     this.trains = new TrainSystem(rail ? rail.s[rail.n - 1] : 0, this.railSide?.stationS);
+    lap('trains');
     this.buildMs = Date.now() - t0;
   }
 
