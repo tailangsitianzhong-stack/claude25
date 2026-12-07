@@ -109,6 +109,8 @@ export function buildTerrain(layout: TownLayout, net: RoadNetwork, sites?: Sites
   const sw = new Float32Array(nfx * nfz), swc = new Float32Array(nfx * nfz);
   const SIG = 100, RAD = 300;
   for (const r of net.roads) {
+    // 田舎道・農道は 地形なりに敷くので 大きな整形には加えない (加えると 連絡道を支える丘が 薄まる)
+    if (r.type === 'rural' || r.type === 'farm') continue;
     const every = Math.max(1, Math.round(8 / (r.length / Math.max(1, r.n - 1))));
     for (let i = 0; i < r.n; i += every) {
       if (r.struct[i]) continue;       // トンネル・高架は周りの地形を動かさない
@@ -260,6 +262,11 @@ export function buildTerrain(layout: TownLayout, net: RoadNetwork, sites?: Sites
         // 堤防の内側: 地面より drop 低い (橋の下に余裕)。潮見川は 自然の地形、ほかは 整形後の地面で
         const g = ww.kind === 'river' ? natHF.sample(R[i][0], R[i][1]) : curHF.sample(R[i][0], R[i][1]);
         lv = Math.min(lv, g - sp.drop);
+        if (ww.kind !== 'river' && i > 0 && i < R.length - 1) {
+          // 山腹を斜めに下る所: 低い側の岸 (掘る幅の外) より 0.6 m 下 (あふれない)
+          let tx = R[i + 1][0] - R[i - 1][0], tz = R[i + 1][1] - R[i - 1][1]; const l = Math.hypot(tx, tz) || 1; tx /= l; tz /= l;
+          for (const sd of [-1, 1]) lv = Math.min(lv, curHF.sample(R[i][0] + tz * sd * sp.W, R[i][1] - tx * sd * sp.W) - 0.6);
+        }
         lev.push(Math.max(-0.2, lv));
       }
       // 橋の下は床版から 1 m 以上空ける: 渡る道路の高さで水位を抑え、上流は急流 (15%) でつなぐ
@@ -303,7 +310,11 @@ export function buildTerrain(layout: TownLayout, net: RoadNetwork, sites?: Sites
       const a = R[Math.max(0, i - 1)], c = R[Math.min(R.length - 1, i + 1)];
       let tx = c[0] - a[0], tz = c[1] - a[1]; const l = Math.hypot(tx, tz) || 1; tx /= l; tz /= l;
       const x = R[i][0], z = R[i][1];
-      const under = wvAt(x, z) < 0.5 ? 1 : 0;
+      // 暗渠: 道路の盛土の中、または 道路の舗装から コンクリートと管理道の幅以内 (細い農道が 点の間に落ちないよう 距離で見る)
+      let under = wvAt(x, z) < 0.5 ? 1 : 0;
+      if (!under) net.forEachNear(x, z, net.maxHw + sp.t + sp.apron + 2, (o, k, _t, d) => {
+        if (o.type !== 'railway' && d < o.hw + sp.t + sp.apron + 0.5 && Math.abs(o.h[k] - curHF.sample(x, z)) < 4) under = 1;
+      });
       line.under[i] = under;
       const g = under ? line.crest[i - 1] ?? curHF.sample(x, z) : Math.min(curHF.sample(x, z), curHF.sample(x + tz * Rt, z - tx * Rt), curHF.sample(x - tz * Rt, z + tx * Rt));
       if (i) run += Math.hypot(x - R[i - 1][0], z - R[i - 1][1]);

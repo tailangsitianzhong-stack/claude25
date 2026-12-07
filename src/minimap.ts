@@ -10,7 +10,7 @@ import { railFrame } from './stage/town/rail-profile';
 const MPP = 3;   // 下絵の 1 px = 3 m
 
 const ROAD_COLOR: Record<string, string> = {
-  expressway: '#5a63d8', avenue: '#ff8a5c', coast: '#4fc3e8', touge: '#ff5c8a', 'touge-wide': '#ffb547', link: '#c9d2dc',
+  expressway: '#5a63d8', avenue: '#ff8a5c', coast: '#4fc3e8', touge: '#ff5c8a', 'touge-wide': '#ffb547', link: '#c9d2dc', rural: '#d8cfa0', farm: '#a8a088',
   arterial: '#f2f2f2', collector: '#e6e6e6', local: '#cfcfcf', railway: '#3a3a3a',
 };
 

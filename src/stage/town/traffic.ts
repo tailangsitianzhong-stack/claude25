@@ -46,6 +46,8 @@ export interface Move { from: Approach; to: Exit; turn: Turn; /** 同じ道路�
 export interface TNode {
   id: number; x: number; z: number; y: number; r: number;
   signal: boolean;
+  /** 信号の時間配分 (signals.ts の plan) */
+  plan: number;
   approaches: Approach[]; exits: Exit[];
   moves: Map<Approach, Move[]>;
   rankMax: number;
@@ -122,8 +124,8 @@ export function agentBoxes(a: Agent, cb: (x: number, z: number, heading: number,
 
 export interface PlayerState { x: number; z: number; y: number; vx: number; vz: number; heading: number }
 
-const ROAD_V: Record<string, number> = { expressway: 92, avenue: 50, arterial: 45, collector: 40, local: 30, coast: 55, touge: 40, 'touge-wide': 50, link: 55, ramp: 50 };
-const ROAD_W: Record<string, number> = { expressway: 2, avenue: 3, arterial: 2.6, collector: 2, local: 1.1, coast: 1.2, touge: 0.25, 'touge-wide': 0.4, link: 0.8, ramp: 0.4 };
+const ROAD_V: Record<string, number> = { expressway: 92, avenue: 50, arterial: 45, collector: 40, local: 30, coast: 55, touge: 40, 'touge-wide': 50, link: 55, ramp: 50, rural: 42, farm: 25 };
+const ROAD_W: Record<string, number> = { expressway: 2, avenue: 3, arterial: 2.6, collector: 2, local: 1.1, coast: 1.2, touge: 0.25, 'touge-wide': 0.4, link: 0.8, ramp: 0.4, rural: 0.5, farm: 0.15 };
 
 const LAT_G = 0.25 * 9.81;        // カーブで許す横加速度
 const LOOK_FAN = 35;
@@ -265,7 +267,7 @@ export class TrafficGraph {
   }
 
   private makeNode(x: number, z: number, y: number, touches: { road: Road; s: number }[], signalized: (a: Road, b: Road) => boolean) {
-    const node: TNode = { id: this.nodes.length, x, z, y, r: 0, signal: false, approaches: [], exits: [], moves: new Map(), rankMax: 0, occupants: new Set(), parallel: false };
+    const node: TNode = { id: this.nodes.length, x, z, y, r: 0, signal: false, plan: 0, approaches: [], exits: [], moves: new Map(), rankMax: 0, occupants: new Set(), parallel: false };
     const tan = (r: Road, s: number) => { const p = pointAt(r, s, 0); return [p.tx, p.tz]; };
     // 道路ごとの「交差点の箱」の半分の長さ: 交わる道路の幅 / sin(角度) + 横断歩道 (合流のように平行なら短く)
     const clear = (r: Road, s: number) => {
@@ -313,6 +315,7 @@ export class TrafficGraph {
     }
     // 信号: 交差する2本がどちらも対象 (街の補助幹線以上どうし)
     for (const a of touches) for (const b of touches) if (a !== b && signalized(a.road, b.road)) node.signal = true;
+    if (node.signal && touches.some((t) => t.road.id === 'ic0-stem')) node.plan = 1;
     node.parallel = [...node.moves.values()].every((l) => l.every((m) => m.through || m.kind !== 'normal'));
     // 交わる道路がある交差点では、道路の続きも普通の直進 (信号・一時停止に従う)
     if (!node.parallel) for (const l of node.moves.values()) for (const m of l) if (m.kind === 'cont') m.kind = 'normal';
@@ -603,6 +606,7 @@ export class TrafficSim {
     const list = this.g.approachesAhead(a.road, a.dir);
     for (const app of list) {
       if ((app.stopS - a.s) * a.dir < -0.5) continue;
+      if (a.through && app.node === a.through.node) continue;      // いま まっすぐ通り抜けている交差点を 選び直さない
       let moves = (app.node.moves.get(app) ?? []).filter((m) => !this.closed.has(m.to.road));
       if (!moves.length) return;
       const sp = CAR_SPECS[a.kind];
@@ -697,9 +701,10 @@ export class TrafficSim {
       return false;
     }
     if (n.signal) {
-      const ph = signalPhase(signalAxis(m.from), t);
+      const ph = signalPhase(signalAxis(m.from), t, n.plan);
       if (ph === 2) return false;
-      if (ph === 1 && !(entering || a.v * a.v / (2 * 4) > dist)) return false;
+      // 黄: 止まれない車は入る。停止線で待っていた右折の車も 黄のうちに抜ける (交差の向きは 全赤 2 秒と 交差点の中の車で待つ)
+      if (ph === 1 && !(entering || a.v * a.v / (2 * 4) > dist || (m.turn === 'R' && a.v < 3 && dist < KIND_FRONT[a.kind] + 4))) return false;
       if (m.turn === 'R') {
         // 対向から直進・左折で来る車が 45 m 以内にいれば待つ
         for (const o of this.agents) {
@@ -707,7 +712,12 @@ export class TrafficSim {
           const opp = n.approaches.find((q) => q.road === o.road && q.dir === o.dir);
           if (!opp) continue;
           const d2 = (opp.stopS - o.s) * o.dir;
-          if (d2 > -1 && d2 < 45 && o.v > 1) return false;
+          // 黄: 対向は止まるので、止まりきれない (もう入る) 車だけ待つ (右折の車は 黄で抜ける)
+          // 青: 対向の 45 m 以内 (長く待った車は 対向の車の 2.5 秒先まで) に車が来ていれば待つ
+          const gap = a.stuckT > 20 ? Math.max(12, o.v * 2.5) : 45;
+          // 対向の停止線で止まっている車は 先に行く (向かい合う右折どうしは 番号の小さい方から)
+          if (d2 > -1 && d2 < 3 && o.v <= 1 && !(o.next?.move.turn === 'R' && o.id > a.id) && !(ph === 1 && o.next?.move.turn !== 'R')) return false;
+          if (ph === 1 ? d2 > -1 && o.v * o.v / (2 * 4) > d2 - 1 && o.v > 1 : d2 > -1 && d2 < gap && o.v > 1) return false;
         }
       }
       return true;
@@ -817,7 +827,7 @@ export class TrafficSim {
       const m = a.next.move;
       if (m.from.node.signal) {
         // 赤になってから 1.5 秒より後に入った (検査用)
-        const ph = signalPhase(signalAxis(m.from), this.t), ph2 = signalPhase(signalAxis(m.from), this.t - 1.5);
+        const pl = m.from.node.plan, ph = signalPhase(signalAxis(m.from), this.t, pl), ph2 = signalPhase(signalAxis(m.from), this.t - 1.5, pl);
         if (ph === 2 && ph2 === 2) this.stats.redRun++;
       }
       if (a.through) { a.through.node.occupants.delete(a); a.through = null; }
@@ -1087,7 +1097,9 @@ export class TrafficSim {
 /** 街の信号のある交差点: 中央大通り・南北の街路 (sx*) と 東西の街路 (sz*) が、どちらも補助幹線以上 */
 export function townSignalized(a: Road, b: Road) {
   const ns = (r: Road) => r.id === 'avenue' || /^sx-?\d+$/.test(r.id), ew = (r: Road) => /^sz-?\d+$/.test(r.id);
-  return ((ns(a) && ew(b)) || (ns(b) && ew(a))) && a.rank >= 3 && b.rank >= 3;
+  // 田舎道の環状線が IC の取付道路を横切る所も 信号 (取付道路は車が多く、止まれでは渡れない)
+  const stem = (p: Road, q: Road) => p.id === 'ic0-stem' && q.type === 'rural';
+  return (((ns(a) && ew(b)) || (ns(b) && ew(a))) && a.rank >= 3 && b.rank >= 3) || stem(a, b) || stem(b, a);
 }
 
 export function nearestRoadDistance(r: Road, x: number, z: number) {

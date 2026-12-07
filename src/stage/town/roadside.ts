@@ -48,7 +48,7 @@ export interface Roadside {
   walls: Wall[];
 }
 
-const ROADSIDE_TYPES = new Set(['touge', 'touge-wide', 'coast', 'link']);
+const ROADSIDE_TYPES = new Set(['touge', 'touge-wide', 'coast', 'link', 'rural']);
 
 /** 道路の点 i の右向き曲率 [1/m] (前後 ±w 点の接線の変化) */
 function curvature(r: Road, i: number, w = 5) {
@@ -106,7 +106,7 @@ export function furnishRoadside(layout: TownLayout, net: RoadNetwork, terrain: T
   const nearJunction = (r: Road, x: number, z: number, m: number) => net.onOtherRoad(r, x, z, m);
 
   // ---- 速度規制 (丸い標識): 道路の両端から 60 m と 1 km ごと、進行方向の左 ----
-  const LIMIT: Record<string, number> = { expressway: 100, avenue: 50, coast: 50, touge: 40, 'touge-wide': 50, link: 50 };
+  const LIMIT: Record<string, number> = { expressway: 100, avenue: 50, coast: 50, touge: 40, 'touge-wide': 50, link: 50, rural: 40 };
   /** 1本柱の標識 (左側、off は舗装端からの距離) */
   const roadSign = (r: Road, s: number, dir: number, faces: Face[], clearance = 1.6) => {
     const i = at(r, s);

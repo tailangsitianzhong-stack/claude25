@@ -39,13 +39,13 @@ function check(name: string, ok: boolean, detail: string) {
 
 // ---- 規格 (幅員) ----
 {
-  const want: Record<RoadType, number> = { expressway: 31.5, avenue: 24, coast: 7.5, touge: 6.5, 'touge-wide': 7.5, link: 9, arterial: 20, collector: 12, local: 7, railway: 8.6 };
+  const want: Record<RoadType, number> = { expressway: 31.5, avenue: 24, coast: 7.5, touge: 6.5, 'touge-wide': 7.5, link: 9, arterial: 20, collector: 12, local: 7, railway: 8.6, rural: 6, farm: 4.4 };
   const bad: string[] = [];
   for (const k of Object.keys(want) as RoadType[]) {
     const s = SECTIONS[k], w = sectionWidth(s);
-    if (Math.abs(w - want[k]) > 1e-6 || (k !== 'railway' && (s.laneWidth < 2.75 || s.laneWidth > 3.5))) bad.push(`${k} ${w}m 車線${s.laneWidth}m`);
+    if (Math.abs(w - want[k]) > 1e-6 || (k !== 'railway' && (s.laneWidth < (k === 'farm' ? 2.2 : 2.75) || s.laneWidth > 3.5))) bad.push(`${k} ${w}m 車線${s.laneWidth}m`);
   }
-  check('道路の幅員が規格どおり', bad.length === 0, bad.join(', ') || '10種類すべて一致 (車線 2.75〜3.5m、鉄道は複線 8.6m)');
+  check('道路の幅員が規格どおり', bad.length === 0, bad.join(', ') || '12種類すべて一致 (車線 2.75〜3.5m、農道は 2.2m×2 のすれ違い幅、鉄道は複線 8.6m)');
   check('車の寸法', SCALE.car.length === 4.6 && SCALE.car.width === 1.78, `${SCALE.car.length}×${SCALE.car.width}m`);
 }
 
@@ -425,6 +425,10 @@ for (const LAT of [0.7, 0.9]) {
       if (k % 4) continue;
       const A = sim.agents;
       for (let i = 0; i < A.length; i++) {
+        if (process.env.STAGE_DEBUG && A[i].stuckT > 60 && A[i].stuckT > stuckMax && Math.floor(A[i].stuckT / 30) !== Math.floor(stuckMax / 30)) {
+          console.log('  停止', A[i].stuckT.toFixed(0), A[i].road.id, A[i].x.toFixed(0), A[i].z.toFixed(0), A[i].s.toFixed(0), A[i].dir, A[i].turn ? 'turn ' + A[i].turn.move.from.road.id + '>' + A[i].turn.move.to.road.id : '', 'wait', (A[i] as any).waitNode?.id);
+          for (const b of A) if (b !== A[i] && Math.hypot(b.x - A[i].x, b.z - A[i].z) < 40) console.log('     ', b.road.id, b.x.toFixed(0), b.z.toFixed(0), b.v.toFixed(1), b.stuckT.toFixed(0), b.turn ? 'turn ' + b.turn.move.from.road.id + '>' + b.turn.move.to.road.id : '');
+        }
         stuckMax = Math.max(stuckMax, A[i].stuckT); vSum += A[i].v; vN++;
         if (!seen.has(seed * 100000 + A[i].id)) { seen.add(seed * 100000 + A[i].id); kindN[A[i].kind]++; }
         if (A[i].road.type === 'expressway' && A[i].v > 5) { kindV[A[i].kind][0] += A[i].v; kindV[A[i].kind][1]++; }
@@ -442,7 +446,7 @@ for (const LAT of [0.7, 0.9]) {
         for (let j = i + 1; j < A.length; j++) {
           const a = A[i], b = A[j];
           if (Math.abs(a.y - b.y) > 3 || Math.hypot(a.x - b.x, a.z - b.z) > 30 || !obb(a, b)) continue;
-          overlaps++; if (ovAt.length < 4) ovAt.push(`${a.road.id}/${b.road.id}`);
+          overlaps++; if (ovAt.length < 4) ovAt.push(`${a.road.id}/${b.road.id} (${a.x.toFixed(0)},${a.z.toFixed(0)})${process.env.STAGE_DEBUG ? ` ${a.kind}/${b.kind} v${a.v.toFixed(1)}/${b.v.toFixed(1)} s${a.s.toFixed(1)}/${b.s.toFixed(1)} d${a.dir}/${b.dir} ${a.turn ? "T" : ""}${b.turn ? "T" : ""}` : ""}`);
         }
       }
     }
@@ -482,7 +486,7 @@ for (const LAT of [0.7, 0.9]) {
           for (let j = i + 1; j < A.length; j++) {
             const b = A[j];
             if (Math.abs(a.y - b.y) > 3 || Math.hypot(a.x - b.x, a.z - b.z) > 30 || !obb(a, b)) continue;
-            overlaps++; if (ovAt.length < 4) ovAt.push(`${a.road.id}/${b.road.id}`);
+            overlaps++; if (ovAt.length < 4) ovAt.push(`${a.road.id}/${b.road.id} (${a.x.toFixed(0)},${a.z.toFixed(0)})${process.env.STAGE_DEBUG ? ` ${a.kind}/${b.kind} v${a.v.toFixed(1)}/${b.v.toFixed(1)} s${a.s.toFixed(1)}/${b.s.toFixed(1)} d${a.dir}/${b.dir} ${a.turn ? "T" : ""}${b.turn ? "T" : ""}` : ""}`);
           }
         }
       }
@@ -842,6 +846,7 @@ for (const LAT of [0.7, 0.9]) {
         sim.update(0.05, t, pl, () => false); t += 0.05;
         if (k % 2) continue;
         for (const a of sim.agents) {
+          if (process.env.STAGE_DEBUG && a.stuckT > 60 && a.stuckT > stuck) console.log('  踏切停止', a.stuckT.toFixed(0), a.road.id, a.x.toFixed(0), a.z.toFixed(0));
           stuck = Math.max(stuck, a.stuckT);
           for (const gt of cs.gates) {
             const lc = gt.lc;
@@ -1226,7 +1231,7 @@ for (const LAT of [0.7, 0.9]) {
       for (const sd of [-1, 1]) {
         nb++;
         const g = hf.sample(R[k][0] + tz * sd * sp.W, R[k][1] - tx * sd * sp.W);
-        if (g < lv[k] + 0.3) { flood++; flAt = `${w.id} #${k} 岸 ${g.toFixed(2)} 水面 ${lv[k].toFixed(2)}`; }
+        if (g < lv[k] + 0.3) { flood++; flAt = `${w.id} #${k} (${R[k][0].toFixed(0)},${R[k][1].toFixed(0)}) 岸 ${g.toFixed(2)} 水面 ${lv[k].toFixed(2)}`; }
       }
     }
   });

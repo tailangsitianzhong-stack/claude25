@@ -33,7 +33,7 @@ export const SCALE = {
   bridge: { deck: 1.0, parapet: 1.0 },
 } as const;
 
-export type RoadType = 'ramp' | 'expressway' | 'avenue' | 'arterial' | 'collector' | 'local' | 'coast' | 'touge' | 'touge-wide' | 'link' | 'railway';
+export type RoadType = 'ramp' | 'expressway' | 'avenue' | 'arterial' | 'collector' | 'local' | 'coast' | 'touge' | 'touge-wide' | 'link' | 'railway' | 'rural' | 'farm';
 
 /** 道路の断面と設計の限度 */
 export interface Section {
@@ -80,6 +80,10 @@ export const SECTIONS: Record<RoadType, Section> = {
   arterial: { name: '幹線街路', lanesPerSide: 2, laneWidth: 3.25, median: 0, innerShoulder: 0, outerShoulder: 3.5, sidewalk: 3.5, centerLine: 'yellow', laneLine: 'general', edgeLine: true, rails: 'none', designSpeed: 50, minRadius: 0, maxGrade: 8, maxBank: 0, rank: 4 },
   collector: { name: '補助幹線', lanesPerSide: 1, laneWidth: 3.25, median: 0, innerShoulder: 0, outerShoulder: 2.75, sidewalk: 2.5, centerLine: 'white', laneLine: 'none', edgeLine: true, rails: 'none', designSpeed: 40, minRadius: 0, maxGrade: 10, maxBank: 0, rank: 3 },
   local: { name: '街の道路', lanesPerSide: 1, laneWidth: 3.0, median: 0, innerShoulder: 0, outerShoulder: 0.5, sidewalk: 0, centerLine: 'none', laneLine: 'none', edgeLine: true, rails: 'none', designSpeed: 30, minRadius: 0, maxGrade: 10, maxBank: 0, rank: 2 },
+  /** 田舎道 (F2): 6 m (車線 2.75 m × 2 + 路肩 0.25 m)、白の破線の中央線、歩道なし */
+  rural: { name: '田舎道', lanesPerSide: 1, laneWidth: 2.75, median: 0, innerShoulder: 0, outerShoulder: 0.25, sidewalk: 0, centerLine: 'white', laneLine: 'none', edgeLine: true, rails: 'dropoff', designSpeed: 40, minRadius: 30, maxGrade: 8, maxBank: 0.03, rank: 3 },
+  /** 農道 (F2): 4.4 m (2.2 m × 2)、線なし。軽トラ・トラクターが ゆっくり */
+  farm: { name: '農道', lanesPerSide: 1, laneWidth: 2.2, median: 0, innerShoulder: 0, outerShoulder: 0, sidewalk: 0, centerLine: 'none', laneLine: 'none', edgeLine: false, rails: 'none', designSpeed: 30, minRadius: 12, maxGrade: 10, maxBank: 0, rank: 1 },
   /** 鉄道 (複線)。道路網に入れて地形の造成・踏切の高さ合わせに使う (街路が線路の高さに合わせる)。車も上を走れる (路面は砂利) */
   railway: { name: '鉄道', lanesPerSide: 1, laneWidth: 3.8, median: 0, innerShoulder: 0, outerShoulder: 0.5, sidewalk: 0, centerLine: 'none', laneLine: 'none', edgeLine: false, rails: 'none', designSpeed: 80, minRadius: 300, maxGrade: 2.5, maxBank: 0, rank: 5 },
 };

@@ -33,7 +33,7 @@ export interface Building {
 /** 立っている部品 (位置と、腕・正面の向き) */
 /** base: 近くの路面の高さ (灯りの輪を落とす高さ) */
 export interface Prop { x: number; z: number; y: number; dx: number; dz: number; base?: number }
-export interface Signal extends Prop { arm: number; axis: 0 | 1 }
+export interface Signal extends Prop { arm: number; axis: 0 | 1; plan?: number }
 /** 路面の塗装 (横断歩道・停止線)。4点 (x,y,z) */
 export type PaintQuad = [number, number, number][];
 /** 高欄は 2 m ほどの小片 (区間 k の u0..u1、左右 s)。交差する道路が橋の上を通る所は置かない */
@@ -217,12 +217,14 @@ export function furnish(layout: TownLayout, net: RoadNetwork, terrain: Terrain):
         if (Math.abs(p.y - hf.sample(p.x, p.z)) > 0.6) continue;              // 盛土の法面の上には立てない
         lamps.push(p); box(p.x, p.z, 0.15);
       }
-    } else if (r.type === 'local') {
-      const side = r.id.startsWith('sx') ? 1 : -1;
+    } else if (r.type === 'local' || r.type === 'rural') {
+      // 電柱: 街路は片側、田舎道は 東・南の側 (舗装端の 0.55 m 外。田舎道は 路肩の外 1 m)
+      const side = r.type === 'rural' ? 1 : r.id.startsWith('sx') ? 1 : -1;
       let prev: Prop | null = null;
       for (let s = 12; s < r.length - 6; s += SCALE.pole.spacing) {
-        const p = place(r, s, side * (r.hw + 0.55), 0);
+        const p = place(r, s, side * (r.hw + (r.type === 'rural' ? 1.0 : 0.55)), 0);
         if (net.onOtherRoad(r, p.x, p.z, 1.5)) { continue; }
+        if (r.type === 'rural' && (r.struct[at(r, s).i] || Math.abs(p.y - hf.sample(p.x, p.z)) > 0.6)) continue;   // 橋・盛土の法面には立てない
         poles.push(p); box(p.x, p.z, 0.2);
         if (prev && Math.hypot(prev.x - p.x, prev.z - p.z) < SCALE.pole.spacing * 2.2) wires.push({ a: prev, b: p });
         prev = p;
@@ -264,6 +266,23 @@ export function furnish(layout: TownLayout, net: RoadNetwork, terrain: Terrain):
       const sl = c0 + cw.width / 2 + SCALE.stopLine.gap + SCALE.stopLine.width / 2, inner = own.sec.median / 2 + 0.1, outer = own.hw - own.sec.outerShoulder;
       quad(X - tx * sl + lx * (inner + outer) / 2, Z - tz * sl + lz * (inner + outer) / 2, tx, tz, SCALE.stopLine.width, outer - inner);
     }
+  }
+  // 田舎道の環状線 × IC 取付道路 (街の格子の外の 信号のある交差点)。歩道がないので 路肩の外に柱、停止線だけ
+  const stem = byId.get('ic0-stem'), loop = byId.get('rloop');
+  if (stem && loop) for (let i = 0; i < loop.n - 1; i++) {
+    const hit = segCross(loop, i, stem);
+    if (!hit) continue;
+    const X = hit[0], Z = hit[1];
+    for (const [tx, tz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const own = tx !== 0 ? loop : stem, cross = tx !== 0 ? stem : loop;
+      const lx = tz, lz = -tx, dc = cross.hw + 1.5;
+      const px = X + tx * dc + lx * (own.hw + 0.8), pz = Z + tz * dc + lz * (own.hw + 0.8);
+      signals.push({ x: px, z: pz, y: hf.sample(px, pz), dx: -tx, dz: -tz, arm: Math.min(own.hw, 7), axis: tx !== 0 ? 0 : 1, plan: 1 });
+      box(px, pz, 0.15);
+      const sl = dc + 1.5, outer = own.hw - own.sec.outerShoulder;
+      quad(X - tx * sl + lx * (0.1 + outer) / 2, Z - tz * sl + lz * (0.1 + outer) / 2, tx, tz, SCALE.stopLine.width, outer - 0.1);
+    }
+    break;
   }
 
   // ---- 踏切 ----
@@ -368,4 +387,17 @@ export function furnish(layout: TownLayout, net: RoadNetwork, terrain: Terrain):
   }
 
   return { buildings, lamps, poles, wires, signals, paint, plates, crossings, levels, bridges, walls };
+}
+
+/** 道路 a の区間 i と 道路 b の中心線の交点 */
+function segCross(a: Road, i: number, b: Road): [number, number] | null {
+  const ax = a.x[i], az = a.z[i], bx = a.x[i + 1], bz = a.z[i + 1];
+  for (let j = 0; j < b.n - 1; j++) {
+    const cx = b.x[j], cz = b.z[j], dx = b.x[j + 1], dz = b.z[j + 1];
+    const den = (bx - ax) * (dz - cz) - (bz - az) * (dx - cx);
+    if (Math.abs(den) < 1e-9) continue;
+    const t = ((cx - ax) * (dz - cz) - (cz - az) * (dx - cx)) / den, u = ((cx - ax) * (bz - az) - (cz - az) * (bx - ax)) / den;
+    if (t >= 0 && t <= 1 && u >= 0 && u <= 1) return [ax + (bx - ax) * t, az + (bz - az) * t];
+  }
+  return null;
 }

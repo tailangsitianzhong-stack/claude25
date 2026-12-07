@@ -359,12 +359,12 @@ export class TownProps {
 
   update(cam: THREE.Vector3, now: number) {
     // 信号の周期 (signals.ts。交通と同じ時計)
-    const ph = (axis: number) => signalPhase(axis, now / 1000);
-    const key = ph(0) * 3 + ph(1);
+    const ph = (axis: number, plan = 0) => signalPhase(axis, now / 1000, plan);
+    const key = ph(0) * 27 + ph(1) * 9 + ph(0, 1) * 3 + ph(1, 1);
     if (key !== this.phase) {
       this.phase = key;
       const ON = [new THREE.Color(0x19e6a8), new THREE.Color(0xffc21a), new THREE.Color(0xff3020)], OFF = new THREE.Color(0x26292c);
-      this.signals.forEach((sg, k) => { const p = ph(sg.axis); for (let j = 0; j < 3; j++) this.sigLamps.setColorAt(k * 3 + j, j === p ? ON[j] : OFF); });
+      this.signals.forEach((sg, k) => { const p = ph(sg.axis, sg.plan); for (let j = 0; j < 3; j++) this.sigLamps.setColorAt(k * 3 + j, j === p ? ON[j] : OFF); });
       if (this.sigLamps.instanceColor) this.sigLamps.instanceColor.needsUpdate = true;
     }
     if (Math.hypot(cam.x - this.last.x, cam.z - this.last.z) < 25) return;

@@ -325,12 +325,20 @@ function buildTrumpet(id: string, name: string, expPts: P2[], expHs: number[], x
  */
 function rampStruct(r: RoadDef, others: RoadDef[]) {
   const n = r.pts.length, st = new Uint8Array(n), fill = new Uint8Array(n);
+  // 道路ごとの範囲 (離れた道路は 点を見ない)
+  const box = new Map(others.map((o) => {
+    let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+    for (const [x, z] of o.pts) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z); }
+    return [o, [x0, x1, z0, z1]] as const;
+  }));
   for (let i = 0; i < n; i++) {
     const [x, z] = r.pts[i];
     let high = r.hs[i] - naturalHeight(x, z) > 5, over = false, onFill = false;
     for (const o of others) {
       if (o === r) continue;
       const hw = o.type === 'expressway' ? 15.75 : o.type === 'ramp' ? 3 : 4.5;
+      const b = box.get(o)!, m = hw + 12;
+      if (x < b[0] - m || x > b[1] + m || z < b[2] - m || z > b[3] + m) continue;
       for (let k = 0; k < o.pts.length; k += 2) {
         const d = Math.hypot(o.pts[k][0] - x, o.pts[k][1] - z);
         if (d < hw + 12 && r.hs[i] - o.hs[k] > 3.5) over = true;
@@ -481,6 +489,37 @@ export function buildTownLayout(): TownLayout {
     line(`sz${z}`, art ? '駅前通り' : col ? '補助幹線' : '街路', art ? 'arterial' : col ? 'collector' : 'local', [town.x0, z], [town.x1, z]);
   }
 
+  // ---- 南の田園の道 (F2): 田舎道 (街の補助幹線の続き・連絡道へ) と 農道 (街の行き止まりの続き) ----
+  {
+    const g = (x: number, z: number) => Math.max(17.5, naturalHeight(x, z));
+    const prof = (pts: P2[], fixed: { i: number; h: number }[], gmax = 0.07) => autoProfile(pts, { window: 40, gmax, base: g, fixed });
+    const H0 = townGrade(0, town.z1);
+    const road = (id: string, name: string, type: RoadType, corners: P2[], R: number, end?: { h: number }) => {
+      const pts = rounded(corners, R, STEP);
+      const fixed = [{ i: 0, h: corners[0][1] <= town.z1 + 1 ? H0 : g(pts[0][0], pts[0][1]) }];
+      if (end) fixed.push({ i: pts.length - 1, h: end.h });
+      return add({ id, name, type, pts, hs: prof(pts, fixed) });
+    };
+    const near = (r: RoadDef, p: P2) => { const k = nearestIndex(r.pts, p); return { p: r.pts[k], h: r.hs[k] }; };
+    const wl = roads.find((r) => r.id === 'wlink')!, el = roads.find((r) => r.id === 'elink')!;
+    const S = 1200;                                    // 田園の南の 東西の道 (高速の高架の手前)
+    // 田舎道: 補助幹線 x = ±720 を南へ延ばして U 字につなぐ、x = ±360 は U 字の南の辺まで
+    road('rloop', '南の田舎道', 'rural', [[-720, town.z1], [-720, S], [720, S], [720, town.z1]], 40);
+    road('rx-360', '南の田舎道', 'rural', [[-360, town.z1], [-360, S]], 0);
+    road('rx360', '南の田舎道', 'rural', [[360, town.z1], [360, S]], 0);
+    // 西: 南川を橋で渡って 西連絡道へ / 東: 溜池の南を通って 東連絡道へ
+    const we = near(wl, [-1236, 950]), ee = near(el, [1334, 1240]);
+    road('rwest', '西の田舎道', 'rural', [[-720, 950], [-1100, 950], we.p], 60, { h: we.h });
+    road('reast', '東の田舎道', 'rural', [[720, 1230], [1150, 1232], ee.p], 60, { h: ee.h });
+    // 農道: 東西 2 本 (z 900・1140)、街の行き止まりの続き (南北)。x = −600 は 高速の高架の下を抜ける
+    road('fz900w', '農道', 'farm', [[-960, 900], [-8, 900]], 0);
+    road('fz900e', '農道', 'farm', [[8, 900], [940, 900]], 0);
+    road('fz1140', '農道', 'farm', [[-890, 1140], [720, 1140]], 0);
+    road('fx-960', '農道', 'farm', [[-960, town.z1], [-960, 950]], 0);
+    for (const x of [-480, -240, 240, 480, 600]) road(`fx${x}`, '農道', 'farm', [[x, town.z1], [x, S]], 0);
+    road('fx-600', '農道', 'farm', [[-600, town.z1], [-600, 1720]], 0);
+  }
+
   // ---- 川・鉄道 ----
   // 川: 西の山すそ (西連絡道の東) から街を斜めに流れて漁港へ
   const river = catmull([[-1120, 405], [-950, 430], [-740, 240], [-640, -80], [-520, -380], [-440, -700], [-400, -980], [-390, coastZ(-390) - 20]], 6);
@@ -555,4 +594,30 @@ function buildWaterways(river: P2[]) {
     { name: '南の溜池', x: 865, z: 1118, kind: 'pond', desc: '用水のたどり着く池' },
   ];
   return { waterways, ponds, groves, pois };
+}
+
+/** 折れ線の角を 半径 R の円弧で丸め、step 間隔の点にする (R = 0 は まっすぐのまま) */
+function rounded(P: P2[], R: number, step: number): P2[] {
+  const out: P2[] = [];
+  const push = (p: P2) => { if (!out.length || Math.hypot(p[0] - out[out.length - 1][0], p[1] - out[out.length - 1][1]) > 1e-6) out.push(p); };
+  const seg = (a: P2, b: P2) => { const L = Math.hypot(b[0] - a[0], b[1] - a[1]), n = Math.max(1, Math.round(L / step)); for (let k = 0; k <= n; k++) push([a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n]); };
+  let cur = P[0];
+  for (let i = 1; i < P.length - 1; i++) {
+    const a = P[i - 1], b = P[i], c = P[i + 1];
+    const u = [(b[0] - a[0]), (b[1] - a[1])], v = [(c[0] - b[0]), (c[1] - b[1])];
+    const lu = Math.hypot(u[0], u[1]), lv = Math.hypot(v[0], v[1]);
+    u[0] /= lu; u[1] /= lu; v[0] /= lv; v[1] /= lv;
+    const th = Math.acos(Math.max(-1, Math.min(1, u[0] * v[0] + u[1] * v[1])));
+    const d = R > 0 ? Math.min(R * Math.tan(th / 2), lu / 2, lv / 2) : 0;
+    if (d < 1e-6) { seg(cur, b); cur = b; continue; }
+    const p0: P2 = [b[0] - u[0] * d, b[1] - u[1] * d], p1: P2 = [b[0] + v[0] * d, b[1] + v[1] * d];
+    seg(cur, p0);
+    const r = d / Math.tan(th / 2), side = Math.sign(u[0] * v[1] - u[1] * v[0]);
+    const cx = p0[0] - u[1] * r * side, cz = p0[1] + u[0] * r * side;
+    const a0 = Math.atan2(p0[1] - cz, p0[0] - cx), n = Math.max(2, Math.ceil(r * th / step));
+    for (let k = 1; k <= n; k++) { const an = a0 + side * th * k / n; push([cx + Math.cos(an) * r, cz + Math.sin(an) * r]); }
+    cur = p1;
+  }
+  seg(cur, P[P.length - 1]);
+  return out;
 }
