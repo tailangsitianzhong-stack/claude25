@@ -15,6 +15,8 @@ import { BBuf, TownProps, addBuilding, buildingMaterial, wireSegments } from './
 import { Buf } from './buf';
 import { RoadsideScene } from './roadside-scene';
 import { ForestScene } from './forest-scene';
+import { forestCover, forestStand } from './forest';
+import { sstep } from '../geom';
 import { FOREST_BUDGET } from './forest-lod';
 import { TIERS } from '../../quality';
 import type { TownStage } from './index';
@@ -29,9 +31,12 @@ const LOD1 = 4;                    // 遠景は 16 m 間隔
 
 const col = (hex: number) => new THREE.Color(hex);
 const PAL = {
-  grass: col(0x6f8f4e), forest: col(0x44643a), rock: col(0x8b8270), sand: col(0xd9c9a0), lot: col(0xb9b2a2),
+  grass: col(0x6f8f4e), forest: col(0x44643a), rock: col(0x7c7967), sand: col(0xd9c9a0), lot: col(0xb9b2a2),
   river: col(0x7d7a5a), verge: col(0x8a8578), sea: col(0xc8b890), snow: col(0x9a9a8a),
 };
+
+const TMP = new THREE.Color();
+const CANOPY_CONIFER = new THREE.Color(0x2b4630), CANOPY_BROAD = new THREE.Color(0x4b6c33);
 
 interface Chunk {
   ci: number; cj: number;
@@ -72,6 +77,20 @@ export class TownScene implements Scenery {
     const hf = stage.terrain.hf;
     const detailTex = groundDetailTexture(aniso);
     this.terrainMat = new THREE.MeshStandardMaterial({ map: detailTex, vertexColors: true, roughness: 0.95, metalness: 0 });
+    // 森の地面: 頂点ごとの「森の濃さ」(aForest) の所に 木の頭のつぶつぶ模様 (64 m ごとに繰り返す) を重ねる
+    const canopy = canopyTexture(aniso);
+    this.terrainMat.onBeforeCompile = (sh) => {
+      sh.uniforms.uCanopy = { value: canopy };
+      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute float aForest;\nvarying float vForest;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvForest = aForest;');
+      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform sampler2D uCanopy;\nvarying float vForest;')
+        .replace('#include <map_fragment>', `#include <map_fragment>
+        {
+          float cf = vForest * (1.0 - smoothstep(380.0, 900.0, length(vViewPosition)));
+          vec3 cn = min(texture2D(uCanopy, vMapUv * 0.109).rgb * 1.9, vec3(1.15));
+          diffuseColor.rgb *= mix(vec3(1.0), cn, cf);
+        }`);
+    };
     this.seaNormal = seaNormalTexture();
     this.seaMat = new THREE.MeshStandardMaterial({ color: 0x2a5876, roughness: 0.2, metalness: 0.15, normalMap: this.seaNormal, normalScale: new THREE.Vector2(0.45, 0.45) });
 
@@ -136,7 +155,7 @@ export class TownScene implements Scenery {
     for (let i = i0; i < i1; i += step) xs.push(i); xs.push(i1);
     for (let j = j0; j < j1; j += step) zs.push(j); zs.push(j1);
     const W = xs.length, H = zs.length;
-    const pos = new Float32Array((W * H + 2 * (W + H)) * 3), nor = new Float32Array(pos.length), colr = new Float32Array(pos.length), uv = new Float32Array((pos.length / 3) * 2);
+    const pos = new Float32Array((W * H + 2 * (W + H)) * 3), nor = new Float32Array(pos.length), colr = new Float32Array(pos.length), forest = new Float32Array(W * H + 2 * (W + H)), uv = new Float32Array((pos.length / 3) * 2);
     const hAt = (i: number, j: number) => {
       if (step === 1) return hf.h[j * hf.nx + i];
       if (step === LOD1 && i % LOD1 === 0 && j % LOD1 === 0) return this.lodMin[(j / LOD1) * this.nlx + i / LOD1];
@@ -159,7 +178,7 @@ export class TownScene implements Scenery {
       const gx = (hAt(ib, j) - hAt(ia, j)) / ((ib - ia) * hf.step || d), gz = (hAt(i, jb) - hAt(i, ja)) / ((jb - ja) * hf.step || d);
       const nl = Math.hypot(gx, 1, gz);
       nor[v * 3] = -gx / nl; nor[v * 3 + 1] = 1 / nl; nor[v * 3 + 2] = -gz / nl;
-      this.groundColor(kind[j * hf.nx + i], hf.h[j * hf.nx + i], Math.hypot(gx, gz), x, z, c);
+      forest[v] = this.groundColor(kind[j * hf.nx + i], hf.h[j * hf.nx + i], Math.hypot(gx, gz), x, z, c);
       colr[v * 3] = c.r; colr[v * 3 + 1] = c.g; colr[v * 3 + 2] = c.b;
       uv[v * 2] = x / 7; uv[v * 2 + 1] = z / 7;
       v++;
@@ -204,23 +223,32 @@ export class TownScene implements Scenery {
     g.setAttribute('normal', new THREE.BufferAttribute(nor.subarray(0, v * 3), 3));
     g.setAttribute('color', new THREE.BufferAttribute(colr.subarray(0, v * 3), 3));
     g.setAttribute('uv', new THREE.BufferAttribute(uv.subarray(0, v * 2), 2));
+    g.setAttribute('aForest', new THREE.BufferAttribute(forest.subarray(0, v), 1));
     g.setIndex(idx);
     g.computeBoundingSphere();
     return g;
   }
 
+  /** 地面の色。戻り値: 森の濃さ 0..1 (木の頭の模様を重ねる強さ) */
   private groundColor(k: number, h: number, slope: number, x: number, z: number, out: THREE.Color) {
     const n = (Math.sin(x * 0.031 + z * 0.017) + Math.sin(x * 0.013 - z * 0.029)) * 0.04;
+    let f = 0;
     switch (k) {
       case Ground.Sand: out.copy(PAL.sand); break;
       case Ground.Lot: out.copy(PAL.lot); break;
       case Ground.River: out.copy(PAL.river); break;
       case Ground.Verge: out.copy(PAL.verge); break;
       case Ground.Sea: out.copy(PAL.sea); break;
-      case Ground.Rock: out.copy(PAL.rock).lerp(PAL.forest, 0.2); break;
-      default: out.copy(PAL.grass).lerp(PAL.forest, Math.min(1, Math.max(0, (h - 30) / 90))).lerp(PAL.rock, Math.min(1, Math.max(0, (slope - 0.55) / 0.4)));
+      case Ground.Rock: out.copy(PAL.rock).lerp(PAL.forest, 0.5); break;
+      default: {
+        out.copy(PAL.grass).lerp(PAL.forest, Math.min(1, Math.max(0, (h - 30) / 90))).lerp(PAL.rock, 0.75 * Math.min(1, Math.max(0, (slope - 0.55) / 0.4)));
+        // 森 (木の置き方と同じ濃さ): 林の種類で 針葉樹の暗い緑 ↔ 広葉樹の明るい緑。急な斜面は 木が立たないので 染めない
+        f = forestCover(x, z, h) * (1 - sstep(0.55, 0.78, slope));
+        if (f > 0) out.lerp(TMP.copy(CANOPY_CONIFER).lerp(CANOPY_BROAD, sstep(0.45, 0.62, forestStand(x, z))), Math.min(0.9, f * 0.9));
+      }
     }
     out.multiplyScalar(1 + n);
+    return f;
   }
 
   /** 道路・路肩・区画線・ガードレールを、区間の中点が属するチャンクに振り分けて作る */
@@ -683,6 +711,27 @@ export class TownScene implements Scenery {
 }
 
 export type { Road };
+
+/** 森の地面に重ねる 木の頭のつぶつぶ (1 枚で 64 m ぶん。明るい頭と 暗いすき間) */
+function canopyTexture(aniso: number) {
+  const N = 256, c = document.createElement('canvas'); c.width = c.height = N;
+  const g = c.getContext('2d')!;
+  g.fillStyle = 'rgb(150,150,150)'; g.fillRect(0, 0, N, N);
+  let seed = 11;
+  const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  for (let i = 0; i < 520; i++) {
+    const x = rnd() * N, y = rnd() * N, r = 6 + rnd() * 9, v = 175 + rnd() * 80;
+    for (const [ox, oy] of [[0, 0], [-N, 0], [N, 0], [0, -N], [0, N]]) {
+      const gr = g.createRadialGradient(x + ox - r * 0.25, y + oy - r * 0.3, r * 0.1, x + ox, y + oy, r);
+      gr.addColorStop(0, `rgb(${v},${v},${v})`); gr.addColorStop(1, `rgba(${v * 0.55},${v * 0.55},${v * 0.55},0.9)`);
+      g.fillStyle = gr; g.beginPath(); g.arc(x + ox, y + oy, r, 0, 6.3); g.fill();
+    }
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.anisotropy = aniso; t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
 
 /** 海のさざ波の法線 (つなぎ目のない正弦波の和) */
 function seaNormalTexture() {

@@ -17,24 +17,26 @@ export interface ForestBudget {
   n0: number; n1: number; nc: number;
   /** それぞれの範囲 [m] */
   r0: number; r1: number; rc: number;
+  /** 岩の上限と範囲 */
+  nr: number; rr: number;
 }
 
 /** 画質ティア (0 最低 … 5 高) ごとの上限 */
 export const FOREST_BUDGET: ForestBudget[] = [
-  { n0: 60, n1: 150, nc: 400, r0: 50, r1: 180, rc: 560 },
-  { n0: 100, n1: 250, nc: 700, r0: 55, r1: 200, rc: 650 },
-  { n0: 120, n1: 320, nc: 900, r0: 60, r1: 210, rc: 700 },
-  { n0: 150, n1: 400, nc: 1100, r0: 60, r1: 220, rc: 700 },
-  { n0: 190, n1: 500, nc: 1450, r0: 65, r1: 240, rc: 800 },
-  { n0: 220, n1: 600, nc: 1800, r0: 70, r1: 260, rc: 900 },
+  { n0: 60, n1: 150, nc: 400, r0: 50, r1: 180, rc: 560, nr: 30, rr: 90 },
+  { n0: 100, n1: 250, nc: 700, r0: 55, r1: 200, rc: 650, nr: 40, rr: 100 },
+  { n0: 120, n1: 320, nc: 900, r0: 60, r1: 210, rc: 700, nr: 50, rr: 110 },
+  { n0: 150, n1: 400, nc: 1100, r0: 60, r1: 220, rc: 700, nr: 60, rr: 120 },
+  { n0: 190, n1: 500, nc: 1450, r0: 65, r1: 240, rc: 800, nr: 70, rr: 130 },
+  { n0: 220, n1: 600, nc: 1800, r0: 70, r1: 260, rc: 900, nr: 80, rr: 140 },
 ];
 
-/** 描く入れ物: 0 細かい針葉樹 / 1 細かい広葉樹 / 2 簡単な針葉樹 / 3 簡単な広葉樹 / 4 板 (針葉樹の林) / 5 板 (広葉樹の林) */
-export const BUCKETS = 6;
+/** 描く入れ物: 0 細かい針葉樹 / 1 細かい広葉樹 / 2 簡単な針葉樹 / 3 簡単な広葉樹 / 4 板 (針葉樹の林) / 5 板 (広葉樹の林) / 6 岩 */
+export const BUCKETS = 7;
 /** 1 つの描く物: x, y, z, 横の大きさ, 高さ, 向き, 色のばらつき, 種類 (木) / 広葉樹の割合 (板) */
 export const INST = 8;
 /** 1 つの木・板の三角形の数 (描画側の形と合わせる。検査で確かめる) */
-export const TRIS = [60, 52, 14, 26, 2, 2];
+export const TRIS = [60, 52, 14, 26, 2, 2, 20];
 
 /** 見えるか: 中心 (x, y, z)・半径 r の球 */
 export type VisibleFn = (x: number, y: number, z: number, r: number) => boolean;
@@ -53,9 +55,10 @@ export class ForestPicker {
   private kd: Float32Array = new Float32Array(8192);
   private ki: Int32Array = new Int32Array(8192);
   private kord: Int32Array = new Int32Array(8192);
+  private rd = new Float32Array(1024); private ri = new Int32Array(1024); private rord = new Int32Array(1024);
 
   constructor(readonly forest: Forest, readonly cap: ForestBudget = FOREST_BUDGET[FOREST_BUDGET.length - 1]) {
-    this.out = [cap.n0, cap.n0, cap.n1, cap.n1, cap.nc, cap.nc].map((n) => new Float32Array(n * INST));
+    this.out = [cap.n0, cap.n0, cap.n1, cap.n1, cap.nc, cap.nc, cap.nr].map((n) => new Float32Array(n * INST));
   }
 
   pick(cx: number, cz: number, b: ForestBudget, visible: VisibleFn, genMax = 24) {
@@ -126,6 +129,26 @@ export class ForestPicker {
       const grow = 1 - sstep(rc - 40, rc, kd[kord[q]]);
       const broad = d[o + 5];
       this.put(broad > 0.5 ? 5 : 4, d[o], d[o + 1], d[o + 2], d[o + 4] * grow, d[o + 3] * grow, d[o + 7], broad, d[o + 6]);
+    }
+    // 4) 岩: rr 以内、見えるもの、近い順に nr まで
+    const rr = b.rr, rr2 = rr * rr;
+    let q = 0;
+    for (let c = 0; c < this.chunks.length; c++) {
+      const ch = this.chunks[c], d = ch.rocks;
+      for (let k = 0; k < ch.nRocks; k++) {
+        const o = k * INST, dx = d[o] - cx, dz = d[o + 2] - cz, d2 = dx * dx + dz * dz;
+        if (d2 > rr2) continue;
+        const dist = Math.sqrt(d2);
+        if (dist > 40 && !visible(d[o], d[o + 1], d[o + 2], d[o + 3] + dist * 0.1)) continue;
+        if (q >= this.rd.length) { const n = this.rd.length * 2, a = new Float32Array(n); a.set(this.rd); this.rd = a; const i2 = new Int32Array(n); i2.set(this.ri); this.ri = i2; this.rord = new Int32Array(n); }
+        this.rd[q] = dist; this.ri[q] = c * 65536 + k; q++;
+      }
+    }
+    for (let k = 0; k < q; k++) this.rord[k] = k;
+    const rd = this.rd, rord = this.rord.subarray(0, q).sort((a, c) => rd[a] - rd[c]);
+    for (let k = 0; k < q && k < b.nr; k++) {
+      const id = this.ri[rord[k]], o = (id & 0xffff) * INST, d = this.chunks[id >>> 16].rocks;
+      this.put(6, d[o], d[o + 1], d[o + 2], d[o + 3], d[o + 4], d[o + 5], d[o + 6], 0);
     }
     return this.count;
   }

@@ -124,6 +124,11 @@ export function buildTreeGeometries() {
     m.t(a, b, c); m.t(a, c, d);
     push(m);
   }
+  { // 岩: 角ばった 正二十面体 (底は地面に埋まる)
+    const m = new Mesh();
+    m.blob('ico', 0, 0.4, 0, 0.55, 0.6, C(0x5f5a4d), C(0x9a937f), 5);
+    push(m);
+  }
   return { geos: out, tris };
 }
 
@@ -200,6 +205,7 @@ export class ForestScene {
           transformed.z += (sin(uWind * 1.1 + ph * 1.3) + 0.5 * sin(uWind * 2.3 + ph)) * 0.016 * hh;
         }`);
     };
+    const rockMat = new THREE.MeshLambertMaterial({ vertexColors: true });
     const cardMats = [false, true].map((b) => {
       const m = new THREE.MeshLambertMaterial({ map: clumpTexture(b), alphaTest: 0.45, side: THREE.DoubleSide });
       m.onBeforeCompile = (sh) => {
@@ -222,7 +228,7 @@ export class ForestScene {
     });
     for (let b = 0; b < BUCKETS; b++) {
       const cap = this.picker.out[b].length / INST;
-      const m = new THREE.InstancedMesh(geos[b], b < 4 ? treeMat : cardMats[b - 4], cap);
+      const m = new THREE.InstancedMesh(geos[b], b === 6 ? rockMat : b < 4 ? treeMat : cardMats[b - 4], cap);
       m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       m.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3), 3);
       m.instanceColor.setUsage(THREE.DynamicDrawUsage);
@@ -264,7 +270,7 @@ export class ForestScene {
   private fill(b: number) {
     const m = this.meshes[b], src = this.picker.out[b], n = this.picker.count[b];
     const mat = m.instanceMatrix.array as Float32Array, colr = m.instanceColor!.array as Float32Array, c = this.col;
-    const card = b >= 4;
+    const card = b === 4 || b === 5, rock = b === 6;
     for (let k = 0; k < n; k++) {
       const o = k * INST, x = src[o], y = src[o + 1] - (card ? 0.6 : 0), z = src[o + 2], s = src[o + 3], h = src[o + 4], r = src[o + 5], t = src[o + 6], kind = src[o + 7];
       const cs = Math.cos(r), sn = Math.sin(r), e = k * 16;
@@ -272,7 +278,8 @@ export class ForestScene {
       mat[e + 4] = 0; mat[e + 5] = h; mat[e + 6] = 0; mat[e + 7] = 0;
       mat[e + 8] = sn * s; mat[e + 9] = 0; mat[e + 10] = cs * s; mat[e + 11] = 0;
       mat[e + 12] = x; mat[e + 13] = y; mat[e + 14] = z; mat[e + 15] = 1;
-      if (card) {
+      if (rock) { const f = 0.8 + 0.4 * t; c.setRGB(f, f * 0.97, f * 0.92); }
+      else if (card) {
         // 板: 広葉樹の割合 (t) で 少し黄緑に、本数のばらつきで 明るさを少し
         const f = 0.9 + 0.08 * Math.sin(x * 0.37 + z * 0.21);
         c.setRGB(f * (0.92 + 0.12 * t), f, f * (0.95 - 0.08 * t));

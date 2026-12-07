@@ -55,6 +55,9 @@ export interface ForestChunk {
   /** 林のかたまり (中くらいの距離で 板 1 枚で描く)。CLUMP_STRIDE ずつ */
   clumps: Float32Array;
   nClumps: number;
+  /** 切土の法面の岩 (INST = x, y, z, 幅, 高さ, 向き, 色, 0 の並び) */
+  rocks: Float32Array;
+  nRocks: number;
 }
 
 /** 林のかたまり: まとまりを 4 × 4 に分けた区画 (約 25 m 角) ごとに 木をまとめる */
@@ -126,6 +129,13 @@ export function forestCover(x: number, z: number, h: number) {
   const top = 1 - 0.4 * sstep(170, TREELINE + 20, h);
   return alt * cover * top;
 }
+
+/** 林の種類のまとまり (0..1。大きいほど広葉樹の林)。遠景の森の色にも使う */
+export function forestStand(x: number, z: number) { return fbm(x / 120, z / 120, 41, 2); }
+
+/** 法面の岩の範囲 (舗装端から) [m] と 斜面の下限 */
+export const ROCK_EDGE = [2.8, 16] as const;
+export const ROCK_SLOPE = 0.45;
 
 export class Forest {
   private cache = new Map<number, ForestChunk>();
@@ -217,6 +227,19 @@ export class Forest {
     return { clear: worst, edge };
   }
 
+  /** PA・峠の駐車場のまわり 70 m は 木を減らして 視界を開く (1 = 開けていない) */
+  private openness(x: number, z: number) {
+    let f = 1;
+    for (const p of this.sites.pads) {
+      if (p.kind !== 'pa' && p.kind !== 'sa' && p.kind !== 'parking') continue;
+      const b = p.bbox;
+      if (x < b[0] - 70 || x > b[2] + 70 || z < b[1] - 70 || z > b[3] + 70) continue;
+      const d = padContains(p, x, z) ? 0 : polyEdgeDist(p.poly, x, z).d;
+      f = Math.min(f, 0.2 + 0.8 * sstep(10, 70, d));
+    }
+    return f;
+  }
+
   /** (x, z) に 木を立ててよいか (道路以外の条件)。i, j は 地形の格子の番号 */
   private groundOk(x: number, z: number) {
     const T = this.terrain, hf = T.hf;
@@ -255,7 +278,7 @@ export class Forest {
       if (x >= BOUNDS.x1 - 4 || z >= BOUNDS.z1 - 4) continue;
       const h = hf.sample(x, z);
       // 濃さ (標高・まだら) で間引く。稜線より上は 低木
-      const p = forestCover(x, z, h);
+      const p = forestCover(x, z, h) * this.openness(x, z);
       if (hash2(gi, gj, 3) >= p) continue;
       hf.gradient(x, z, g);
       if (Math.hypot(g.gx, g.gz) > MAX_SLOPE) continue;
@@ -281,9 +304,27 @@ export class Forest {
       if (rc.edge <= SOLID_EDGE && kind !== TreeKind.Shrub) solid.push(n);
       n++;
     }
+    // 切土の法面の岩: 道ばた (舗装端から 2.8〜16 m) の 急な斜面に ぽつぽつ。木と同じマスの乱数
+    const rk: number[] = [];
+    for (let b = 0; b < CHUNK_CELLS; b++) for (let a = 0; a < CHUNK_CELLS; a++) {
+      const gi = ci * CHUNK_CELLS + a, gj = cj * CHUNK_CELLS + b;
+      if (hash2(gi, gj, 24) >= 0.3) continue;
+      const x = BOUNDS.x0 + (gi + hash2(gi, gj, 21)) * TREE_CELL, z = BOUNDS.z0 + (gj + hash2(gi, gj, 22)) * TREE_CELL;
+      if (x >= BOUNDS.x1 - 4 || z >= BOUNDS.z1 - 4) continue;
+      hf.gradient(x, z, g);
+      const sl = Math.hypot(g.gx, g.gz);
+      if (sl < ROCK_SLOPE || sl > 1.6) continue;
+      const k = Math.round((z - hf.z0) / hf.step) * hf.nx + Math.round((x - hf.x0) / hf.step);
+      if (this.terrain.kind[k] !== Ground.Grass && this.terrain.kind[k] !== Ground.Rock) continue;
+      const rc = this.roadClearance(x, z);
+      if (rc.edge < ROCK_EDGE[0] || rc.edge > ROCK_EDGE[1]) continue;
+      const r5 = hash2(gi, gj, 25), sz = 0.5 + 1.3 * r5 * r5;
+      const y = Math.min(hf.sample(x, z), hf.sample(x + 0.8, z), hf.sample(x - 0.8, z), hf.sample(x, z + 0.8), hf.sample(x, z - 0.8)) - 0.12 * sz;
+      rk.push(x, y, z, sz * (1 + 0.3 * hash2(gi, gj, 26)), sz * (0.55 + 0.35 * hash2(gi, gj, 27)), hash2(gi, gj, 28) * Math.PI * 2, hash2(gi, gj, 29), 0);
+    }
     const data = new Float32Array(tmp), clumps = buildClumps(ci, cj, data, n);
     this.built++;
     this.buildMs += (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
-    return { ci, cj, n, data, solid: Uint16Array.from(solid), clumps, nClumps: clumps.length / CLUMP_STRIDE };
+    return { ci, cj, n, data, solid: Uint16Array.from(solid), clumps, nClumps: clumps.length / CLUMP_STRIDE, rocks: new Float32Array(rk), nRocks: rk.length / 8 };
   }
 }

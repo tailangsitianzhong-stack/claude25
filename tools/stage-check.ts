@@ -24,7 +24,7 @@ import { railFrame, railHeadY } from '../src/stage/town/rail-profile';
 import { CAR_SPECS, validateCarSpecs } from '../src/stage/town/car-types';
 import { buildCarGeometry, buildTrailerGeometry, buildWheelGeometry } from '../src/stage/town/car-model';
 import { buildParking, ParkedIndex, type ParkedCar } from '../src/stage/town/parking';
-import { Forest, STRIDE, ROAD_CLEAR, RAIL_CLEAR, PORTAL_CLEAR, MAX_SLOPE, HAIRPIN_R, HAIRPIN_CLEAR, SOLID_EDGE, TRUNK_HALF } from '../src/stage/town/forest';
+import { Forest, forestCover, ROCK_EDGE, ROCK_SLOPE, STRIDE, ROAD_CLEAR, RAIL_CLEAR, PORTAL_CLEAR, MAX_SLOPE, HAIRPIN_R, HAIRPIN_CLEAR, SOLID_EDGE, TRUNK_HALF } from '../src/stage/town/forest';
 import { Ground } from '../src/stage/terrain';
 import { ForestPicker, FOREST_BUDGET, TRIS, INST } from '../src/stage/town/forest-lod';
 import { buildTreeGeometries } from '../src/stage/town/forest-scene';
@@ -1085,7 +1085,7 @@ for (const LAT of [0.7, 0.9]) {
 {
   const net = st.net, T = st.terrain;
   const { tris: geoTris } = buildTreeGeometries();
-  check('山の木: 形の三角形 (細かい針葉樹・広葉樹 / 簡単な針葉樹・広葉樹 / 林の板 × 2) が見積りどおり', geoTris.every((t, b) => t === TRIS[b]), geoTris.join(' / '));
+  check('山の木: 形の三角形 (細かい針葉樹・広葉樹 / 簡単な針葉樹・広葉樹 / 林の板 × 2 / 岩) が見積りどおり', geoTris.every((t, b) => t === TRIS[b]), geoTris.join(' / '));
   const rows: string[] = [], bad: string[] = [];
   let worstMs = 0;
   for (const [id, s0] of [['wtouge', 2500], ['wtouge', 1200], ['etouge', 1800], ['wtouge', 3600]] as const) {
@@ -1101,7 +1101,7 @@ for (const LAT of [0.7, 0.9]) {
       const t0 = performance.now(); for (let k = 0; k < 5; k++) pk.pick(cx + k, cz, b, vis); const ms = (performance.now() - t0) / 5;
       worstMs = Math.max(worstMs, ms);
       const c = pk.count, tri = pk.triangles(), calls = [...c].filter((v) => v > 0).length;
-      if (c[0] + c[1] > b.n0 || c[2] + c[3] > b.n1 || c[4] + c[5] > b.nc || calls > 6) bad.push(`${id}@${s0} 画質${t} 上限超え`);
+      if (c[0] + c[1] > b.n0 || c[2] + c[3] > b.n1 || c[4] + c[5] > b.nc || calls > 7) bad.push(`${id}@${s0} 画質${t} 上限超え`);
       if (t === 3 && tri > 20000) bad.push(`${id}@${s0} 中 ${tri} 三角形`);
       if (t === 3) rows.push(`${id} s=${s0}: 細かい ${c[0] + c[1]}・簡単 ${c[2] + c[3]}・板 ${c[4] + c[5]} = ${(tri / 1e4).toFixed(2)} 万三角形 (${ms.toFixed(2)} ms)`);
       // 50 m 以内の木は 後ろでも描く (ミラー・振り向き)
@@ -1116,8 +1116,42 @@ for (const LAT of [0.7, 0.9]) {
   // まだ作っていない所へ来た 1 回目: まとまりを作るのは 1 回 24 個まで (引っかかりを抑える)
   const F4 = new Forest(net, T, st.sites), pk4 = new ForestPicker(F4);
   const g0 = performance.now(); pk4.pick(-1754, -307, FOREST_BUDGET[3], () => true); const firstMs = performance.now() - g0;
-  check('山の木: 描画の選び方 (峠 4 か所 × 画質 6 段): 上限を超えず 描画命令 6 以内、中で 2 万三角形以内、50 m 以内は後ろも描く', bad.length === 0 && worstMs < 3 && F4.built <= 24,
+  check('山の木: 描画の選び方 (峠 4 か所 × 画質 6 段): 上限を超えず 描画命令 7 以内、中で 2 万三角形以内、50 m 以内は後ろも描く', bad.length === 0 && worstMs < 3 && F4.built <= 24,
     (bad.length ? bad.join(', ') + ' / ' : '') + rows.join(' / ') + ` / 選び直し 最大 ${worstMs.toFixed(2)} ms、初めての場所 ${firstMs.toFixed(1)} ms (まとまり ${F4.built} 個)`);
+}
+
+// ---- 山の木 (T4: 法面の岩・開けた視界) ----
+{
+  const net = st.net, T = st.terrain, hf = T.hf, F = new Forest(net, T, st.sites);
+  let nR = 0, minE = 99, maxE = 0, bad = 0, minSl = 9;
+  const gr = { gx: 0, gz: 0 };
+  for (let j = 0; j < F.ncj; j++) for (let i = 0; i < F.nci; i++) {
+    const c = F.chunk(i, j);
+    for (let k = 0; k < c.nRocks; k++) {
+      const x = c.rocks[k * INST], z = c.rocks[k * INST + 2];
+      nR++;
+      const e = F.roadClearance(x, z).edge; minE = Math.min(minE, e); maxE = Math.max(maxE, e);
+      const q = net.query(x, z, 2.5); if (q && !(q.road.struct[q.i] === 1)) bad++;
+      hf.gradient(x, z, gr); minSl = Math.min(minSl, Math.hypot(gr.gx, gr.gz));
+    }
+  }
+  check('山の木: 岩は 切土・盛土の斜面 (勾配 0.45 以上) の 道の端から 2.8〜16 m にだけ、舗装・路肩にのらない', nR > 150 && bad === 0 && minE >= ROCK_EDGE[0] - 1e-6 && maxE <= ROCK_EDGE[1] + 1e-6 && minSl >= ROCK_SLOPE - 1e-3,
+    `${nR} 個、道の端から ${minE.toFixed(1)}〜${maxE.toFixed(1)} m、最小の勾配 ${minSl.toFixed(2)}`);
+  // PA・峠の駐車場のまわりは 木を減らす: 立てる確からしさの合計に対する 実際の本数 (8〜50 m の輪 / 100〜160 m の輪)
+  let inA = 0, inE = 0, outA = 0, outE = 0, npad = 0;
+  for (const p of st.sites.pads) {
+    if (p.kind !== 'pa' && p.kind !== 'sa' && p.kind !== 'parking') continue;
+    const cx = (p.bbox[0] + p.bbox[2]) / 2, cz = (p.bbox[1] + p.bbox[3]) / 2, R0 = Math.hypot(p.bbox[2] - p.bbox[0], p.bbox[3] - p.bbox[1]) / 2;
+    if (forestCover(cx, cz, hf.sample(cx, cz)) < 0.2) continue;
+    npad++;
+    for (let z = cz - R0 - 170; z < cz + R0 + 170; z += 9) for (let x = cx - R0 - 170; x < cx + R0 + 170; x += 9) {
+      const d = Math.hypot(x - cx, z - cz) - R0, e = forestCover(x, z, hf.sample(x, z));
+      if (d >= 8 && d <= 50) inE += e; else if (d >= 100 && d <= 160) outE += e; else continue;
+    }
+    F.chunksNear(cx, cz, R0 + 170, (c) => { for (let k = 0; k < c.n; k++) { const d = Math.hypot(c.data[k * STRIDE] - cx, c.data[k * STRIDE + 2] - cz) - R0; if (d >= 8 && d <= 50) inA++; else if (d >= 100 && d <= 160) outA++; } });
+  }
+  const rIn = inA / Math.max(1, inE), rOut = outA / Math.max(1, outE);
+  check('山の木: PA・峠の駐車場のまわり (8〜50 m) は 木が減って 視界が開く', npad >= 2 && rIn < rOut * 0.8, `${npad} か所、木の立つ割合 近く ${(rIn * 100).toFixed(0)}% ・ 遠く (100〜160 m) ${(rOut * 100).toFixed(0)}%`);
 }
 
 console.log(failed ? `\n${failed} 件失敗` : '\nすべてOK');
