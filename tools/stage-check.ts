@@ -8,7 +8,7 @@
  */
 import { Car } from '../src/car';
 import { SECTIONS, sectionWidth, SCALE, type RoadType } from '../src/stage/scale';
-import { maxGrade, minRadius, segProject, type P2 } from '../src/stage/geom';
+import { maxGrade, minRadius, mulberry32, segProject, type P2 } from '../src/stage/geom';
 import { LEVEL_SEP, type Road } from '../src/stage/roads';
 import { TownStage } from '../src/stage/town/index';
 import { newGround } from '../src/stage/stage';
@@ -35,7 +35,8 @@ import { FarmScene } from '../src/stage/town/farm-scene';
 import * as THREE from 'three';
 import { createCity } from '../src/stage/city/index';
 import { cityNatural, CITY_CONST } from '../src/stage/city/def';
-import { cityDistrict } from '../src/stage/city/blocks';
+import { cityDistrict, CITY_DISTRICT } from '../src/stage/city/blocks';
+import { NearInstances } from '../src/stage/town/near-instances';
 import { towerParts } from '../src/stage/town/tower';
 import { BBuf, addBuilding, addTower } from '../src/stage/town/townscape';
 import { BOLLARD, mallAtria } from '../src/stage/town/extras';
@@ -1995,6 +1996,59 @@ driveAll(city, '瑞都: ');
   const inTunnel = tunnels.length >= 6 && st.gates.length === 3 && city.gates.length === 3;
   check('マップ移動 (C1): 出入口が対になり、近づくと移動ゾーンに入り (暗転の 1 秒は 300 km/h でも壁に当たらない)、着いた所から外へ走り出せる',
     bad.length === 0 && lines.length >= 6 && inTunnel, `${lines.join(' / ')}、トンネルの中 ${tunnels.length} / 6${bad.length ? '、' + bad.join(' / ') : ''}`);
+}
+
+// ---- C8: 夜に光る看板 ----
+{
+  const C = city, ex = C.extras, B = C.town.buildings.filter((b) => !b.tower && !b.mall), hf = C.terrain.hf, P = C.layout.promenades ?? [];
+  let overRoad = 0, low = 0, inBld = 0, roofBad = 0, arcadeHit = 0, outside = 0, tris = 0;
+  const kinds = { v: 0, h: 0, roof: 0, blink: 0 };
+  for (const n of ex.neon) {
+    const ax = n.nz, az = -n.nx;
+    // 板の左右の端・中心が 車道の上にない (歩道か 歩行者天国の上)
+    for (const t of [-0.5, 0, 0.5]) { const q = C.net.query(n.x + ax * n.w * t, n.z + az * n.w * t, 0); if (q && q.edge < -0.2 && !P.some((p) => Math.abs(n.z - p.z) < p.w / 2 + 2 && n.x > p.x0 && n.x < p.x1)) overRoad++; }
+    const g = hf.sample(n.x, n.z), bot = n.y - n.h / 2;
+    if (n.post > 0) {
+      kinds.roof++;
+      const b = B.find((b) => n.x > b.x0 && n.x < b.x1 && n.z > b.z0 && n.z < b.z1);
+      if (!b || bot < b.y1 + 0.5) roofBad++;
+    } else {
+      kinds[n.kind]++;
+      if (bot < g + 2.9) low++;
+      if (B.some((b) => n.x > b.x0 + 0.05 && n.x < b.x1 - 0.05 && n.z > b.z0 + 0.05 && n.z < b.z1 - 0.05 && bot < b.y1)) inBld++;
+      for (const a of ex.arcades) if (n.x > a.x0 && n.x < a.x1 && n.z > a.z0 && n.z < a.z1 && n.y + n.h / 2 > a.y - 0.3) arcadeHit++;
+    }
+    if (n.blink) kinds.blink++;
+    const SC = CITY_DISTRICT.SHOP_C;               // 商業地 (中心の建物の 看板は 半径の少し外まで)
+    if (Math.hypot(n.x - SC[0], n.z - SC[1]) > CITY_DISTRICT.SHOP_R + 40 && !P.some((p) => n.x > p.x0 - 30 && n.x < p.x1 + 30 && Math.abs(n.z - p.z) < 40)) outside++;
+    tris += (n.both ? 4 : 2) + (n.back > 0 ? 12 : 0) + (n.toWall ? 24 : 0) + (n.post > 0 ? 24 : 0);
+  }
+  check(`夜の看板 (C8): 商業地と 歩行者天国に ${ex.neon.length} 枚 (縦 ${kinds.v}・横 ${kinds.h}・屋上 ${kinds.roof}、点滅 ${kinds.blink})。車道の上・建物の中に出ず、歩道の上は 2.9 m 以上、アーケードの屋根より下、屋上の広告塔は 屋上の上。描画命令 3 回 (点灯・点滅・箱)`,
+    ex.neon.length > 150 && kinds.v > 40 && kinds.h > 60 && kinds.roof > 10 && overRoad === 0 && low === 0 && inBld === 0 && roofBad === 0 && arcadeHit === 0 && outside === 0 && tris < 20000 && st.extras.neon.length === 0,
+    `車道の上 ${overRoad}・低すぎ ${low}・建物の中 ${inBld}・屋上の外 ${roofBad}・アーケード ${arcadeHit}・地区の外 ${outside}、三角形 ${tris} (2 万まで)、潮見 ${st.extras.neon.length} 枚`);
+}
+
+// ---- C8: 近くだけ描くインスタンス ----
+{
+  const rnd = mulberry32(31), N = 3000, im = new THREE.InstancedMesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial(), N);
+  im.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(N * 3), 3);
+  const m4 = new THREE.Matrix4(), pts: [number, number][] = [];
+  for (let i = 0; i < N; i++) { const x = (rnd() - 0.5) * 4000, z = (rnd() - 0.5) * 4000; pts.push([x, z]); im.setMatrixAt(i, m4.makeTranslation(x, 1, z)); im.instanceColor.setXYZ(i, i / N, 0, 0); }
+  const ni = new NearInstances(20); ni.add(im, 2); ni.setRadius(300);
+  const errs: string[] = [];
+  for (const [cx, cz] of [[0, 0], [1500, -800], [-1900, 1900], [5, 12]]) {
+    ni.update(cx, cz);
+    const want = pts.filter(([x, z]) => Math.hypot(x - cx, z - cz) <= 600).length;
+    let bad = 0;
+    for (let k = 0; k < im.count; k++) {
+      im.getMatrixAt(k, m4); const x = m4.elements[12], z = m4.elements[14], i = Math.round(im.instanceColor.getX(k) * N);
+      if (Math.hypot(x - cx, z - cz) > 600 + 1e-3 || Math.abs(pts[i][0] - x) > 1e-2 || Math.abs(pts[i][1] - z) > 1e-2) bad++;
+    }
+    if (im.count !== want || bad) errs.push(`(${cx},${cz}) ${im.count}/${want} 本 ずれ ${bad}`);
+  }
+  const moved = (ni.update(10, 15), im.count);   // 20 m 未満の移動では 詰め直さない
+  check('近くだけ描くインスタンス (C8): 半径 × k の内側を すべて、色と位置を対にして描き、20 m 未満の移動では 詰め直さない',
+    errs.length === 0 && moved === pts.filter(([x, z]) => Math.hypot(x - 5, z - 12) <= 600).length, errs.join(' / ') || `${N} 本で 4 か所 OK`);
 }
 
 console.log(failed ? `\n${failed} 件失敗` : '\nすべてOK');

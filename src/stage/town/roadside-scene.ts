@@ -10,6 +10,7 @@ import { SCALE } from '../scale';
 import { sstep, type P2 } from '../geom';
 import { padAt, padH, type Pad } from './sites';
 import { Buf } from './buf';
+import { NearInstances } from './near-instances';
 import { buildSignAtlas, type SignAtlas } from './signs';
 import type { Board } from './roadside';
 import type { Road } from '../roads';
@@ -48,6 +49,9 @@ export class RoadsideScene {
   private foamMat: THREE.MeshBasicMaterial | null = null;
   private night = 0;
   private tunnelRuns: { r: Road; sA: number; sB: number }[] = [];
+  /** 地図全体のインスタンスのうち 近くだけ描く (C8) */
+  private near = new NearInstances();
+  private toCull: [THREE.InstancedMesh, number][] = [];
   private m = new THREE.Matrix4(); private q = new THREE.Quaternion(); private e = new THREE.Euler(); private v = new THREE.Vector3(); private sc = new THREE.Vector3(1, 1, 1);
 
   constructor(private stage: TownStage, aniso: number, private sink: (x: number, z: number) => ChunkSink) {
@@ -80,6 +84,7 @@ export class RoadsideScene {
     this.buildPort();
     this.buildLighthouse();
     this.buildFoam();
+    for (const [m, k] of this.toCull) this.near.add(m, k);
   }
 
   // ------------------------------------------------------------------ バッファの振り分け
@@ -355,10 +360,12 @@ export class RoadsideScene {
     this.m.compose(this.v.set(x, y, z), this.q, this.sc.set(sx, sy, sz));
     return this.m;
   }
-  private instanced(geo: THREE.BufferGeometry, mat: THREE.Material, n: number, shadow = false) {
+  /** cull: カメラの近く (基準の半径 × cull) だけ描く。0 = いつも全部 (動かすもの) */
+  private instanced(geo: THREE.BufferGeometry, mat: THREE.Material, n: number, shadow = false, cull = 1) {
     const mesh = new THREE.InstancedMesh(geo, mat, Math.max(1, n));
     mesh.count = n; mesh.frustumCulled = false; mesh.castShadow = shadow; mesh.receiveShadow = false;
     this.group.add(mesh);
+    if (cull > 0) this.toCull.push([mesh, cull]);
     return mesh;
   }
 
@@ -403,7 +410,7 @@ export class RoadsideScene {
       const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
       const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.7, metalness: 0.2 });
       const geo = new THREE.BoxGeometry(2.44, 2.59, 12.19).translate(0, 1.295, 0);
-      const mesh = this.instanced(geo, mat, rs.containers.length, true);
+      const mesh = this.instanced(geo, mat, rs.containers.length, true, 2.5);
       mesh.receiveShadow = true;
       const col2 = new THREE.Color();
       rs.containers.forEach((ct, k) => { mesh.setMatrixAt(k, this.place(ct.x, ct.y, ct.z, ct.rot)); mesh.setColorAt(k, col2.setHex(ct.color)); });
@@ -437,7 +444,7 @@ export class RoadsideScene {
       top.box([0, 0, -2.2], 0, 1, 2.0, 1.35, 3.4, 3.55, DK);
       const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.05 });
       const n = rs.boats.length;
-      const mh = this.instanced(hull.geometry(), mat, n, true), mt = this.instanced(top.geometry(), mat, n, true);
+      const mh = this.instanced(hull.geometry(), mat, n, true, 0), mt = this.instanced(top.geometry(), mat, n, true, 0);
       const c2 = new THREE.Color();
       const items = rs.boats.map((b) => ({ x: b.x, z: b.z, rot: b.rot, s: b.len / 12 }));
       rs.boats.forEach((b, k) => mh.setColorAt(k, c2.setHex(b.color)));
@@ -454,7 +461,7 @@ export class RoadsideScene {
         legs.push(g);
       }
       const geo = mergeGeometries(legs)!;
-      const mesh = this.instanced(geo, new THREE.MeshStandardMaterial({ color: 0xa9a69d, roughness: 0.95 }), rs.tetrapods.length);
+      const mesh = this.instanced(geo, new THREE.MeshStandardMaterial({ color: 0xa9a69d, roughness: 0.95 }), rs.tetrapods.length, false, 2);
       mesh.receiveShadow = true;
       rs.tetrapods.forEach((t, k) => {
         this.q.setFromEuler(this.e.set(t.rx, t.ry, t.rz));
@@ -564,7 +571,10 @@ export class RoadsideScene {
   }
   setEnvMap(env: THREE.Texture | null) { this.mirrorMat.envMap = env; this.mirrorMat.needsUpdate = true; }
 
-  update(now: number) {
+  /** 小物を描く半径の基準 (画質の 細部の距離) */
+  setRadius(r: number) { this.near.setRadius(r); }
+  update(now: number, cam?: THREE.Vector3) {
+    if (cam) this.near.update(cam.x, cam.z);
     const t = now / 1000;
     this.beams.rotation.y = -t * (Math.PI * 2 / 12);
     for (const h of this.harbor) {
@@ -577,7 +587,7 @@ export class RoadsideScene {
     if (this.foamMat?.map) this.foamMat.map.offset.set(t * 0.01, 0.12 * Math.sin(t * 0.9));
   }
 
-  stats() { return { delineators: this.stage.roadside.delineators.length, boards: this.stage.roadside.boards.length, atlasKeys: this.atlas.uv.size }; }
+  stats() { return { near: this.near.stats(), delineators: this.stage.roadside.delineators.length, boards: this.stage.roadside.boards.length, atlasKeys: this.atlas.uv.size }; }
 }
 
 /** ジオメトリに頂点色を付ける (結合用) */

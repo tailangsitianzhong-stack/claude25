@@ -436,6 +436,7 @@ export class CarBody {
   private fogLamp: THREE.MeshStandardMaterial;
   private hlBack: THREE.MeshStandardMaterial;
   private tailLamp: THREE.MeshStandardMaterial;
+  private frontParts: THREE.Mesh[] = [];
 
   constructor() {
     const B = new Batcher();
@@ -850,6 +851,13 @@ export class CarBody {
     B.add(extrudeZY([[2.18, 1.148], [2.42, 1.151], [2.43, 1.156], [2.2, 1.153]], -0.2, 0.2), this.tailLamp);   // ハイマウントストップ
 
     B.build(this.group);
+    // 車内視点では見えない 前端 (ライト・グリル。ボンネットの線より下) — 車内では隠す (C8: 描画命令 約 9 回)
+    for (const m of this.group.children) {
+      if (!(m instanceof THREE.Mesh)) continue;
+      m.geometry.computeBoundingBox();
+      const bb = m.geometry.boundingBox!;
+      if ((bb.min.z + bb.max.z) / 2 < Z_FRONT + 0.3) this.frontParts.push(m);
+    }
 
     // ---------------- ホイール ----------------
     const wheel = this.buildWheel();
@@ -932,6 +940,9 @@ export class CarBody {
   }
 
   /** ライト: head=前照灯/尾灯 点灯, brake=ブレーキ 0..1 */
+  /** 車内視点: 運転席から見えない部品を描かない */
+  setCockpitView(v: boolean) { for (const m of this.frontParts) m.visible = !v; }
+
   setLights(head: boolean, brake: number) {
     this.headLamp.emissiveIntensity = head ? 1.5 : 0;     // リフレクター
     this.hlBack.emissiveIntensity = head ? 0.7 : 0;      // 奥の反射面はほんのり

@@ -17,6 +17,7 @@ import { CAR_SPECS } from '../town/car-types';
 import { SCALE } from '../scale';
 import { cityNatural } from './def';
 import { addStationBuildings } from './rail';
+import { cityDistrict } from './blocks';
 
 /** モールの配置 */
 export const MALL = {
@@ -201,5 +202,54 @@ export function buildCityExtras(st: TownStage): Extras {
     for (let x = bx0 + 30; x < bx1 - 10; x += 50) for (const z of [bz0 + 13.25, bz1 - 13.25]) T.lamps.push({ x, z, y: roofY, dx: 1, dz: 0, base: roofY });
   }
   addStationBuildings(st, ex);
+  addNeon(st, ex);
   return ex;
+}
+
+/**
+ * 夜に光る看板 (C8)。商業地 (第 2 スクランブルのまわり) と 歩行者天国の 店のビルに:
+ *  通りに面した面の 店先の帯 (横長)、突き出し看板 (縦長・両面)、6 階以上の一部は 屋上の広告塔。
+ * 面が 道路か 歩行者天国に面しているかは 面の 6 m 外で調べる
+ */
+function addNeon(st: TownStage, ex: Extras) {
+  const hf = st.terrain.hf, net = st.net, rnd = mulberry32(8080);
+  const proms = st.layout.promenades ?? [];
+  const onProm = (x: number, z: number) => proms.find((p) => x > p.x0 && x < p.x1 && Math.abs(z - p.z) < p.w / 2);
+  const ri = (n: number) => Math.floor(rnd() * n);
+  for (const b of st.town.buildings) {
+    if (!b.shop || b.tower || b.mall) continue;
+    const cx = (b.x0 + b.x1) / 2, cz = (b.z0 + b.z1) / 2;
+    const faces = [
+      { mx: cx, mz: b.z0, nx: 0, nz: -1, len: b.x1 - b.x0 }, { mx: b.x1, mz: cz, nx: 1, nz: 0, len: b.z1 - b.z0 },
+      { mx: cx, mz: b.z1, nx: 0, nz: 1, len: b.x1 - b.x0 }, { mx: b.x0, mz: cz, nx: -1, nz: 0, len: b.z1 - b.z0 },
+    ];
+    let roofDone = false;
+    for (const f of faces) {
+      const px = f.mx + f.nx * 6, pz = f.mz + f.nz * 6, prom = onProm(px, pz);
+      const street = !prom && cityDistrict(cx, cz) === 'shop' && net.query(px, pz, 4) !== null;
+      if ((!prom && !street) || f.len < 7) continue;
+      const ax = -f.nz, az = f.nx;                                  // 面に沿う向き
+      const g = hf.sample(f.mx, f.mz), top = b.y0 + 0.3 + b.fh;    // 店の階の上
+      const fy = Math.max(g + 3.2, top + 0.15);
+      // 店先の帯
+      if (prom || rnd() < 0.6) {
+        const w = Math.min(f.len - 1.6, prom ? 6.5 : 9), h = Math.min(Math.max(w / 4.4, 0.9), 2);
+        ex.neon.push({ kind: 'h', x: f.mx + f.nx * 0.18, y: fy + h / 2, z: f.mz + f.nz * 0.18, nx: f.nx, nz: f.nz, w, h, design: ri(16), both: false, back: 0.3, post: 0, blink: false });
+      }
+      // 突き出し看板 (面の端寄り。面に直角に 両面)
+      if (rnd() < (prom ? 0.75 : 0.55)) {
+        const side = rnd() < 0.5 ? -1 : 1, along = side * (f.len / 2 - 1.0);
+        const w = prom ? 1.0 : 1.5, out = w / 2 + 0.35;
+        const cap = prom?.arcade ? g + 8.4 : b.y1 - 0.6;
+        const y0 = fy + 1.6, h = Math.min(prom ? 3.2 + rnd() * 2.4 : Math.min(b.floors * b.fh * 0.55, 15), cap - y0);
+        if (h > 2) ex.neon.push({ kind: 'v', x: f.mx + ax * along + f.nx * out, y: y0 + h / 2, z: f.mz + az * along + f.nz * out, nx: ax, nz: az, w, h, design: ri(8), both: true, back: 0.22, post: 0, blink: rnd() < 0.15, toWall: [-f.nx, -f.nz] });
+      }
+      // 屋上の広告塔 (道路側の 1 面だけ)
+      if (street && !roofDone && b.floors >= 6 && f.len >= 14 && rnd() < 0.35) {
+        roofDone = true;
+        const w = Math.min(f.len * 0.7, 16), h = w * 0.27, post = 1.6;
+        ex.neon.push({ kind: 'h', x: f.mx - f.nx * 2.5, y: b.y1 + post + h / 2, z: f.mz - f.nz * 2.5, nx: f.nx, nz: f.nz, w, h, design: ri(16), both: false, back: 0.5, post, blink: rnd() < 0.2 });
+      }
+    }
+  }
 }

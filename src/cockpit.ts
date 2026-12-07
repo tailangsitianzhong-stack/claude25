@@ -121,6 +121,30 @@ class Batcher {
   }
 }
 
+/** グループの直下の (子を持たない) メッシュを 材質ごとに 1 つへまとめる。位置・向きは 焼き込む */
+function mergeChildren(g: THREE.Group) {
+  const by = new Map<THREE.Material, { geos: THREE.BufferGeometry[]; shadow: boolean; order: number }>();
+  for (const o of [...g.children]) {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh || m.children.length || Array.isArray(m.material)) continue;
+    m.updateMatrix();
+    const geo = (m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone()).applyMatrix4(m.matrix);
+    if (!geo.getAttribute('uv')) geo.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(geo.getAttribute('position').count * 2), 2));
+    for (const k of Object.keys(geo.attributes)) if (!['position', 'normal', 'uv'].includes(k)) geo.deleteAttribute(k);
+    geo.clearGroups();
+    const e = by.get(m.material) ?? { geos: [], shadow: false, order: m.renderOrder };
+    e.geos.push(geo); e.shadow ||= m.castShadow; by.set(m.material, e);
+    g.remove(m);
+  }
+  for (const [mat, e] of by) {
+    const merged = mergeGeometries(e.geos, false);
+    if (!merged) continue;
+    const mesh = new THREE.Mesh(merged, mat);
+    mesh.castShadow = e.shadow; mesh.receiveShadow = true; mesh.renderOrder = e.order;
+    g.add(mesh);
+  }
+}
+
 /** 2関節 IK: 根元 S → 先端 T。pole の方向へ関節を曲げる */
 function solveIK(S: THREE.Vector3, T: THREE.Vector3, L1: number, L2: number, pole: THREE.Vector3, outJoint: THREE.Vector3, outEnd: THREE.Vector3) {
   const d = T.clone().sub(S);
@@ -585,6 +609,8 @@ export class Cockpit {
     }
 
     B.build(this.group);
+    // 一緒に動く部品 (手・ハンドル・頭) は 材質ごとに 1 つのメッシュへ (C8: 描画命令 約 40 回減)
+    for (const g of [this.hand.L, this.hand.R, this.wheelSpin, this.head, this.shifter]) mergeChildren(g);
     this.drawInfo(['FREE DRIVE', ''], true);
   }
 

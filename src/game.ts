@@ -125,6 +125,7 @@ function setView(v: View) {
   view = v;
   if (v === 'chase') { world.scene.add(camera); chaseYaw = car.heading; } else { chassis.add(camera); camera.rotation.set(0, 0, 0); }
   cockpit.head.visible = v === 'chase';
+  body.setCockpitView(v === 'cockpit');
   audio.setView(v === 'cockpit');
   resize();
 }
@@ -203,7 +204,9 @@ function updateMirrorCamera() {
     l = Math.min(l, p.x * k); r = Math.max(r, p.x * k); b = Math.min(b, p.y * k); t = Math.max(t, p.y * k);
   }
   const cx = (l + r) / 2, cy = (b + t) / 2, hw = ((r - l) / 2) * WIDEN, hh = ((t - b) / 2) * WIDEN;
-  mirrorCam.projectionMatrix.makePerspective(cx - hw, cx + hw, cy + hh, cy - hh, near, 900);
+  // 遠くは 画質の描画距離の半分まで (小さな鏡に 遠景は ほとんど映らない。C8: 低画質の負担を減らす)
+  const far = tier ? Math.min(900, Math.max(300, tier.drawDist * 0.5)) : 900;
+  mirrorCam.projectionMatrix.makePerspective(cx - hw, cx + hw, cy + hh, cy - hh, near, far);
   mirrorCam.projectionMatrixInverse.copy(mirrorCam.projectionMatrix).invert();
 }
 
@@ -687,6 +690,7 @@ car.assist = ASSIST_VALUE[settings.assist];
 car.driftAssist = DRIFT_ASSIST_VALUE[settings.assist];
 applyTod();
 cockpit.head.visible = false;
+body.setCockpitView(true);
 const firstArrive = arriveAt;
 resetCar();
 if (firstArrive) { arriveAt = firstArrive; waitDeparture(); }   // resetCar で使った到着を 出発の時にもう一度
@@ -702,7 +706,7 @@ QualityManager.calibrate().then((hz) => {
 
 // デバッグ/テスト用
 (window as unknown as { __game: unknown }).__game = { car, audio, drift, track, stage, scenery, world, settings, quality, input, cockpit, body, camera, setView, renderer, get state() { return state; },
-  setDebugCam: (c: number[] | null) => { debugCam = c; if (!c) setView(view); },
+  setDebugCam: (c: number[] | null) => { debugCam = c; if (!c) setView(view); else body.setCockpitView(false); },
   place: (x: number, z: number, heading: number, y: number) => { car.reset(x, z, heading); stage.setLevel?.(y); snapGround(); },
   get touge() { return touge; }, traffic: town?.traffic,
   launch: (v: number) => car.launch(v), get travelling() { return travelling; }, arrival, arriveGate };

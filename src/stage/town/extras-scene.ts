@@ -9,7 +9,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { makeCanvas, mulberry32 } from '../../textures';
 import { CAR_SPECS } from './car-types';
-import { BOLLARD, type Extras, type Sign, type StaticCar } from './extras';
+import { BOLLARD, type Extras, type Neon, type Sign, type StaticCar } from './extras';
 
 /** traffic-scene に渡す 止まっている車 (路上駐車と同じ形) */
 export interface LotCarDraw {
@@ -69,12 +69,89 @@ function signTexture(s: { text: string; sub: string; color: string }, w: number,
   return t;
 }
 
+/**
+ * ネオンの絵 (2048×1024)。縦 8 種 = 左上 128×512 ずつ、横 16 種 = 512×128 ずつ (右上 2×4 と 下半分 4×4 の うち 16)。
+ * 暗い地に光る文字・枠、または 白地の 行灯看板
+ */
+const NEON_V: [string, string][] = [['カラオケ', '#ff3fa4'], ['ラーメン', '#ffb000'], ['居酒屋', '#ff4b2b'], ['焼肉', '#ff6a00'], ['喫茶', '#58e0ff'], ['ホテル', '#b06bff'], ['麻雀', '#43ff7a'], ['書店', '#ffe14d']];
+const NEON_H: [string, string, boolean][] = [
+  ['BAR', '#ff3fa4', false], ['CAFE', '#58e0ff', false], ['GAME', '#43ff7a', false], ['寿司', '#ff4b2b', true], ['KARAOKE', '#ff3fa4', false], ['24H', '#ffe14d', false],
+  ['ドラッグ', '#1aa34a', true], ['ラーメン', '#ffb000', false], ['シューズ', '#2f6bd8', true], ['時計 宝飾', '#ffd24d', false], ['PIZZA', '#ff6a00', false], ['映画館', '#b06bff', false],
+  ['洋服', '#d81b60', true], ['BOOKS', '#ffe14d', false], ['SALE', '#ff2a2a', true], ['ホテル', '#b06bff', false],
+];
+const NA_W = 2048, NA_H = 1024;
+/** 横の絵 i の 左上 (px) */
+const hTile = (i: number): [number, number] => i < 8 ? [1024 + (i % 2) * 512, Math.floor(i / 2) * 128] : [((i - 8) % 4) * 512, 512 + Math.floor((i - 8) / 4) * 128];
+function neonAtlas(aniso: number) {
+  const { c, ctx: g } = makeCanvas(NA_W, NA_H);
+  g.fillStyle = '#101216'; g.fillRect(0, 0, NA_W, NA_H);
+  const glow = (col: string, blur: number) => { g.shadowColor = col; g.shadowBlur = blur; };
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  NEON_V.forEach(([t, col], i) => {
+    const x = i * 128;
+    g.fillStyle = '#15171c'; g.fillRect(x + 4, 4, 120, 504);
+    glow(col, 14); g.strokeStyle = col; g.lineWidth = 5; g.strokeRect(x + 12, 12, 104, 488);
+    const chars = [...t].map((ch) => (ch === 'ー' ? '｜' : ch)), n = chars.length, size = Math.min(84, 440 / n);
+    g.font = `bold ${size}px sans-serif`;
+    glow(col, 18);
+    chars.forEach((ch, k) => { const y = 256 + (k - (n - 1) / 2) * size * 1.08; g.fillStyle = col; g.fillText(ch, x + 64, y); g.fillStyle = 'rgba(255,255,255,0.55)'; g.fillText(ch, x + 64, y); });
+    g.shadowBlur = 0;
+  });
+  NEON_H.forEach(([t, col, box], i) => {
+    const [x, y] = hTile(i);
+    if (box) {                                                   // 行灯看板: 白地に色の文字
+      g.fillStyle = '#f4f1e8'; g.fillRect(x + 4, y + 4, 504, 120);
+      g.fillStyle = col; g.fillRect(x + 4, y + 4, 504, 12); g.fillRect(x + 4, y + 112, 504, 12);
+      g.font = 'bold 76px sans-serif'; const m = g.measureText(t).width;
+      g.save(); g.translate(x + 256, y + 66); g.scale(Math.min(1, 440 / m), 1); g.fillText(t, 0, 0); g.restore();
+    } else {
+      g.fillStyle = '#15171c'; g.fillRect(x + 4, y + 4, 504, 120);
+      glow(col, 12); g.strokeStyle = col; g.lineWidth = 4; g.strokeRect(x + 12, y + 12, 488, 104);
+      g.font = 'bold 72px sans-serif'; const m = g.measureText(t).width;
+      glow(col, 16);
+      g.save(); g.translate(x + 256, y + 66); g.scale(Math.min(1, 420 / m), 1);
+      g.fillStyle = col; g.fillText(t, 0, 0); g.fillStyle = 'rgba(255,255,255,0.5)'; g.fillText(t, 0, 0); g.restore();
+      g.shadowBlur = 0;
+    }
+  });
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = aniso;
+  return t;
+}
+/** ネオンの絵の 板 (表・裏) を 1 つの形に。uv は アトラスの 1 枚 */
+function neonGeometry(list: Neon[]) {
+  const pos: number[] = [], nor: number[] = [], uv: number[] = [], idx: number[] = [];
+  for (const n of list) {
+    const ax = n.nz, az = -n.nx;                                  // 表から見て 右向き
+    let u0: number, v0: number, u1: number, v1: number;
+    if (n.kind === 'v') { u0 = n.design * 128 + 4; v0 = 4; u1 = u0 + 120; v1 = 508; }
+    else { const [x, y] = hTile(n.design); u0 = x + 4; v0 = y + 4; u1 = x + 508; v1 = y + 124; }
+    const U0 = u0 / NA_W, U1 = u1 / NA_W, V0 = 1 - v1 / NA_H, V1 = 1 - v0 / NA_H;
+    const d = n.back / 2 + 0.01;
+    for (const s of n.both ? [1, -1] : [1]) {
+      const cx = n.x + n.nx * d * s, cz = n.z + n.nz * d * s, rx = ax * s * n.w / 2, rz = az * s * n.w / 2, b = pos.length / 3;
+      pos.push(cx - rx, n.y - n.h / 2, cz - rz, cx + rx, n.y - n.h / 2, cz + rz, cx + rx, n.y + n.h / 2, cz + rz, cx - rx, n.y + n.h / 2, cz - rz);
+      for (let k = 0; k < 4; k++) nor.push(n.nx * s, 0, n.nz * s);
+      uv.push(U0, V0, U1, V0, U1, V1, U0, V1);
+      idx.push(b, b + 1, b + 2, b, b + 2, b + 3);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx); g.computeBoundingSphere();
+  return g;
+}
+
 export class ExtrasScene {
   readonly group = new THREE.Group();
   readonly nearCars: LotCarDraw[] = [];
   private lit: THREE.MeshStandardMaterial[] = [];
   private stdMats: THREE.MeshStandardMaterial[] = [];
   private boxCars: THREE.InstancedMesh | null = null;
+  private neonMat: THREE.MeshStandardMaterial | null = null;
+  private blinkMat: THREE.MeshStandardMaterial | null = null;
+  private nightK = 0;
   private all: LotCarDraw[];
   private last = new THREE.Vector3(1e9, 0, 1e9);
   private m4 = new THREE.Matrix4(); private q = new THREE.Quaternion(); private v = new THREE.Vector3(); private s = new THREE.Vector3(); private up = new THREE.Vector3(0, 1, 0);
@@ -218,6 +295,29 @@ export class ExtrasScene {
       signMesh({ ...p.sign, x: p.x + p.sign.nx * 0.36, z: p.z + p.sign.nz * 0.36 }, false);
       signMesh({ ...p.sign, x: p.x - p.sign.nx * 0.36, z: p.z - p.sign.nz * 0.36, nx: -p.sign.nx, nz: -p.sign.nz }, false);
     }
+    // 夜に光る看板 (C8): 絵は 1 枚のアトラス、板は 点灯 / 点滅 の 2 つの形、箱と脚は 1 つの形 → 描画命令 3 回
+    if (ex.neon.length) {
+      const atlas = neonAtlas(aniso);
+      const nm = () => { const m = new THREE.MeshStandardMaterial({ map: atlas, emissiveMap: atlas, emissive: 0xffffff, emissiveIntensity: 0, roughness: 0.5 }); this.stdMats.push(m); return m; };
+      this.neonMat = nm(); this.blinkMat = nm();
+      for (const [list, m] of [[ex.neon.filter((n) => !n.blink), this.neonMat], [ex.neon.filter((n) => n.blink), this.blinkMat]] as const) {
+        if (list.length) add(new THREE.Mesh(neonGeometry(list), m), false);
+      }
+      const fr: Part[] = [];
+      for (const n of ex.neon) {
+        const ang = Math.atan2(n.nx, n.nz);
+        if (n.back > 0) fr.push({ geo: bx(n.w + 0.16, n.h + 0.16, n.back, 0, 0, 0).rotateY(ang).translate(n.x, n.y, n.z), color: 0x24272d });
+        if (n.toWall) {                                            // 突き出し看板の 腕 (上下 2 本、壁まで 0.35 m)
+          const [tx, tz] = n.toWall, L = 0.4, o = n.w / 2 + L / 2;
+          for (const dy of [-n.h / 2 + 0.3, n.h / 2 - 0.3]) fr.push({ geo: bx(0.07, 0.07, L, 0, 0, 0).rotateY(Math.atan2(tx, tz)).translate(n.x + tx * o, n.y + dy, n.z + tz * o), color: 0x3a3e44 });
+        }
+        if (n.post > 0) for (const s of [-0.35, 0.35]) {
+          const rx = n.nz * s * n.w, rz = -n.nx * s * n.w;
+          fr.push({ geo: bx(0.25, n.post + 0.3, 0.25, n.x + rx, n.y - n.h / 2 - (n.post + 0.3) / 2 + 0.15, n.z + rz), color: 0x3a3e44 });
+        }
+      }
+      if (fr.length) add(new THREE.Mesh(parts(fr), metal), false);
+    }
     // 止まっている車
     this.all = ex.cars.map((c: StaticCar, i) => ({ id: 2e6 + i, kind: c.kind, color: c.color, odo: (i * 7) % 6, v: 0, brake: 0, crashT: 0, turn: null, next: null, x: c.x, y: c.y, z: c.z, heading: c.heading, pitch: 0, roll: 0, side: 1 as const }));
     if (this.all.length) {
@@ -233,7 +333,9 @@ export class ExtrasScene {
   }
 
   /** カメラが 10 m 動いたら 近くの車を 本物の形へ、それ以外を 箱へ */
-  update(cam: THREE.Vector3) {
+  update(cam: THREE.Vector3, now = 0) {
+    // 点滅するネオン: 0.6 秒点いて 0.25 秒消える
+    if (this.blinkMat) this.blinkMat.emissiveIntensity = this.nightK * ((now % 850) < 600 ? 1.6 : 0.15);
     const bc = this.boxCars;
     if (!bc || Math.hypot(cam.x - this.last.x, cam.z - this.last.z) < 10) return;
     this.last.copy(cam);
@@ -259,6 +361,10 @@ export class ExtrasScene {
     bc.computeBoundingSphere();
   }
 
-  setNight(lamps: number) { const k = Math.min(1, lamps / 4); for (const m of this.lit) m.emissiveIntensity = k * 0.9; }
+  setNight(lamps: number) {
+    const k = Math.min(1, lamps / 4); for (const m of this.lit) m.emissiveIntensity = k * 0.9;
+    this.nightK = k;
+    if (this.neonMat) this.neonMat.emissiveIntensity = k * 1.6;
+  }
   setEnvMap(env: THREE.Texture | null) { for (const m of this.stdMats) { m.envMap = env; m.envMapIntensity = 0.6; m.needsUpdate = true; } }
 }

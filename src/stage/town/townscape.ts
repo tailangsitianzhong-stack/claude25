@@ -546,6 +546,9 @@ export class TownProps {
   private pools: THREE.InstancedMesh;        // 路面に落ちる灯りの輪 (夜だけ)
   private sigLamps: THREE.InstancedMesh;     // 信号の灯 (3 × 信号機)
   private signals: Signal[];
+  private sigMats: Float32Array;
+  /** 描いている信号の番号 (近い順ではなく 番号順) */
+  private sigNear: number[] = [];
   private headMat: THREE.MeshBasicMaterial;
   private poolMat: THREE.MeshBasicMaterial;
   private last = new THREE.Vector3(1e9, 0, 1e9);
@@ -586,13 +589,16 @@ export class TownProps {
     const lampG = new THREE.CylinderGeometry(0.16, 0.16, 0.05, 12).rotateX(Math.PI / 2);
     this.sigLamps = new THREE.InstancedMesh(lampG, new THREE.MeshBasicMaterial({ color: 0xffffff }), data.signals.length * 3 || 1);
     this.sigLamps.frustumCulled = false;
+    // 灯の行列は 1 回だけ計算し、近くの信号 (小物と同じ半径) の分だけ 前へ詰めて描く (C8: 瑞都は 信号 970 基)
+    this.sigMats = new Float32Array(data.signals.length * 3 * 16);
     data.signals.forEach((sg, k) => {
       for (let j = 0; j < 3; j++) {
         this.place(sg, 4.6 + j * 0.4, SCALE.signal.height - 0.05, 0.16);
-        this.sigLamps.setMatrixAt(k * 3 + j, this.m);
+        this.m.toArray(this.sigMats, (k * 3 + j) * 16);
         this.sigLamps.setColorAt(k * 3 + j, new THREE.Color(0x222222));
       }
     });
+    this.sigLamps.count = 0;
     this.group.add(this.sigLamps);
   }
 
@@ -622,13 +628,21 @@ export class TownProps {
     // 信号の周期 (signals.ts。交通と同じ時計)
     const ph = (axis: number, plan = 0) => signalPhase(axis, now / 1000, plan);
     const key = ph(0) * 27 + ph(1) * 9 + ph(0, 1) * 3 + ph(1, 1);
-    if (key !== this.phase) {
+    const moved = Math.hypot(cam.x - this.last.x, cam.z - this.last.z) >= 25;
+    if (moved) {
+      const R2 = this.radius * this.radius, arr = this.sigLamps.instanceMatrix.array as Float32Array;
+      this.sigNear = [];
+      this.signals.forEach((sg, k) => { if ((sg.x - cam.x) ** 2 + (sg.z - cam.z) ** 2 < R2) this.sigNear.push(k); });
+      this.sigNear.forEach((k, n) => arr.set(this.sigMats.subarray(k * 48, k * 48 + 48), n * 48));
+      this.sigLamps.count = this.sigNear.length * 3; this.sigLamps.instanceMatrix.needsUpdate = true;
+    }
+    if (key !== this.phase || moved) {
       this.phase = key;
       const ON = [new THREE.Color(0x19e6a8), new THREE.Color(0xffc21a), new THREE.Color(0xff3020)], OFF = new THREE.Color(0x26292c);
-      this.signals.forEach((sg, k) => { const p = ph(sg.axis, sg.plan); for (let j = 0; j < 3; j++) this.sigLamps.setColorAt(k * 3 + j, j === p ? ON[j] : OFF); });
+      this.sigNear.forEach((k, n) => { const sg = this.signals[k], p = ph(sg.axis, sg.plan); for (let j = 0; j < 3; j++) this.sigLamps.setColorAt(n * 3 + j, j === p ? ON[j] : OFF); });
       if (this.sigLamps.instanceColor) this.sigLamps.instanceColor.needsUpdate = true;
     }
-    if (Math.hypot(cam.x - this.last.x, cam.z - this.last.z) < 25) return;
+    if (!moved) return;
     this.last.copy(cam);
     const R2 = this.radius * this.radius;
     const near = (p: Prop) => (p.x - cam.x) ** 2 + (p.z - cam.z) ** 2 < R2;

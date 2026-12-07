@@ -24,6 +24,12 @@ export type Quad3 = [number, number, number][];
 export interface Arcade { x0: number; x1: number; z0: number; z1: number; /** 屋根の付け根の高さ */ y: number }
 export interface ArchGate { x: number; z: number; y: number; /** 通りの向き (入ってくる向き) */ dx: number; dz: number; span: number; name: string }
 export interface Sign { x: number; y: number; z: number; /** 表の向き */ nx: number; nz: number; w: number; h: number; text: string; sub: string; color: string }
+/**
+ * 夜に光る看板 (C8)。kind 'v' = 縦長 (突き出し看板・袖看板)、'h' = 横長 (店先の帯・屋上の広告塔)。
+ * 中心 (x,y,z)・表の向き (nx,nz)・幅 w・高さ h。design = 絵の番号 (縦 8 種・横 16 種)。both = 裏にも絵。
+ * back = 箱の厚み (0 で なし)。post = 屋上の広告塔の 脚の長さ (看板の下から屋上まで)。blink = 点滅
+ */
+export interface Neon { kind: 'v' | 'h'; x: number; y: number; z: number; nx: number; nz: number; w: number; h: number; design: number; both: boolean; back: number; post: number; blink: boolean; /** 突き出し看板: 壁への向き */ toWall?: [number, number] }
 export interface Hedge { ax: number; az: number; bx: number; bz: number; y: number }
 
 export interface Extras {
@@ -39,6 +45,8 @@ export interface Extras {
   hedges: Hedge[];
   cars: StaticCar[];
   signs: Sign[];
+  /** 夜に光る看板 (C8: 商業地と歩行者天国) */
+  neon: Neon[];
   /** 看板の柱 (モールの入口の 塔の看板) */
   pylons: { x: number; z: number; y: number; h: number; sign: Sign }[];
   walls: Wall[];
@@ -51,7 +59,7 @@ export interface Extras {
 /** 中心・前向き (ux,uz)・半長・半幅・高さ (路面) */
 export interface StaticBox { x: number; z: number; ux: number; uz: number; hl: number; hw: number; y: number }
 
-export const emptyExtras = (): Extras => ({ paving: [], bollards: [], benches: [], planters: [], arcades: [], gates: [], hedges: [], cars: [], signs: [], pylons: [], walls: [], boxes: [] });
+export const emptyExtras = (): Extras => ({ paving: [], bollards: [], benches: [], planters: [], arcades: [], gates: [], hedges: [], cars: [], signs: [], neon: [], pylons: [], walls: [], boxes: [] });
 
 /** 動かない箱の 格子の索引 (16 m) */
 export class BoxIndex {

@@ -710,7 +710,7 @@ export class TownScene implements Scenery {
 
   setDetail(d: Detail) { this.detail = d; }
   setTier(t: Tier) {
-    this.setDetail({ drawDist: t.drawDist, nearDist: t.nearDist, detailDist: t.detailDist }); this.props.setRadius(t.detailDist);
+    this.setDetail({ drawDist: t.drawDist, nearDist: t.nearDist, detailDist: t.detailDist }); this.props.setRadius(t.detailDist); this.roadside.setRadius(Math.max(250, t.detailDist));
     this.forest.setBudget(FOREST_BUDGET[Math.max(0, TIERS.indexOf(t))] ?? FOREST_BUDGET[3]);
   }
   /** 夜: 窓と店の明かり、街灯・防犯灯と路面の灯りの輪 */
@@ -746,10 +746,10 @@ export class TownScene implements Scenery {
     const now = performance.now();
     this.forest.update(cam, camera, now);
     this.props.update(cam, now);
-    this.extras?.update(cam);
+    this.extras?.update(cam, now);
     this.crossingScene.update(this.stage.crossings.time);
     this.trainScene?.update(this.stage.trains.trains);
-    this.roadside.update(now);
+    this.roadside.update(now, cam);
     this.seaNormal.offset.set(now * 0.0000021, now * 0.0000013);
     for (const c of this.chunks) {
       const d = this.dist(c, cam);
