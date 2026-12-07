@@ -6,6 +6,7 @@ import { buildTerrain, Ground, type Terrain } from '../terrain';
 import { BOUNDS, buildTownLayout, type TownLayout } from './layout';
 import { furnish, planLots, type TownData } from './blocks';
 import { padAt, padGround, planSites, type Sites } from './sites';
+import { ChannelGround } from './water';
 import { furnishRoadside, type Roadside } from './roadside';
 import type { GroundInfo, Pose, Stage } from '../stage';
 import { CrossingSystem } from './crossings';
@@ -45,6 +46,9 @@ export class TownStage implements Stage {
   readonly trains: TrainSystem;
   /** 山の木 (近づいた所から作る)。道ばた 12 m 以内の木は 幹に当たる */
   readonly forest: Forest;
+  /** 用水路のまわりの 走る地面 */
+  readonly channels: ChannelGround;
+  private wet = { wet: false };
   /** 線路ぎわ: 架線柱と潮見駅 */
   readonly railSide: RailSide | null;
   /** この相対速度 [m/s] を超えてぶつかった車 (game が音などに使う) */
@@ -65,7 +69,8 @@ export class TownStage implements Stage {
     this.roadside = furnishRoadside(this.layout, this.net, this.terrain, this.sites, this.town);
     const stn = this.layout.pois.find((p) => p.kind === 'station') ?? { x: 180, z: 300 };
     this.railSide = planRailSide(this.net, this.town.levels, stn);
-    this.forest = new Forest(this.net, this.terrain, this.sites);
+    this.forest = new Forest(this.net, this.terrain, this.sites, this.layout.groves);
+    this.channels = new ChannelGround(this.layout, this.terrain);
     this.net.buildWalls((x, z) => this.terrain.hf.sample(x, z), [...this.town.walls, ...this.roadside.walls, ...(this.railSide?.walls ?? [])], (x, z) => padAt(this.sites, x, z) !== null);
     const graph = new TrafficGraph(this.net, townSignalized);
     this.traffic = new TrafficSim(graph, (Date.now() & 0xffff) + 1);
@@ -97,6 +102,20 @@ export class TownStage implements Stage {
     return this.terrainGround(x, z, out);
   }
 
+  /** 用水路のまわり (コンクリート・管理道・土手) は その面の高さ。地形 (4 m 格子) より高い所だけ */
+  private channelGround(x: number, z: number, out: GroundInfo) {
+    const cy = this.channels.height(x, z, this.wet);
+    if (cy === null) return false;
+    const hy = this.terrain.hf.sample(x, z);
+    if (cy <= hy) return false;
+    const e = 0.25, f = (a: number, b: number) => Math.max(this.channels.height(a, b) ?? -Infinity, this.terrain.hf.sample(a, b));
+    out.y = cy;
+    out.gx = (f(x + e, z) - f(x - e, z)) / (2 * e); out.gz = (f(x, z + e) - f(x, z - e)) / (2 * e);
+    const [mu, rolling] = this.wet.wet ? GROUND_MU[Ground.River] : [0.9, 0.6];
+    out.mu = mu; out.rolling = rolling; out.onRoad = false; out.water = false; out.road = this.wet.wet ? '用水路' : '';
+    return true;
+  }
+
   private roadGround(hit: NonNullable<ReturnType<RoadNetwork['query']>>, out: GroundInfo) {
       const tx = hit.tx, tz = hit.tz, sw = hit.road.sec.sidewalk;
       const walk = hit.edge > 0.05 && sw > 0;                 // 歩道 (縁石 15 cm の上)
@@ -111,6 +130,7 @@ export class TownStage implements Stage {
   }
 
   private terrainGround(x: number, z: number, out: GroundInfo) {
+    if (this.channelGround(x, z, out)) return out;
     const hf = this.terrain.hf;
     out.y = hf.sample(x, z);
     hf.gradient(x, z, this.g); out.gx = this.g.gx; out.gz = this.g.gz;

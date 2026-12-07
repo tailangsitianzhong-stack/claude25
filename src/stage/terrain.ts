@@ -6,7 +6,7 @@
  *  4) 川の水路
  * three.js に依存しない。
  */
-import { BOUNDS, coastZ, naturalHeight, type TownLayout } from './town/layout';
+import { BOUNDS, coastZ, naturalHeight, type Pond, type TownLayout, type WaterKind, type WaterLink } from './town/layout';
 import { padH, polyEdgeDist, inPoly, type Sites } from './town/sites';
 import { RoadNetwork } from './roads';
 import { SCALE } from './scale';
@@ -35,8 +35,12 @@ export interface Terrain {
   hf: Heightfield;
   /** 頂点ごとの地面の種類 (Ground) */
   kind: Uint8Array;
-  /** 川の水面 (中心線の各点の高さ) */
+  /** 潮見川の水面 (中心線の各点の高さ) (= water[0].levels) */
   riverLevel: number[];
+  /** 水路ごとの水面など (layout.waterways と同じ順) */
+  water: WaterLine[];
+  /** 溜池の水面 (layout.ponds と同じ順) */
+  pondLevel: number[];
   /** 整形後・切土盛土の前の地形 (トンネルの土かぶり・高架の高さの判定に使う) */
   shaped: Heightfield;
   /** 描画で穴を開ける頂点 (トンネルの坑口の奥 12 m。坑口の覆いで隠す) */
@@ -50,6 +54,44 @@ const STEP = 4;
 const BENCH = 2;
 /** 川の中心線からこの距離までは道路があっても掘る (= 橋を架ける範囲) */
 export const BRIDGE_R = 16;          // 路肩の外で路面と同じ高さにする幅
+
+/**
+ * 水路の形。川 (river・stream): 中央 bedHalf まで 水面下 depth、W まで 岸 (bankIn から元の地形へ)、
+ * bridgeR まで 道路の下も掘る (橋)、kindR まで 地面の種類を川に。hw は 水面の半分の幅。
+ * 用水路 (canal・ditch): コンクリートの台形 (底の半幅 b、上の半幅 t)、水面は 地面より minDrop 以上下、
+ * 堰で step ずつ下げる。道路の下は 暗渠 (掘らない)
+ */
+export interface WaterSpec { hw: number; W: number; bankIn: number; bedHalf: number; depth: number; rise: number; drop: number; kindR: number; bridgeR: number; b: number; t: number; minDrop: number; step: number; apron: number }
+export const WATER_SPEC: Record<WaterKind, WaterSpec> = {
+  river: { hw: 15, W: 22, bankIn: 12, bedHalf: 6, depth: 1.5, rise: 2.6, drop: 3.2, kindR: 14, bridgeR: BRIDGE_R, b: 0, t: 0, minDrop: 0, step: 0, apron: 0 },
+  stream: { hw: 5, W: 13, bankIn: 6.5, bedHalf: 2.5, depth: 1.0, rise: 1.8, drop: 2.2, kindR: 5.5, bridgeR: 9, b: 0, t: 0, minDrop: 0, step: 0, apron: 0 },
+  canal: { hw: 1.9, W: 0, bankIn: 0, bedHalf: 0, depth: 1.0, rise: 0, drop: 0, kindR: 2.2, bridgeR: 0, b: 0.9, t: 2.6, minDrop: 0.5, step: 0.4, apron: 2.4 },
+  ditch: { hw: 1.1, W: 0, bankIn: 0, bedHalf: 0, depth: 0.6, rise: 0, drop: 0, kindR: 1.5, bridgeR: 0, b: 0.5, t: 1.6, minDrop: 0.4, step: 0.4, apron: 2.4 },
+};
+export const isChannel = (k: WaterKind) => k === 'canal' || k === 'ditch';
+/** 用水路の中で 堰を置く間隔 (平地でも 地面より 1.3 m までは下げる) [m] */
+export const WEIR_EVERY = 420;
+/** 用水路の縁の 水面からの高さの上限 [m] */
+export const CREST_MAX = 2.2;
+
+export interface WaterLine {
+  /** 点ごとの水面。用水路は 区間 (i → i+1) の水面が levels[i] (堰で 段になる) */
+  levels: number[];
+  /** 用水路: 点ごとの 縁 (コンクリートの上端) の高さ */
+  crest: number[];
+  /** 用水路: 道路の下 (暗渠) の点 */
+  under: Uint8Array;
+  /** 用水路: 堰のある点 (その点で levels[i-1] → levels[i] に下がる) */
+  weirs: number[];
+}
+
+/** 用水路の断面: 中心からの距離 d での コンクリート面の高さ */
+export function channelSurface(sp: WaterSpec, lvl: number, crest: number, d: number) {
+  const bed = lvl - sp.depth;
+  if (d <= sp.b) return bed;
+  if (d >= sp.t) return crest;
+  return bed + (crest - bed) * (d - sp.b) / (sp.t - sp.b);
+}
 
 export function buildTerrain(layout: TownLayout, net: RoadNetwork, sites?: Sites): Terrain {
   const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -201,41 +243,109 @@ export function buildTerrain(layout: TownLayout, net: RoadNetwork, sites?: Sites
       }
   }
 
-  // 4) 川: 水面は下流ほど低く、水路は道路の盛土がない所だけ掘る
-  const riverLevel: number[] = [];
-  {
-    const R = layout.river;
-    let lv = Infinity;
+  // 4) 川・用水路: 水面は下流ほど低く、水路は道路の盛土がない所だけ掘る (川は橋の下も掘る)
+  const water: WaterLine[] = [];
+  const byId = new Map<string, number>();
+  const curHF = new Heightfield(x0, z0, STEP, nx, nz, h.slice());   // 水路を掘る前の地面
+  const levelAt = (l: WaterLink) => water[byId.get(l.id)!].levels[l.k];
+  for (const ww of layout.waterways) {
+    const R = ww.pts, sp = WATER_SPEC[ww.kind];
+    byId.set(ww.id, water.length);
+    const line: WaterLine = { levels: [], crest: [], under: new Uint8Array(R.length), weirs: [] };
+    water.push(line);
+    const lev = line.levels;
+    if (!isChannel(ww.kind)) {
+      let lv = ww.from ? levelAt(ww.from) : Infinity;
+      for (let i = 0; i < R.length; i++) {
+        // 堤防の内側: 地面より drop 低い (橋の下に余裕)。潮見川は 自然の地形、ほかは 整形後の地面で
+        const g = ww.kind === 'river' ? natHF.sample(R[i][0], R[i][1]) : curHF.sample(R[i][0], R[i][1]);
+        lv = Math.min(lv, g - sp.drop);
+        lev.push(Math.max(-0.2, lv));
+      }
+      // 橋の下は床版から 1 m 以上空ける: 渡る道路の高さで水位を抑え、上流は急流 (15%) でつなぐ
+      const cum = [0]; for (let i = 1; i < R.length; i++) cum.push(cum[i - 1] + Math.hypot(R[i][0] - R[i - 1][0], R[i][1] - R[i - 1][1]));
+      for (const r of net.roads) for (let i = 0; i < r.n; i++) {
+        let best = Infinity, bk = -1;
+        for (let k = 0; k < R.length; k++) { const d = (R[k][0] - r.x[i]) ** 2 + (R[k][1] - r.z[i]) ** 2; if (d < best) { best = d; bk = k; } }
+        if (best > sp.bridgeR * sp.bridgeR) continue;
+        const cap = r.h[i] - SCALE.bridge.deck - 1.0;
+        for (let k = 0; k < R.length; k++) lev[k] = Math.min(lev[k], k >= bk ? cap : cap + 0.15 * (cum[bk] - cum[k]));
+      }
+      // 合流: 流れ込む先の水面より低くならない
+      if (ww.into) { const tl = levelAt(ww.into); for (let k = 0; k < R.length; k++) lev[k] = Math.max(lev[k], tl); }
+      for (let s = 0; s < R.length - 1; s++) {
+        const ax = R[s][0], az = R[s][1], bx = R[s + 1][0], bz = R[s + 1][1], W = sp.W;
+        const i0 = Math.max(0, Math.floor((Math.min(ax, bx) - W - x0) / STEP)), i1 = Math.min(nx - 1, Math.ceil((Math.max(ax, bx) + W - x0) / STEP));
+        const j0 = Math.max(0, Math.floor((Math.min(az, bz) - W - z0) / STEP)), j1 = Math.min(nz - 1, Math.ceil((Math.max(az, bz) + W - z0) / STEP));
+        for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+          const k = j * nx + i, pr = segProject(x0 + i * STEP, z0 + j * STEP, ax, az, bx, bz);
+          if (pr.d > W) continue;
+          const lvl = lev[s] + (lev[s + 1] - lev[s]) * pr.t;
+          const bed = lvl - sp.depth + sp.rise * sstep(sp.bedHalf, W, pr.d);   // 中央は水面下 depth
+          const want = Math.min(h[k], bed + (base[k] - bed) * sstep(sp.bankIn, W, pr.d));
+          // 道路の盛土・切土の範囲は掘らない。ただし川の中央 (bridgeR 以内) は道路の下も掘る → 橋になる
+          const k2 = Math.max(wv[k], 1 - sstep(sp.bridgeR - 3, sp.bridgeR, pr.d));
+          h[k] = h[k] + (want - h[k]) * k2;
+          if (pr.d < sp.kindR && k2 > 0.5) kind[k] = Ground.River;
+        }
+      }
+      continue;
+    }
+    // 用水路: 縁は 両岸の低い方の地面。水面は 縁より minDrop 以上下を、堰で step ずつ下げる
+    const wvAt = (x: number, z: number) => { const i = Math.round((x - x0) / STEP), j = Math.round((z - z0) / STEP); return i < 0 || j < 0 || i >= nx || j >= nz ? 1 : wv[j * nx + i]; };
+    const Rt = sp.t + sp.apron + 1;
+    let lv = ww.from ? levelAt(ww.from) - 0.1 : Infinity, run = 0;
+    const tl = ww.into ? levelAt(ww.into) : -Infinity;
     for (let i = 0; i < R.length; i++) {
-      lv = Math.min(lv, natHF.sample(R[i][0], R[i][1]) - 3.2);     // 堤防の内側: 地面より 3 m 低い (橋の下に余裕)
-      riverLevel.push(Math.max(-0.2, lv));
+      const a = R[Math.max(0, i - 1)], c = R[Math.min(R.length - 1, i + 1)];
+      let tx = c[0] - a[0], tz = c[1] - a[1]; const l = Math.hypot(tx, tz) || 1; tx /= l; tz /= l;
+      const x = R[i][0], z = R[i][1];
+      const under = wvAt(x, z) < 0.5 ? 1 : 0;
+      line.under[i] = under;
+      const g = under ? line.crest[i - 1] ?? curHF.sample(x, z) : Math.min(curHF.sample(x, z), curHF.sample(x + tz * Rt, z - tx * Rt), curHF.sample(x - tz * Rt, z + tx * Rt));
+      if (i) run += Math.hypot(x - R[i - 1][0], z - R[i - 1][1]);
+      const prev = lv;
+      if (lv > g - sp.minDrop) lv -= sp.step * Math.ceil((lv - (g - sp.minDrop)) / sp.step - 1e-6);
+      else if (run > WEIR_EVERY && lv - sp.step >= g - 1.5 && lv - sp.step >= tl && !under) lv -= sp.step;
+      if (lv < tl) lv = tl;
+      if (i && lv < prev - 1e-6) { line.weirs.push(i); run = 0; }
+      lev.push(lv);
+      // 縁は 水面から 高くても CREST_MAX まで (その上は 土の法面 1:1.5)
+      line.crest.push(under ? g : Math.min(g, lv + CREST_MAX));
     }
-    // 橋の下は床版から 1 m 以上空ける: 渡る道路の高さで水位を抑え、上流は急流 (15%) でつなぐ
-    const cum = [0]; for (let i = 1; i < R.length; i++) cum.push(cum[i - 1] + Math.hypot(R[i][0] - R[i - 1][0], R[i][1] - R[i - 1][1]));
-    for (const r of net.roads) for (let i = 0; i < r.n; i++) {
-      let best = Infinity, bk = -1;
-      for (let k = 0; k < R.length; k++) { const d = (R[k][0] - r.x[i]) ** 2 + (R[k][1] - r.z[i]) ** 2; if (d < best) { best = d; bk = k; } }
-      if (best > BRIDGE_R * BRIDGE_R) continue;
-      const cap = r.h[i] - SCALE.bridge.deck - 1.0;
-      for (let k = 0; k < R.length; k++) riverLevel[k] = Math.min(riverLevel[k], k >= bk ? cap : cap + 0.15 * (cum[bk] - cum[k]));
-    }
+    // 掘る: コンクリートと管理道 (縁の外 apron) の下は 少し下げる (4 m 格子で 面から出ないよう、上の半幅 + 2.5 m まで底より下)
     for (let s = 0; s < R.length - 1; s++) {
-      const ax = R[s][0], az = R[s][1], bx = R[s + 1][0], bz = R[s + 1][1], W = 22;
+      if (line.under[s] && line.under[s + 1]) continue;
+      const ax = R[s][0], az = R[s][1], bx = R[s + 1][0], bz = R[s + 1][1], W0 = sp.t + Math.max(2.5, sp.apron), W = W0 + 18;
       const i0 = Math.max(0, Math.floor((Math.min(ax, bx) - W - x0) / STEP)), i1 = Math.min(nx - 1, Math.ceil((Math.max(ax, bx) + W - x0) / STEP));
       const j0 = Math.max(0, Math.floor((Math.min(az, bz) - W - z0) / STEP)), j1 = Math.min(nz - 1, Math.ceil((Math.max(az, bz) + W - z0) / STEP));
       for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
         const k = j * nx + i, pr = segProject(x0 + i * STEP, z0 + j * STEP, ax, az, bx, bz);
-        if (pr.d > W) continue;
-        const lvl = riverLevel[s] + (riverLevel[s + 1] - riverLevel[s]) * pr.t;
-        const bed = lvl - 1.8 + 2.6 * sstep(6, W, pr.d) + 0.3;   // 中央は水面下 1.5 m
-        const want = Math.min(h[k], bed + (base[k] - bed) * sstep(12, W, pr.d));
-        // 道路の盛土・切土の範囲は掘らない。ただし川の中央 (BRIDGE_R 以内) は道路の下も掘る → 橋になる
-        const k2 = Math.max(wv[k], 1 - sstep(BRIDGE_R - 3, BRIDGE_R, pr.d));
-        h[k] = h[k] + (want - h[k]) * k2;
-        if (pr.d < 14 && k2 > 0.5) kind[k] = Ground.River;
+        if (pr.d > W || wv[k] < 0.5) continue;
+        const crest = line.crest[s] + (line.crest[s + 1] - line.crest[s]) * pr.t;
+        const want = pr.d <= W0 ? Math.min(lev[s], lev[s + 1]) - sp.depth - 0.35 : crest - 0.25 + (pr.d - W0) / 1.5;
+        h[k] = Math.min(h[k], want);
+        if (pr.d < sp.kindR) kind[k] = Ground.River;
       }
     }
   }
+  // 溜池: 楕円。水面は 流れ込む用水の終わりと 地面 −0.8 m の低い方。底は 水面下 2 m、岸は ゆるく
+  const pondLevel: number[] = [];
+  for (const p of layout.ponds) {
+    const fl = water[byId.get(p.from)!].levels, g = curHF.sample(p.x, p.z);
+    const lvl = Math.min(fl[fl.length - 1], g - 0.8);
+    pondLevel.push(lvl);
+    const c = Math.cos(p.rot), sn = Math.sin(p.rot), Rm = Math.max(p.rx, p.rz) * 1.3;
+    for (let j = Math.max(0, Math.floor((p.z - Rm - z0) / STEP)); j <= Math.min(nz - 1, Math.ceil((p.z + Rm - z0) / STEP)); j++)
+      for (let i = Math.max(0, Math.floor((p.x - Rm - x0) / STEP)); i <= Math.min(nx - 1, Math.ceil((p.x + Rm - x0) / STEP)); i++) {
+        const k = j * nx + i, rho = pondRho(p, x0 + i * STEP, z0 + j * STEP, c, sn);
+        if (rho > 1.3 || wv[k] < 0.5) continue;
+        const bed = lvl - 2 + 1.6 * sstep(0.55, 1.0, rho);
+        h[k] = Math.min(h[k], bed + (h[k] - bed) * sstep(1.0, 1.3, rho));
+        if (rho < 0.97) kind[k] = Ground.River;
+      }
+  }
+  const riverLevel = water[0].levels;
 
   // 5) 地面の種類
   const T = layout.town;
@@ -257,5 +367,11 @@ export function buildTerrain(layout: TownLayout, net: RoadNetwork, sites?: Sites
   }
 
   const t1 = typeof performance !== 'undefined' ? performance.now() : Date.now();
-  return { hf: new Heightfield(x0, z0, STEP, nx, nz, h), shaped: new Heightfield(x0, z0, STEP, nx, nz, base), holes, cover, kind, riverLevel, stats: { ms: t1 - t0, maxCut, maxFill } };
+  return { hf: new Heightfield(x0, z0, STEP, nx, nz, h), shaped: new Heightfield(x0, z0, STEP, nx, nz, base), holes, cover, kind, riverLevel, water, pondLevel, stats: { ms: t1 - t0, maxCut, maxFill } };
+}
+
+/** 溜池の楕円の中での 正規化した半径 (1 = 水際) */
+export function pondRho(p: Pond, x: number, z: number, c = Math.cos(p.rot), s = Math.sin(p.rot)) {
+  const dx = x - p.x, dz = z - p.z, u = dx * c + dz * s, v = -dx * s + dz * c;
+  return Math.hypot(u / p.rx, v / p.rz);
 }

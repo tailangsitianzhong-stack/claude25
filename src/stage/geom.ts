@@ -135,3 +135,14 @@ export function segProject(px: number, pz: number, ax: number, az: number, bx: n
   const side = (px - ax) * -dz + (pz - az) * dx;
   return { t, d: Math.hypot(px - cx, pz - cz), side: side >= 0 ? 1 : -1 };
 }
+
+/** 折れ線までの距離 */
+export function distToLine(pts: P2[], x: number, z: number) {
+  let best = Infinity;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i], b = pts[i + 1];
+    if (Math.min(a[0], b[0]) - best > x || Math.max(a[0], b[0]) + best < x || Math.min(a[1], b[1]) - best > z || Math.max(a[1], b[1]) + best < z) continue;
+    best = Math.min(best, segProject(x, z, a[0], a[1], b[0], b[1]).d);
+  }
+  return best;
+}

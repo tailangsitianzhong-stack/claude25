@@ -6,10 +6,10 @@
  * 2) furnish: 地形ができた後に、高さを決めて部品と当たり判定を作る
  */
 import { SCALE } from '../scale';
-import { mulberry32, segProject, type P2 } from '../geom';
+import { distToLine, mulberry32, segProject, type P2 } from '../geom';
 import type { Road, RoadNetwork, Wall } from '../roads';
 import type { Terrain } from '../terrain';
-import { BRIDGE_R } from '../terrain';
+import { WATER_SPEC, isChannel } from '../terrain';
 import type { Lot, TownLayout, Zone } from './layout';
 
 export type BuildingKind = 'office' | 'house' | 'apartment' | 'old';
@@ -74,15 +74,6 @@ const zoneAt = (layout: TownLayout, x: number, z: number): Zone => {
   if (d < 340) return 'cbd'; if (d < 680) return 'mixed'; return 'res';
 };
 
-function distToLine(pts: P2[], x: number, z: number) {
-  let best = Infinity;
-  for (let i = 0; i < pts.length - 1; i++) {
-    const a = pts[i], b = pts[i + 1];
-    if (Math.min(a[0], b[0]) - best > x || Math.max(a[0], b[0]) + best < x || Math.min(a[1], b[1]) - best > z || Math.max(a[1], b[1]) + best < z) continue;
-    best = Math.min(best, segProject(x, z, a[0], a[1], b[0], b[1]).d);
-  }
-  return best;
-}
 
 /** 長方形が、どの道路の「舗装 + 歩道 + margin」にも触れないか */
 function clearOfRoads(net: RoadNetwork, x0: number, z0: number, x1: number, z1: number, margin: number) {
@@ -154,7 +145,10 @@ export function planLots(layout: TownLayout, net: RoadNetwork): Lot[] {
   return lots.filter((l) => {
     const cx = l.x + l.w / 2, cz = l.z + l.d / 2, R = Math.hypot(l.w, l.d) / 2;
     if (Math.hypot(cx - shrine[0], cz - shrine[1]) < 70 + R) return false;
-    if (distToLine(layout.river, cx, cz) < 24 + R) return false;
+    for (const w of layout.waterways) {
+      const sp = WATER_SPEC[w.kind];
+      if (distToLine(w.pts, cx, cz) < (isChannel(w.kind) ? sp.t + sp.apron + 4 : sp.W + 2) + R) return false;
+    }
     if (rail && distToLine(Array.from({ length: rail.n }, (_, i) => [rail.x[i], rail.z[i]] as P2), cx, cz) < rail.hw + 4 + R) return false;
     return clearOfRoads(net, l.x, l.z, l.x + l.w, l.z + l.d, 0.8);
   });
@@ -347,7 +341,9 @@ export function furnish(layout: TownLayout, net: RoadNetwork, terrain: Terrain):
   const bridges: Bridge[] = [];
   for (const r of net.roads) {
     let i0 = -1;
-    const inRiver = (i: number) => distToLine(layout.river, r.x[i], r.z[i]) < BRIDGE_R + 3;
+    // 川 (用水路は暗渠なので除く)
+    const rivers = layout.waterways.filter((w) => !isChannel(w.kind));
+    const inRiver = (i: number) => rivers.some((w) => distToLine(w.pts, r.x[i], r.z[i]) < WATER_SPEC[w.kind].bridgeR + 3);
     for (let i = 0; i <= r.n; i++) {
       const on = i < r.n && inRiver(i);
       if (on && i0 < 0) i0 = i;

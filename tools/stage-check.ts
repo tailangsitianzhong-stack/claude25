@@ -25,7 +25,7 @@ import { CAR_SPECS, validateCarSpecs } from '../src/stage/town/car-types';
 import { buildCarGeometry, buildTrailerGeometry, buildWheelGeometry } from '../src/stage/town/car-model';
 import { buildParking, ParkedIndex, type ParkedCar } from '../src/stage/town/parking';
 import { Forest, forestCover, ROCK_EDGE, ROCK_SLOPE, STRIDE, ROAD_CLEAR, RAIL_CLEAR, PORTAL_CLEAR, MAX_SLOPE, HAIRPIN_R, HAIRPIN_CLEAR, SOLID_EDGE, TRUNK_HALF } from '../src/stage/town/forest';
-import { Ground } from '../src/stage/terrain';
+import { Ground, WATER_SPEC, isChannel, channelSurface, pondRho } from '../src/stage/terrain';
 import { ForestPicker, FOREST_BUDGET, TRIS, INST } from '../src/stage/town/forest-lod';
 import { buildTreeGeometries } from '../src/stage/town/forest-scene';
 
@@ -153,10 +153,12 @@ for (const r of net.roads) {
   check(`柱が車道に立たない (街灯${T.lamps.length} 電柱${T.poles.length} 信号${T.signals.length} 踏切${T.crossings.length})`, onPave === 0, onPave ? `${onPave} 本 例: ${pw}` : 'すべて車道の外');
   // 橋: 水面から床版の下まで 0.5 m 以上
   let minClr = Infinity, cw = '';
-  const lv = st.terrain.riverLevel, R = st.layout.river;
+  const rivers = st.layout.waterways.map((w, n) => ({ w, lv: st.terrain.water[n].levels })).filter((o) => !isChannel(o.w.kind));
   for (const b of T.bridges) for (let i = b.i0; i <= b.i1; i++) {
-    let best = Infinity, lvl = 0;
-    for (let k = 0; k < R.length; k++) { const d = Math.hypot(R[k][0] - b.road.x[i], R[k][1] - b.road.z[i]); if (d < best) { best = d; lvl = lv[k]; } }
+    // 橋の下にある川 (中心線から 橋をかける幅 + 4 m 以内) の いちばん近い点の水面
+    let best = Infinity, lvl = -Infinity;
+    for (const { w, lv } of rivers) for (let k = 0; k < w.pts.length; k++) { const R = w.pts, d = Math.hypot(R[k][0] - b.road.x[i], R[k][1] - b.road.z[i]); if (d < best && d < WATER_SPEC[w.kind].bridgeR + 4) { best = d; lvl = lv[k]; } }
+    if (best === Infinity) continue;
     const c = b.road.h[i] - 1.0 - lvl;
     if (c < minClr) { minClr = c; cw = b.road.id; }
   }
@@ -959,13 +961,13 @@ for (const LAT of [0.7, 0.9]) {
 {
   const F = st.forest, net = st.net, T = st.terrain, hf = T.hf;
   const atStart = forestAtStart; void F;
-  const tc0 = performance.now(); const F2 = new Forest(net, T, st.sites); const ctorMs = performance.now() - tc0;
+  const tc0 = performance.now(); const F2 = new Forest(net, T, st.sites, st.layout.groves); const ctorMs = performance.now() - tc0;
   const tg0 = performance.now(); let nAll = 0; F2.forEachTree(() => { nAll++; }); const allMs = performance.now() - tg0;
   check('山の木: 起動時に作らない (近づいた所から まとまりごとに作る)', atStart === 0 && ctorMs < 30,
     `起動時に作った まとまり ${atStart}、準備 ${ctorMs.toFixed(1)} ms、地図全体 (${F2.built} まとまり・${nAll} 本) を作ると ${allMs.toFixed(0)} ms (1 まとまり ${(allMs / F2.built).toFixed(2)} ms)`);
 
   // 同じ番号なら同じ木 (作る順番によらない)
-  const F3 = new Forest(net, T, st.sites);
+  const F3 = new Forest(net, T, st.sites, st.layout.groves);
   const ids = [[20, 10], [5, 18], [45, 30], [33, 7]];
   for (const [i, j] of [...ids].reverse()) F3.chunk(i, j);
   const same = ids.every(([i, j]) => { const a = F2.chunk(i, j).data, b = F3.chunk(i, j).data; return a.length === b.length && a.every((v, k) => v === b[k]); });
@@ -1114,7 +1116,7 @@ for (const LAT of [0.7, 0.9]) {
     }
   }
   // まだ作っていない所へ来た 1 回目: まとまりを作るのは 1 回 24 個まで (引っかかりを抑える)
-  const F4 = new Forest(net, T, st.sites), pk4 = new ForestPicker(F4);
+  const F4 = new Forest(net, T, st.sites, st.layout.groves), pk4 = new ForestPicker(F4);
   const g0 = performance.now(); pk4.pick(-1754, -307, FOREST_BUDGET[3], () => true); const firstMs = performance.now() - g0;
   check('山の木: 描画の選び方 (峠 4 か所 × 画質 6 段): 上限を超えず 描画命令 7 以内、中で 2 万三角形以内、50 m 以内は後ろも描く', bad.length === 0 && worstMs < 3 && F4.built <= 24,
     (bad.length ? bad.join(', ') + ' / ' : '') + rows.join(' / ') + ` / 選び直し 最大 ${worstMs.toFixed(2)} ms、初めての場所 ${firstMs.toFixed(1)} ms (まとまり ${F4.built} 個)`);
@@ -1122,7 +1124,7 @@ for (const LAT of [0.7, 0.9]) {
 
 // ---- 山の木 (T4: 法面の岩・開けた視界) ----
 {
-  const net = st.net, T = st.terrain, hf = T.hf, F = new Forest(net, T, st.sites);
+  const net = st.net, T = st.terrain, hf = T.hf, F = new Forest(net, T, st.sites, st.layout.groves);
   let nR = 0, minE = 99, maxE = 0, bad = 0, minSl = 9;
   const gr = { gx: 0, gz: 0 };
   for (let j = 0; j < F.ncj; j++) for (let i = 0; i < F.nci; i++) {
@@ -1152,6 +1154,134 @@ for (const LAT of [0.7, 0.9]) {
   }
   const rIn = inA / Math.max(1, inE), rOut = outA / Math.max(1, outE);
   check('山の木: PA・峠の駐車場のまわり (8〜50 m) は 木が減って 視界が開く', npad >= 2 && rIn < rOut * 0.8, `${npad} か所、木の立つ割合 近く ${(rIn * 100).toFixed(0)}% ・ 遠く (100〜160 m) ${(rOut * 100).toFixed(0)}%`);
+}
+
+// ---- F1: 水系 (南川・用水路・余水路・溜池) ----
+{
+  const L = st.layout, TT = st.terrain, hf = TT.hf, W = L.waterways, idx = new Map(W.map((w, n) => [w.id, n] as const));
+  // 1) 水面は 下流ほど低い (上がらない)。分かれる所は 元より低く、流れ込む所は 先より高い
+  let up = 0, upAt = '', link = 0, linkAt = '';
+  const lines: string[] = [];
+  W.forEach((w, n) => {
+    const lv = TT.water[n].levels;
+    for (let k = 1; k < lv.length; k++) if (lv[k] > lv[k - 1] + 1e-6) { up++; upAt = `${w.id} #${k}`; }
+    if (w.from) { const pl = TT.water[idx.get(w.from.id)!].levels[w.from.k]; if (lv[0] > pl + 1e-6) { link++; linkAt = `${w.id} 始まり ${lv[0].toFixed(2)} > ${w.from.id} ${pl.toFixed(2)}`; } }
+    if (w.into) { const tl = TT.water[idx.get(w.into.id)!].levels[w.into.k]; if (lv[lv.length - 1] < tl - 1e-6) { link++; linkAt = `${w.id} 終わり ${lv[lv.length - 1].toFixed(2)} < ${w.into.id} ${tl.toFixed(2)}`; } }
+    lines.push(`${w.name} ${lv[0].toFixed(1)}→${lv[lv.length - 1].toFixed(1)} m`);
+  });
+  L.ponds.forEach((p, n) => { const fl = TT.water[idx.get(p.from)!].levels; if (TT.pondLevel[n] > fl[fl.length - 1] + 1e-6) { link++; linkAt = `${p.id}`; } lines.push(`${p.name} ${TT.pondLevel[n].toFixed(1)} m`); });
+  check('水系: 水面は 下流ほど低く、分かれ目・合流・溜池で 水が逆に流れない', W.length >= 4 && up === 0 && link === 0, `${lines.join(' / ')}${up ? ` 上がる所 ${up} (${upAt})` : ''}${link ? ` つながりの誤り ${link} (${linkAt})` : ''}`);
+
+  // 2) 用水路: 水面は 縁より 0.5 m (余水路 0.4 m) 以上下。堰の段は 0.4 m の倍数。暗渠は 道路の下だけ
+  let shallow = 0, shAt = '', badStep = 0, nWeir = 0, nUnder = 0, underOff = 0, poke = 0, pokeAt = '', minFree = Infinity;
+  W.forEach((w, n) => {
+    if (!isChannel(w.kind)) return;
+    const sp = WATER_SPEC[w.kind], ln = TT.water[n], R = w.pts;
+    for (let k = 0; k < R.length; k++) {
+      if (ln.under[k]) {
+        nUnder++;
+        let onRoad = false; st.net.forEachNear(R[k][0], R[k][1], 30, (o, _i, _t, d) => { if (d < o.hw + 10) onRoad = true; });
+        if (!onRoad) underOff++;
+        continue;
+      }
+      const free = ln.crest[k] - ln.levels[k];
+      minFree = Math.min(minFree, free);
+      if (free < sp.minDrop - 1e-6) { shallow++; shAt = `${w.id} #${k} ${free.toFixed(2)} m`; }
+    }
+    for (const k of ln.weirs) { nWeir++; const d = (ln.levels[k - 1] - ln.levels[k]) / sp.step; if (Math.abs(d - Math.round(d)) > 1e-3) badStep++; }
+    // 地形が コンクリートの面 (底・斜面) から出ない: 区間の中ほどで 横に 9 点
+    for (let s = 1; s < R.length - 2; s++) {
+      if (ln.under[s] || ln.under[s + 1] || ln.under[s - 1] || ln.under[s + 2]) continue;
+      const x = (R[s][0] + R[s + 1][0]) / 2, z = (R[s][1] + R[s + 1][1]) / 2;
+      // 分かれ目・合流の 水の中 (相手の水路の近く) は除く
+      let near = false;
+      for (const o of W) if (o !== w) for (const p of o.pts) if (Math.hypot(p[0] - x, p[1] - z) < 16) { near = true; break; }
+      if (near) continue;
+      let tx = R[s + 1][0] - R[s][0], tz = R[s + 1][1] - R[s][1]; const l = Math.hypot(tx, tz); tx /= l; tz /= l;
+      const crest = (ln.crest[s] + ln.crest[s + 1]) / 2;
+      for (let q = -4; q <= 4; q++) {
+        const d = (q / 4) * (sp.t + sp.apron), gx = x + tz * d, gz = z - tx * d;
+        const surf = Math.abs(d) > sp.t ? crest : channelSurface(sp, ln.levels[s], crest, Math.abs(d));
+        const g = hf.sample(gx, gz);
+        if (g > surf + 0.02) { poke++; pokeAt = `${w.id} #${s} d=${d.toFixed(1)} 地面 ${g.toFixed(2)} > 面 ${surf.toFixed(2)}`; }
+      }
+    }
+  });
+  check('用水路: 水面は 縁より 0.5 m (余水路 0.4 m) 以上下、堰は 0.4 m 刻み、暗渠は 道路の下、地面が コンクリートから出ない',
+    shallow === 0 && badStep === 0 && nWeir >= 8 && nUnder > 0 && underOff === 0 && poke === 0,
+    `縁から水面 最小 ${minFree.toFixed(2)} m${shallow ? ` 浅い ${shallow} (${shAt})` : ''}、堰 ${nWeir} か所${badStep ? ` 刻みの誤り ${badStep}` : ''}、暗渠の点 ${nUnder} (道路の外 ${underOff})、地面が出る ${poke}${poke ? ` (${pokeAt})` : ''}`);
+
+  // 3) 川・南川: 岸 (掘る幅の外) は 水面より 0.3 m 以上高い (あふれない)。合流・橋のそばは除く
+  let flood = 0, flAt = '', nb = 0;
+  W.forEach((w, n) => {
+    if (w.kind !== 'stream') return;
+    const sp = WATER_SPEC[w.kind], lv = TT.water[n].levels, R = w.pts;
+    for (let k = 1; k < R.length - 1; k++) {
+      let near = false;
+      for (const o of W) if (o !== w) for (const p of o.pts) if (Math.hypot(p[0] - R[k][0], p[1] - R[k][1]) < sp.W + 30) { near = true; break; }
+      if (near) continue;
+      let tx = R[k + 1][0] - R[k - 1][0], tz = R[k + 1][1] - R[k - 1][1]; const l = Math.hypot(tx, tz); tx /= l; tz /= l;
+      for (const sd of [-1, 1]) {
+        nb++;
+        const g = hf.sample(R[k][0] + tz * sd * sp.W, R[k][1] - tx * sd * sp.W);
+        if (g < lv[k] + 0.3) { flood++; flAt = `${w.id} #${k} 岸 ${g.toFixed(2)} 水面 ${lv[k].toFixed(2)}`; }
+      }
+    }
+  });
+  check('南川: 岸は 水面より 0.3 m 以上高い (あふれない)', nb > 100 && flood === 0, `${nb} 点${flood ? ` あふれる ${flood} (${flAt})` : ' すべて岸の内側'}`);
+
+  // 4) 溜池: 水際の外 (ρ 1.3) の地面は 水面より高い
+  let pondLow = 0, pondN = 0;
+  L.ponds.forEach((p, n) => {
+    for (let a = 0; a < 64; a++) {
+      const th = (a / 64) * Math.PI * 2, c = Math.cos(p.rot), s = Math.sin(p.rot);
+      const u = Math.cos(th) * p.rx * 1.35, v = Math.sin(th) * p.rz * 1.35, x = p.x + u * c - v * s, z = p.z + u * s + v * c;
+      if (W.some((w) => w.pts.some((q) => Math.hypot(q[0] - x, q[1] - z) < 14))) continue;   // 用水の入口
+      pondN++;
+      if (pondRho(p, x, z) > 1.3 && hf.sample(x, z) < TT.pondLevel[n] + 0.3) pondLow++;
+    }
+  });
+  check('溜池: 水際の外の地面は 水面より 0.3 m 以上高い', pondN > 0 && pondLow === 0, `${L.ponds.length} か所 ${pondN} 点、低い ${pondLow}`);
+
+  // 5) 中洲の林・祠: 林に木が立ち、祠と鳥居の所には立たない。建物の区画は 水路にかからない
+  const gr = L.groves[0], hok = L.pois.find((p) => p.kind === 'hokora')!;
+  const FF = new Forest(st.net, TT, st.sites, L.groves);
+  let nG = 0, nHok = 0;
+  FF.chunksNear(gr.x, gr.z, gr.r + 10, (c) => { for (let k = 0; k < c.n; k++) { const x = c.data[k * STRIDE], z = c.data[k * STRIDE + 2]; if (Math.hypot(x - gr.x, z - gr.z) < gr.r) nG++; if (Math.hypot(x - hok.x, z - hok.z) < 4) nHok++; } });
+  let lotHit = 0;
+  for (const l of L.lots) for (const w of W) { const sp = WATER_SPEC[w.kind], cx = l.x + l.w / 2, cz = l.z + l.d / 2; for (const p of w.pts) if (Math.hypot(p[0] - cx, p[1] - cz) < (isChannel(w.kind) ? sp.t + sp.apron : sp.W) + Math.hypot(l.w, l.d) / 2 - 1) { lotHit++; break; } }
+  check('中洲: 林に木が立つ (8 本以上)・祠の 4 m 以内に木がない、建物の区画が 水路にかからない', nG >= 8 && nHok === 0 && lotHit === 0, `中洲の木 ${nG} 本、祠のそば ${nHok}、水路にかかる区画 ${lotHit}`);
+
+  // 6) 走る地面: 用水路のまわりは 描いた断面 (底・斜面・縁・管理道・土手) の高さ。横に歩いて 段は 0.5 m 未満
+  {
+    const gi = newGround();
+    let nS = 0, bad = 0, badAt = '', jump = 0, jAt = '';
+    W.forEach((w, n) => {
+      if (!isChannel(w.kind)) return;
+      const sp = WATER_SPEC[w.kind], ln = TT.water[n], R = w.pts;
+      for (let s = 2; s < R.length - 3; s += 3) {
+        if (ln.under[s] || ln.under[s + 1] || ln.under[s - 1] || ln.under[s + 2]) continue;
+        let near = false;
+        for (const o of W) if (o !== w) for (const p of o.pts) if (Math.hypot(p[0] - R[s][0], p[1] - R[s][1]) < 20) { near = true; break; }
+        if (near || L.ponds.some((p) => pondRho(p, R[s][0], R[s][1]) < 1.4)) continue;
+        const x = (R[s][0] + R[s + 1][0]) / 2, z = (R[s][1] + R[s + 1][1]) / 2;
+        let tx = R[s + 1][0] - R[s][0], tz = R[s + 1][1] - R[s][1]; const l = Math.hypot(tx, tz); tx /= l; tz /= l;
+        const crest = (ln.crest[s] + ln.crest[s + 1]) / 2;
+        let prev = NaN;
+        for (let d = -(sp.t + sp.apron + 6); d <= sp.t + sp.apron + 6; d += 0.1) {
+          const gx = x + tz * d, gz = z - tx * d, y = st.ground(gx, gz, gi).y, ad = Math.abs(d);
+          if (ad <= sp.t + sp.apron && Math.abs(ad * 10 - Math.round(ad * 10)) < 1e-6 && Math.round(ad * 10) % 5 === 0) {
+            nS++;
+            const want = ad <= sp.t ? channelSurface(sp, ln.levels[s], crest, ad) : crest;
+            if (Math.abs(y - want) > 0.03) { bad++; badAt = `${w.id} #${s} d=${d} ${y.toFixed(2)} ≠ ${want.toFixed(2)}`; }
+          }
+          if (!Number.isNaN(prev) && Math.abs(y - prev) > 0.25) { jump++; jAt = `${w.id} #${s} d=${d} ${prev.toFixed(2)}→${y.toFixed(2)}`; }
+          prev = y;
+        }
+      }
+    });
+    check('用水路: 走る地面は 描いた断面どおり (底・斜面・縁・管理道)、横切っても 段がない (10 cm ごとに 25 cm 未満)', nS > 1000 && bad === 0 && jump === 0, `${nS} 点、ずれ ${bad}${bad ? ` (${badAt})` : ''}、段 ${jump}${jump ? ` (${jAt})` : ''}`);
+  }
 }
 
 console.log(failed ? `\n${failed} 件失敗` : '\nすべてOK');

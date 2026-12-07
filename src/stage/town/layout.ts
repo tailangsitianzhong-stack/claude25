@@ -71,9 +71,26 @@ export interface Poi { name: string; x: number; z: number; kind: string; desc: s
 export interface Lot { x: number; z: number; w: number; d: number; floors: number; zone: Zone }
 export type Zone = 'cbd' | 'mixed' | 'res' | 'old';
 
+/**
+ * 水の流れ (F1)。点は 上流 → 下流。
+ *  river: 大きな川 (潮見川) / stream: 小さな川 (南川) / canal: 用水路 (コンクリートの U 字) / ditch: 小さな水路
+ * from: 上流端が どの水路の何番目の点から分かれるか、into: 下流端が どこへ流れ込むか
+ */
+export type WaterKind = 'river' | 'stream' | 'canal' | 'ditch';
+export interface WaterLink { id: string; k: number }
+export interface Waterway { id: string; name: string; kind: WaterKind; pts: P2[]; from?: WaterLink; into?: WaterLink }
+/** 溜池 (楕円)。from: 流れ込む水路 */
+export interface Pond { id: string; name: string; x: number; z: number; rx: number; rz: number; rot: number; from: string }
+/** 木を必ず茂らせる所 (中洲の林など) */
+export interface Grove { x: number; z: number; r: number; /** 木を立てない 丸 (祠のまわり) */ open?: { x: number; z: number; r: number } }
+
 export interface TownLayout {
   roads: RoadDef[];
+  /** 潮見川 (= waterways[0].pts) */
   river: P2[];
+  waterways: Waterway[];
+  ponds: Pond[];
+  groves: Grove[];
   rail: P2[];
   town: { x0: number; x1: number; z0: number; z1: number; cell: number; cbd: P2 };
   lots: Lot[];
@@ -467,6 +484,7 @@ export function buildTownLayout(): TownLayout {
   // ---- 川・鉄道 ----
   // 川: 西の山すそ (西連絡道の東) から街を斜めに流れて漁港へ
   const river = catmull([[-1120, 405], [-950, 430], [-740, 240], [-640, -80], [-520, -380], [-440, -700], [-400, -980], [-390, coastZ(-390) - 20]], 6);
+  const water = buildWaterways(river);
   const rail = catmull([[-2500, 410], [-1500, 360], [-600, 305], [600, 300], [1500, 340], [2500, 400]], 6);
 
   // ---- 鉄道 (複線)。街の外は山の中へトンネルで入る (坑口の手前まで) ----
@@ -495,7 +513,44 @@ export function buildTownLayout(): TownLayout {
     { name: '潮見IC', x: 0, z: 1510, kind: 'ic', desc: '中央大通りと高速の接続' },
     { name: '西IC', x: -1250, z: 1580, kind: 'ic', desc: '西連絡道の入口' },
     { name: '東IC', x: 1300, z: 1610, kind: 'ic', desc: '東連絡道の入口' },
+    ...water.pois,
   ];
 
-  return { roads, river, rail, town, lots, pois, start: { x: 0, z: 640, heading: 0 }, interchanges };
+  return { roads, river, waterways: water.waterways, ponds: water.ponds, groves: water.groves, rail, town, lots, pois, start: { x: 0, z: 640, heading: 0 }, interchanges };
+}
+
+/** 点列の中で p にいちばん近い点の番号 */
+function nearestK(P: P2[], p: P2) { let b = 0, bd = Infinity; for (let k = 0; k < P.length; k++) { const d = (P[k][0] - p[0]) ** 2 + (P[k][1] - p[1]) ** 2; if (d < bd) { bd = d; b = k; } } return b; }
+
+/**
+ * 南の水 (F1): 南川 (西の山すそから北へ流れて 潮見川に合流) と、そこから分かれて東へ
+ * 平地を横切る用水路 (溜池まで)。分かれ目は 上流の南川から用水路へ流れる 余水路 で囲まれた 三角の中洲 (林と祠)
+ */
+function buildWaterways(river: P2[]) {
+  const ji = nearestK(river, [-982, 434]);   // 街路 (x = −960) の橋より 上流で合流
+  const minami = catmull([[-1050, 1310], [-1022, 1200], [-1004, 1090], [-997, 980], [-993, 860], [-991, 740], [-989, 620], [-987, 525], [-985, 470], river[ji]], 6);
+  const fk = nearestK(minami, [-1002, 1062]);
+  const canal = catmull([minami[fk], [-972, 1046], [-935, 1024], [-880, 1009], [-760, 1002], [-400, 1000], [-60, 1000], [60, 1000], [420, 1003], [690, 1022], [790, 1068], [808, 1082]], 6);
+  // 余水路: 分かれ目より上流の南川から 用水路へ (水面は 南川 ≥ 余水路 ≥ 用水路)
+  const uk = nearestK(minami, [-1016, 1165]);
+  const ck = nearestK(canal, [-905, 1013]);
+  const spill = catmull([minami[uk], [-985, 1150], [-950, 1110], [-922, 1060], canal[ck]], 5);
+  const waterways: Waterway[] = [
+    { id: 'shiomi', name: '潮見川', kind: 'river', pts: river },
+    { id: 'minami', name: '南川', kind: 'stream', pts: minami, into: { id: 'shiomi', k: ji } },
+    { id: 'yosui', name: '南用水', kind: 'canal', pts: canal, from: { id: 'minami', k: fk } },
+    { id: 'yosuiro', name: '余水路', kind: 'ditch', pts: spill, from: { id: 'minami', k: uk }, into: { id: 'yosui', k: ck } },
+  ];
+  const ponds: Pond[] = [{ id: 'tameike', name: '南の溜池', x: 865, z: 1118, rx: 72, rz: 48, rot: 0.45, from: 'yosui' }];
+  // 中洲: 南川・用水路・余水路に囲まれた 三角の 内側
+  const tri: P2[] = [minami[uk], minami[fk], canal[ck]];
+  const cx = (tri[0][0] + tri[1][0] + tri[2][0]) / 3, cz = (tri[0][1] + tri[1][1] + tri[2][1]) / 3;
+  const hx = cx + 6, hz = cz + 4;
+  const groves: Grove[] = [{ x: cx, z: cz, r: 30, open: { x: hx, z: hz, r: 9 } }];
+  const pois: Poi[] = [
+    { name: '中洲の祠', x: hx, z: hz, kind: 'hokora', desc: '南川と用水の分かれ目' },
+    { name: '南用水の水門', x: minami[fk][0], z: minami[fk][1], kind: 'gate', desc: '南川から用水を取る' },
+    { name: '南の溜池', x: 865, z: 1118, kind: 'pond', desc: '用水のたどり着く池' },
+  ];
+  return { waterways, ponds, groves, pois };
 }

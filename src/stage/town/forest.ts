@@ -12,7 +12,7 @@
  *   トンネルの上 (山の中) は道路から離れていなくてよい。
  * 当たり判定: 舗装端から 12 m 以内の木だけ 幹 (0.8 m 角) に当たる (それより奥は見た目だけ)。
  */
-import { BOUNDS } from './layout';
+import { BOUNDS, type Grove } from './layout';
 import type { Road, RoadNetwork } from '../roads';
 import { Ground, type Terrain } from '../terrain';
 import { padContains, polyEdgeDist, type Sites } from './sites';
@@ -147,7 +147,7 @@ export class Forest {
   /** 作った まとまりの数と 時間 (検査・計測用) */
   built = 0; buildMs = 0;
 
-  constructor(readonly net: RoadNetwork, readonly terrain: Terrain, readonly sites: Sites) {
+  constructor(readonly net: RoadNetwork, readonly terrain: Terrain, readonly sites: Sites, readonly groves: Grove[] = []) {
     this.nci = Math.ceil((BOUNDS.x1 - BOUNDS.x0) / CHUNK);
     this.ncj = Math.ceil((BOUNDS.z1 - BOUNDS.z0) / CHUNK);
     // 道路の各点の 右向き曲率 (急カーブの内側を広くあける)
@@ -241,14 +241,24 @@ export class Forest {
   }
 
   /** (x, z) に 木を立ててよいか (道路以外の条件)。i, j は 地形の格子の番号 */
-  private groundOk(x: number, z: number) {
+  /** 林を茂らせる所 (中洲など) の濃さ (0..0.9)。祠のまわりは −1 (立てない) */
+  private groveAt(x: number, z: number) {
+    let v = 0;
+    for (const g of this.groves) {
+      if (g.open && Math.hypot(x - g.open.x, z - g.open.z) < g.open.r) return -1;
+      v = Math.max(v, 0.9 * (1 - sstep(g.r * 0.6, g.r, Math.hypot(x - g.x, z - g.z))));
+    }
+    return v;
+  }
+
+  private groundOk(x: number, z: number, riverCells = RIVER_CLEAR_CELLS) {
     const T = this.terrain, hf = T.hf;
     const ci = Math.round((x - hf.x0) / hf.step), cj = Math.round((z - hf.z0) / hf.step);
     if (ci < 2 || cj < 2 || ci >= hf.nx - 2 || cj >= hf.nz - 2) return false;
     const k0 = cj * hf.nx + ci;
     if (T.kind[k0] !== Ground.Grass || T.holes[k0]) return false;
     // 近くの 海・砂浜・街の区画・法面の小段 (8 m)、川 (12 m)
-    const RR = RIVER_CLEAR_CELLS;
+    const RR = riverCells;
     for (let dj = -RR; dj <= RR; dj++) for (let di = -RR; di <= RR; di++) {
       const ii = ci + di, jj = cj + dj;
       if (ii < 0 || jj < 0 || ii >= hf.nx || jj >= hf.nz) continue;
@@ -278,11 +288,13 @@ export class Forest {
       if (x >= BOUNDS.x1 - 4 || z >= BOUNDS.z1 - 4) continue;
       const h = hf.sample(x, z);
       // 濃さ (標高・まだら) で間引く。稜線より上は 低木
-      const p = forestCover(x, z, h) * this.openness(x, z);
+      const gv = this.groveAt(x, z);
+      if (gv < 0) continue;
+      const p = Math.max(forestCover(x, z, h) * this.openness(x, z), gv);
       if (hash2(gi, gj, 3) >= p) continue;
       hf.gradient(x, z, g);
       if (Math.hypot(g.gx, g.gz) > MAX_SLOPE) continue;
-      if (!this.groundOk(x, z)) continue;
+      if (!this.groundOk(x, z, gv > 0 ? 1 : RIVER_CLEAR_CELLS)) continue;
       const rc = this.roadClearance(x, z);
       if (rc.clear < 0) continue;
       // 種類: 谷 (まわりより低い) は広葉樹、尾根は針葉樹。林ごとに まとまる

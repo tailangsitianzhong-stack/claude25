@@ -15,6 +15,7 @@ import { BBuf, TownProps, addBuilding, buildingMaterial, wireSegments } from './
 import { Buf } from './buf';
 import { RoadsideScene } from './roadside-scene';
 import { ForestScene } from './forest-scene';
+import { buildWaterScene } from './water-scene';
 import { forestCover, forestStand } from './forest';
 import { sstep } from '../geom';
 import { FOREST_BUDGET } from './forest-lod';
@@ -579,23 +580,12 @@ export class TownScene implements Scenery {
     }
   }
 
-  /** 川の水面 (下流ほど低い) */
+  /** 川・用水路・溜池の水面と 用水路の構造物 (water-scene.ts) */
   private buildRiver() {
-    const R = this.stage.layout.river, lv = this.stage.terrain.riverLevel, W = 15;
-    const pos: number[] = [], idx: number[] = [];
-    for (let i = 0; i < R.length; i++) {
-      const a = R[Math.max(0, i - 1)], b = R[Math.min(R.length - 1, i + 1)];
-      let tx = b[0] - a[0], tz = b[1] - a[1]; const l = Math.hypot(tx, tz) || 1; tx /= l; tz /= l;
-      pos.push(R[i][0] + tz * W, lv[i], R[i][1] - tx * W, R[i][0] - tz * W, lv[i], R[i][1] + tx * W);
-      if (i) { const k = (i - 1) * 2; idx.push(k, k + 1, k + 2, k + 1, k + 3, k + 2); }
-    }
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx); g.computeVertexNormals();
-    // 法線を上向きに揃える (向きの判定ミスで裏返らないように)
-    const n = g.getAttribute('normal'); for (let k = 0; k < n.count; k++) n.setXYZ(k, 0, 1, 0);
-    const m = new THREE.Mesh(g, this.riverMat); m.receiveShadow = true;
     this.riverMat.side = THREE.DoubleSide;
-    this.group.add(m);
+    const hf = this.stage.terrain.hf;
+    const w = buildWaterScene(this.stage, this.riverMat, { mat: this.terrainMat, color: (x, z, out) => { this.groundColor(Ground.Grass, hf.sample(x, z), 0.5, x, z, out); } });
+    this.group.add(w.group);
   }
 
   private buildSea() {
