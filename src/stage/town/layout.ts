@@ -534,7 +534,9 @@ function buildWaterways(river: P2[]) {
   // 余水路: 分かれ目より上流の南川から 用水路へ (水面は 南川 ≥ 余水路 ≥ 用水路)
   const uk = nearestK(minami, [-1016, 1165]);
   const ck = nearestK(canal, [-905, 1013]);
-  const spill = catmull([minami[uk], [-985, 1150], [-950, 1110], [-922, 1060], canal[ck]], 5);
+  // 用水の 区間の真ん中に つなぐ (合流口を 区間 1 つだけ 開ける)
+  const cm: P2 = [(canal[ck][0] + canal[ck + 1][0]) / 2, (canal[ck][1] + canal[ck + 1][1]) / 2];
+  const spill = catmull([minami[uk], [-985, 1150], [-950, 1110], [-922, 1060], cm], 5);
   const waterways: Waterway[] = [
     { id: 'shiomi', name: '潮見川', kind: 'river', pts: river },
     { id: 'minami', name: '南川', kind: 'stream', pts: minami, into: { id: 'shiomi', k: ji } },

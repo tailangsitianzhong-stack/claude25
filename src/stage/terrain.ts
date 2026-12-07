@@ -264,7 +264,10 @@ export function buildTerrain(layout: TownLayout, net: RoadNetwork, sites?: Sites
       }
       // 橋の下は床版から 1 m 以上空ける: 渡る道路の高さで水位を抑え、上流は急流 (15%) でつなぐ
       const cum = [0]; for (let i = 1; i < R.length; i++) cum.push(cum[i - 1] + Math.hypot(R[i][0] - R[i - 1][0], R[i][1] - R[i - 1][1]));
+      let bx0 = Infinity, bx1 = -Infinity, bz0 = Infinity, bz1 = -Infinity;
+      for (const p of R) { bx0 = Math.min(bx0, p[0]); bx1 = Math.max(bx1, p[0]); bz0 = Math.min(bz0, p[1]); bz1 = Math.max(bz1, p[1]); }
       for (const r of net.roads) for (let i = 0; i < r.n; i++) {
+        if (r.x[i] < bx0 - sp.bridgeR || r.x[i] > bx1 + sp.bridgeR || r.z[i] < bz0 - sp.bridgeR || r.z[i] > bz1 + sp.bridgeR) continue;
         let best = Infinity, bk = -1;
         for (let k = 0; k < R.length; k++) { const d = (R[k][0] - r.x[i]) ** 2 + (R[k][1] - r.z[i]) ** 2; if (d < best) { best = d; bk = k; } }
         if (best > sp.bridgeR * sp.bridgeR) continue;

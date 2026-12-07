@@ -28,6 +28,8 @@ import { Forest, forestCover, ROCK_EDGE, ROCK_SLOPE, STRIDE, ROAD_CLEAR, RAIL_CL
 import { Ground, WATER_SPEC, isChannel, channelSurface, pondRho } from '../src/stage/terrain';
 import { ForestPicker, FOREST_BUDGET, TRIS, INST } from '../src/stage/town/forest-lod';
 import { buildTreeGeometries } from '../src/stage/town/forest-scene';
+import { buildWaterScene } from '../src/stage/town/water-scene';
+import * as THREE from 'three';
 
 let failed = 0;
 function check(name: string, ok: boolean, detail: string) {
@@ -1282,6 +1284,85 @@ for (const LAT of [0.7, 0.9]) {
     });
     check('用水路: 走る地面は 描いた断面どおり (底・斜面・縁・管理道)、横切っても 段がない (10 cm ごとに 25 cm 未満)', nS > 1000 && bad === 0 && jump === 0, `${nS} 点、ずれ ${bad}${bad ? ` (${badAt})` : ''}、段 ${jump}${jump ? ` (${jAt})` : ''}`);
   }
+  // 7) つながり: 描いた水面が 川・水路の中心線に沿って 途切れない (暗渠を除く)、分かれ目・合流・溜池で 水が つながる、
+  //    水面のすぐ上 (10 cm) を 流れに沿って進んでも 構造物 (壁・水門の扉・段) に ぶつからない
+  {
+    const ws = buildWaterScene(st, new THREE.MeshBasicMaterial(), { mat: new THREE.MeshBasicMaterial(), color: (_x, _z, o) => { o.setRGB(0, 1, 0); } });
+    // 落ちる水 (白い泡の面) は 水なので 壁に数えない
+    const foam = new THREE.Color(0xdfe7e6);
+    const tris = (m: THREE.Mesh) => {
+      const g = m.geometry, p = g.getAttribute('position').array as ArrayLike<number>, ix = g.getIndex()!.array as ArrayLike<number>, cl = g.getAttribute('color')?.array as ArrayLike<number> | undefined;
+      const out: number[][] = [];
+      for (let k = 0; k < ix.length; k += 3) {
+        if (cl && Math.abs(cl[ix[k] * 3] - foam.r) < 1e-3 && Math.abs(cl[ix[k] * 3 + 1] - foam.g) < 1e-3 && Math.abs(cl[ix[k] * 3 + 2] - foam.b) < 1e-3) continue;
+        out.push([ix[k], ix[k + 1], ix[k + 2]].flatMap((v) => [p[v * 3], p[v * 3 + 1], p[v * 3 + 2]]));
+      }
+      return out;
+    };
+    const [wMesh, sMesh] = ws.group.children as THREE.Mesh[];
+    const WT = tris(wMesh), ST = tris(sMesh), CELLW = 8;
+    const index = (T: number[][]) => { const m = new Map<number, number[][]>(); for (const t of T) { const x0 = Math.floor(Math.min(t[0], t[3], t[6]) / CELLW), x1 = Math.floor(Math.max(t[0], t[3], t[6]) / CELLW), z0 = Math.floor(Math.min(t[2], t[5], t[8]) / CELLW), z1 = Math.floor(Math.max(t[2], t[5], t[8]) / CELLW); for (let j = z0; j <= z1; j++) for (let i = x0; i <= x1; i++) { const k = j * 100000 + i; let a = m.get(k); if (!a) { a = []; m.set(k, a); } a.push(t); } } return m; };
+    const WI = index(WT), SI = index(ST);
+    // (x, z) の 水面の高さ (いちばん高い)。なければ null
+    const waterAt = (x: number, z: number) => {
+      let best: number | null = null;
+      for (const t of WI.get(Math.floor(z / CELLW) * 100000 + Math.floor(x / CELLW)) ?? []) {
+        const ax = t[0], az = t[2], bx = t[3], bz = t[5], cx = t[6], cz = t[8];
+        const d = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz); if (Math.abs(d) < 1e-9) continue;
+        const u = ((bz - cz) * (x - cx) + (cx - bx) * (z - cz)) / d, v = ((cz - az) * (x - cx) + (ax - cx) * (z - cz)) / d, w = 1 - u - v;
+        if (u < -1e-4 || v < -1e-4 || w < -1e-4) continue;   // 頂点は float32 (継ぎ目の丸め)
+        const y = u * t[1] + v * t[4] + w * t[7];
+        if (best === null || y > best) best = y;
+      }
+      return best;
+    };
+    // 線分 (a → b) が 構造物の三角形に当たるか
+    const blocked = (a: number[], b: number[]) => {
+      const keys = new Set<number>();
+      for (const p of [a, b, [(a[0] + b[0]) / 2, 0, (a[2] + b[2]) / 2]]) keys.add(Math.floor(p[2] / CELLW) * 100000 + Math.floor(p[0] / CELLW));
+      const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
+      for (const key of keys) for (const t of SI.get(key) ?? []) {
+        const e1 = [t[3] - t[0], t[4] - t[1], t[5] - t[2]], e2 = [t[6] - t[0], t[7] - t[1], t[8] - t[2]];
+        const px = dy * e2[2] - dz * e2[1], py = dz * e2[0] - dx * e2[2], pz = dx * e2[1] - dy * e2[0];
+        const det = e1[0] * px + e1[1] * py + e1[2] * pz; if (Math.abs(det) < 1e-9) continue;
+        const sx = a[0] - t[0], sy = a[1] - t[1], sz = a[2] - t[2];
+        const u = (sx * px + sy * py + sz * pz) / det; if (u < 0 || u > 1) continue;
+        const qx = sy * e1[2] - sz * e1[1], qy = sz * e1[0] - sx * e1[2], qz = sx * e1[1] - sy * e1[0];
+        const v = (dx * qx + dy * qy + dz * qz) / det; if (v < 0 || u + v > 1) continue;
+        const tt = (e2[0] * qx + e2[1] * qy + e2[2] * qz) / det; if (tt >= 0 && tt <= 1) return t.map((v) => v.toFixed(2)).join(',');
+      }
+      return '';
+    };
+    let gaps = 0, gapAt = '', walls = 0, wallAt = '', nS = 0;
+    const paths: { name: string; pts: P2[]; skip: (x: number, z: number) => boolean }[] = [];
+    W.forEach((w, n) => {
+      const ln = TT.water[n], unders = w.pts.filter((_, k) => ln.under[k]);
+      paths.push({ name: w.id, pts: w.pts, skip: (x, z) => unders.some((p) => Math.hypot(p[0] - x, p[1] - z) < 14) });
+    });
+    // 溜池へ: 用水の終わりから 池の中心まで
+    L.ponds.forEach((p) => { const fw = W.find((w) => w.id === p.from)!; paths.push({ name: `${fw.id}→${p.id}`, pts: [fw.pts[fw.pts.length - 1], [p.x, p.z]], skip: () => false }); });
+    for (const pa of paths) {
+      let prev: number[] | null = null;
+      for (let s = 0; s < pa.pts.length - 1; s++) {
+        const [ax, az] = pa.pts[s], [bx, bz] = pa.pts[s + 1], L2 = Math.hypot(bx - ax, bz - az), n = Math.max(1, Math.ceil(L2 / 0.5));
+        for (let q = 0; q < n; q++) {
+          const x = ax + (bx - ax) * q / n, z = az + (bz - az) * q / n;
+          if (pa.skip(x, z)) { prev = null; continue; }
+          nS++;
+          const y = waterAt(x, z);
+          if (y === null) { gaps++; if (gaps <= 6) gapAt += ` ${pa.name} (${x.toFixed(1)}, ${z.toFixed(1)})`; prev = null; continue; }
+          const cur = [x, y + 0.1, z];
+          // 堰では 上の水面の高さのまま 進んでから落ちる
+          const hitT = prev ? blocked([prev[0], Math.max(prev[1], cur[1]), prev[2]], [x, Math.max(prev[1], cur[1]), z]) : '';
+          if (hitT) { walls++; wallAt = `${pa.name} (${x.toFixed(1)}, ${z.toFixed(1)}, ${cur[1].toFixed(2)}) 三角形 ${hitT}`; }
+          prev = cur;
+        }
+      }
+    }
+    check('水系のつながり: 水面が 中心線に沿って途切れない (暗渠を除く)、分かれ目・合流・溜池で つながり、流れに沿って 壁に当たらない',
+      nS > 5000 && gaps === 0 && walls === 0, `${paths.length} 本 ${nS} 点、水面なし ${gaps}${gaps ? ` (${gapAt})` : ''}、壁 ${walls}${walls ? ` (${wallAt})` : ''}`);
+  }
+
 }
 
 console.log(failed ? `\n${failed} 件失敗` : '\nすべてOK');

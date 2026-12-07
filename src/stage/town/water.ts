@@ -16,7 +16,8 @@ export function channelActive(L: TownLayout, T: Terrain, n: number) {
   const ww = L.waterways[n], R = ww.pts, line = T.water[n];
   const byId = (id: string) => L.waterways.find((w) => w.id === id) ?? null;
   const from = ww.from ? byId(ww.from.id) : null, into = ww.into ? byId(ww.into.id) : null;
-  const reach = (w: Waterway | null) => !w ? 0 : isChannel(w.kind) ? WATER_SPEC[w.kind].t + 0.2 : WATER_SPEC[w.kind].kindR + 1.5;
+  // 川からは 岸の外 (水門) から。用水路へは 相手の縁 (斜面の上端) まで描いて 合流口につなぐ
+  const reach = (w: Waterway | null) => !w ? 0 : isChannel(w.kind) ? WATER_SPEC[w.kind].t - 0.05 : WATER_SPEC[w.kind].kindR + 1.5;
   const inPond = (p: [number, number]) => L.ponds.some((q) => pondRho(q, p[0], p[1]) < 1.04);
   return R.map((p, i) => !line.under[i] && !inPond(p)
     && !(from && i < R.length / 2 && distToLine(from.pts, p[0], p[1]) < reach(from))
