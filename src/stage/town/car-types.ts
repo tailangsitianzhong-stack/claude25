@@ -47,6 +47,8 @@ export interface CarSpec {
   ovF: number;        // 前のオーバーハング (前軸の位置 u)
   tread: number;      // トレッド (左右のタイヤの中心の間隔)
   tireR: number; tireW: number;
+  /** 前輪が後輪と違う大きさ (トラクター)。ないと tireR / tireW */
+  tireRF?: number; tireWF?: number;
   dualRear?: boolean; // 後輪がダブルタイヤ
   top: Pt[];
   bottom: Pt[];
@@ -70,7 +72,9 @@ export interface CarSpec {
   accel: number; vf: number;
   /** 走り方: heavy = 大型寄り (高速の追い越し車線に入らない、車間を広く) / keepLeft = 左 (遅い側) の車線を好む */
   heavy?: boolean; keepLeft?: boolean;
-  mix: { exp: number; town: number; local: number; rural: number };
+  mix: { exp: number; town: number; local: number; rural: number; /** 田舎道・農道 (ないと local) */ farm?: number };
+  /** トラクター: 田舎道・農道だけを走る、地上高が高い */
+  tractor?: boolean;
 }
 
 // よく使う色 (国内の新車の色の構成をおおまかに: 白・パール 3〜4割、黒 2割、銀・灰 1〜2割)
@@ -247,6 +251,20 @@ export const CAR_SPECS: CarSpec[] = [
   },
 ];
 
+// 田園の車: トラクター (田舎道・農道だけ)。後輪が大きく、キャビンは後輪のあいだの上
+CAR_SPECS.push({
+  id: 'tractor', name: 'トラクター', ref: 'クボタ・ヤンマー 30〜40 馬力 キャビン付き 系',
+  L: 3.20, W: 1.80, H: 2.45, wb: 1.80, ovF: 0.62, tread: 1.42, tireR: 0.66, tireW: 0.36, tireRF: 0.42, tireWF: 0.22,
+  top: [[0, 0.55, 'bumper'], [0.02, 0.80, 'face'], [0.05, 1.22, 'hood'], [1.25, 1.38], [1.30, 1.40, 'glassF'], [1.40, 2.30], [1.48, 2.45, 'roof'], [2.70, 2.45], [2.78, 2.38, 'glassR'], [2.84, 1.42, 'back'], [3.16, 1.40], [3.20, 1.00]],
+  bottom: [[0, 0.55], [0.20, 0.42], [1.20, 0.42], [1.60, 0.80], [3.20, 0.80]],
+  plan: [[0, 0.38], [1.20, 0.40], [1.32, 0.56], [3.20, 0.56]], roofW: 1.0,
+  belt: [[1.30, 1.40], [2.84, 1.40]], pillars: [[2.10, 0.06]],
+  head: { y: 1.05, h: 0.12, w: 0.10, shape: 'round' }, tail: { y: 1.30, h: 0.12, w: 0.10, shape: 'h' },
+  paints: [[0xd8641e, 3], [0xc8322a, 1.5], [0x2f7a3c, 1.2], [0x2f63b0, 0.8], [0xe6e2d6, 0.5]],
+  accel: 0.7, vf: 0.72, mix: { exp: 0, town: 0, local: 0, rural: 0, farm: 0.7 },
+  heavy: true, keepLeft: true, tractor: true,
+});
+
 // 大型車 (路線バス・トレーラー): 交通の決まりが ほかの車種と違う (traffic.ts)
 CAR_SPECS.push(
   {
@@ -308,11 +326,13 @@ export function validateCarSpecs(specs = CAR_SPECS): string[] {
     for (const need of ['bumper', 'glassF', 'roof'] as Seg[]) if (!segs.includes(need)) e(`${need} がない`);
     if (!c.bed && !segs.includes('glassR')) e('リアガラスがない');
     // タイヤ: 車輪の上に車体の下面があり、地面との間 (最低地上高) が 12〜26 cm
-    for (const ua of [c.ovF, c.ovF + c.wb]) {
-      if (ua - c.tireR < 0.05 || ua + c.tireR > c.L - 0.05) e(`タイヤが車体の外 (u ${ua.toFixed(2)})`);
+    for (const [ua, r] of [[c.ovF, c.tireRF ?? c.tireR], [c.ovF + c.wb, c.tireR]]) {
+      if (ua - r < 0.05 || ua + r > c.L - 0.05) e(`タイヤが車体の外 (u ${ua.toFixed(2)})`);
     }
+    if (c.tractor) { /* トラクター: 地上高は高い (検査しない) */ } else {
     const minClear = c.bed ? c.bed.frameY : profileY(c.bottom, c.ovF + c.wb / 2) ?? 0;
     if (c.bed ? minClear < 0.15 || minClear > c.bed.floor - 0.15 : minClear < 0.12 || minClear > 0.26) e(`最低地上高 ${minClear.toFixed(2)}m`);
+    }
     // 幅: 全幅とトレッド・タイヤ幅
     if (c.tread + c.tireW > c.W + 0.01) e(`タイヤが車幅からはみ出す (${(c.tread + c.tireW).toFixed(2)} > ${c.W})`);
     if (c.tread < c.W - 0.42) e(`トレッドが狭すぎる`);

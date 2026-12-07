@@ -9,15 +9,21 @@ import { rectCorners, type Farm, type Part, type Rect } from './farm';
 const C = (h: number) => new THREE.Color(h);
 const WINDOW = C(0x39444f), DOOR = C(0x5a4630), WOODD = C(0x5e4a34), TRUNK = C(0x5a4630), FRAME = C(0xe6e8e4), PLANT = C(0x3f7f2c);
 const GREENS = [C(0x1f4a2c), C(0x25552f), C(0x2c5e34)], BROAD = [C(0x4f8a35), C(0x5d9a3c), C(0x467e30)];
+const NIGHT_WIN = C(0xffd08a), NIGHT_LAMP = C(0xfff2d0);
 const STRAW = C(0xd8bd6a), CLOTH = C(0x4a6fa0), SKIN = C(0xd9b48a);
 
 export class FarmScene {
   readonly group = new THREE.Group();
   /** 三角形の数 (検査用) */
   readonly triangles: number;
+  private winMat: THREE.MeshBasicMaterial;
+  private lampMat: THREE.MeshBasicMaterial;
+  private poolMat: THREE.MeshBasicMaterial;
+  private poolMesh: THREE.Mesh;
 
   constructor(farm: Farm, ground: (x: number, z: number) => number) {
-    const b = new Buf(), glass = new Buf();
+    const b = new Buf(), glass = new Buf(), win = new Buf(), lamp = new Buf(), pool = new Buf();
+    let wk = 0;
     const P = (r: Rect, u: number, v: number, y: number) => [r.x + r.ux * u - r.uz * v, y, r.z + r.uz * u + r.ux * v];
 
     // 切妻の建物 (長さ方向 u、棟も u)
@@ -31,7 +37,18 @@ export class FarmScene {
       for (const su of [-1, 1]) b.tri(q(su * p.hl, -p.hw, e), q(su * p.hl, p.hw, e), q(su * p.hl, 0, e + p.ridge), wall);
       if (p.kind === 'house') {
         // 道路側 (v < 0) の窓と玄関、棟の端の窓
-        for (const u of [-3.8, -1.4, 3.6]) b.quad(q(u - 0.7, -p.hw - 0.03, y + 1.0), q(u + 0.7, -p.hw - 0.03, y + 1.0), q(u + 0.7, -p.hw - 0.03, y + 2.3), q(u - 0.7, -p.hw - 0.03, y + 2.3), WINDOW);
+        for (const u of [-3.8, -1.4, 3.6]) {
+          // 窓 (夜に灯る。部屋ごとに 明るさを変え、ときどき消えている)
+          const k = wk++, on = Math.sin(k * 12.9898 + p.x * 0.1) * 43758.5453 % 1, lit = Math.abs(on) < 0.25 ? 0.08 : 0.55 + 0.45 * Math.abs(on);
+          win.quad(q(u - 0.7, -p.hw - 0.03, y + 1.0), q(u + 0.7, -p.hw - 0.03, y + 1.0), q(u + 0.7, -p.hw - 0.03, y + 2.3), q(u - 0.7, -p.hw - 0.03, y + 2.3), new THREE.Color(lit, lit * 0.92, lit * 0.8));
+        }
+        // 庭の灯り: 母屋の角に 柱と灯具
+        const lp = P(p, p.hl + 3, -p.hw - 2, 0);
+        b.box(lp, 1, 0, 0.07, 0.07, y - 0.3, y + 4.2, C(0x6f7377));
+        lamp.box([lp[0], 0, lp[2]], p.ux, p.uz, 0.26, 0.16, y + 3.98, y + 4.16, C(0xffffff));
+        // 地面に落ちる光の輪 (夜だけ 足し算で明るくする)
+        const R = 7, pc = (dx: number, dz: number) => [lp[0] + dx, ground(lp[0] + dx, lp[2] + dz) + 0.12, lp[2] + dz];
+        pool.quad(pc(-R, R), pc(R, R), pc(R, -R), pc(-R, -R), null, [0, 0, 1, 0, 1, 1, 0, 1]);
         b.quad(q(1.0, -p.hw - 0.03, y), q(2.2, -p.hw - 0.03, y), q(2.2, -p.hw - 0.03, y + 2.1), q(1.0, -p.hw - 0.03, y + 2.1), DOOR);
         // 縁側の庇
         b.box(P(p, 0, -p.hw - 0.7, 0), p.ux, p.uz, p.hl - 0.4, 0.7, y + 2.5, y + 2.58, roof);
@@ -112,7 +129,31 @@ export class FarmScene {
     const gmesh = new THREE.Mesh(glass.geometry(), new THREE.MeshStandardMaterial({ color: 0xe4f1ea, roughness: 0.25, metalness: 0, transparent: true, opacity: 0.33, side: THREE.DoubleSide, depthWrite: false }));
     gmesh.renderOrder = 1;
     this.group.add(gmesh);
-    this.triangles = (b.idx.length + glass.idx.length) / 3;
+    this.winMat = new THREE.MeshBasicMaterial({ vertexColors: true, color: WINDOW, side: THREE.DoubleSide });
+    this.lampMat = new THREE.MeshBasicMaterial({ color: 0x8a8d90 });
+    this.group.add(new THREE.Mesh(win.geometry(), this.winMat), new THREE.Mesh(lamp.geometry(), this.lampMat));
+    // 光の輪: 中心が明るく 縁で 0 になる 丸い模様
+    const n = 32, tex = new Uint8Array(n * n * 4);
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+      const d = Math.min(1, Math.hypot(i + 0.5 - n / 2, j + 0.5 - n / 2) / (n / 2)), v = Math.round(255 * (1 - d) ** 2);
+      tex.set([v, v, v, 255], (j * n + i) * 4);
+    }
+    const map = new THREE.DataTexture(tex, n, n); map.needsUpdate = true; map.magFilter = THREE.LinearFilter;
+    this.poolMat = new THREE.MeshBasicMaterial({ map, color: 0x000000, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+    this.poolMesh = new THREE.Mesh(pool.geometry(), this.poolMat);
+    this.poolMesh.visible = false; this.poolMesh.renderOrder = 2;
+    this.group.add(this.poolMesh);
+    this.triangles = (b.idx.length + glass.idx.length + win.idx.length + lamp.idx.length + pool.idx.length) / 3;
     void rectCorners;
+  }
+
+  /** 夜: 窓が灯り、庭の灯りがつく (windows: 0..1 = 建物の窓と同じ、lamps: 街灯の明るさ) */
+  setNight(windows: number, lamps: number) {
+    const n = Math.min(1, windows / 2.2);      // 夜 2.2・夕方 0.5
+    this.winMat.color.copy(WINDOW).lerp(NIGHT_WIN, n);
+    const l = Math.min(1, lamps / 5);
+    this.lampMat.color.set(0x8a8d90).lerp(NIGHT_LAMP, l);
+    this.poolMat.color.setRGB(0.55, 0.48, 0.36).multiplyScalar(l);
+    this.poolMesh.visible = l > 0.3;
   }
 }

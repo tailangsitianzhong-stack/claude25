@@ -686,6 +686,7 @@ export class TownScene implements Scenery {
     this.crossingScene.setNight(lamps);
     this.trainScene?.setNight(lamps);
     this.railSideScene?.setNight(lamps);
+    this.farmScene.setNight(windows, lamps);
     this.roadside.applyTod(lamps);
   }
   /** トンネルの中の暗さ (world が日差しと空の明るさを落とす) */

@@ -6,6 +6,10 @@ import type { TownStage } from './stage/town/index';
 import { Ground } from './stage/terrain';
 import { TRAIN_LEN, trackOffset, type Train } from './stage/town/trains';
 import { railFrame } from './stage/town/rail-profile';
+import { plotAt } from './stage/town/fields';
+
+/** 田 (苗)・田 (実り)・野菜・麦・耕した畑 */
+const CROP_RGB: Record<number, [number, number, number]> = { 1: [62, 96, 52], 2: [118, 110, 54], 3: [58, 84, 44], 4: [112, 104, 64], 5: [84, 68, 50] };
 
 const MPP = 3;   // 下絵の 1 px = 3 m
 
@@ -42,13 +46,33 @@ export class Minimap {
       else if (kd === Ground.Lot) { r = 92; gg = 92; b = 88; }
       else if (kd === Ground.Sand) { r = 120; gg = 112; b = 86; }
       else if (kd === Ground.River) { r = 40; gg = 90; b = 110; }
-      else { const t = Math.min(1, Math.max(0, h / 160)); r = 44 + 30 * t; gg = 66 + 14 * t; b = 42 + 22 * t; }
+      else {
+        const t = Math.min(1, Math.max(0, h / 160)); r = 44 + 30 * t; gg = 66 + 14 * t; b = 42 + 22 * t;
+        // 田畑: 作物ごとの色 (平らな所だけ)
+        const q = plotAt(x, z);
+        if (q && q.crop && Math.abs(h - stage.terrain.shaped.sample(x, z)) < 0.25) [r, gg, b] = CROP_RGB[q.crop];
+      }
       const o = (py * W + px) * 4; img.data[o] = r; img.data[o + 1] = gg; img.data[o + 2] = b; img.data[o + 3] = 255;
     }
     g.putImageData(img, 0, 0);
     // 建物
     g.fillStyle = '#7d7a72';
     for (const bd of stage.town.buildings) g.fillRect((bd.x0 - hf.x0) / MPP, (bd.z0 - hf.z0) / MPP, Math.max(1, (bd.x1 - bd.x0) / MPP), Math.max(1, (bd.z1 - bd.z0) / MPP));
+    // 田舎の部品: 農家の建物・ビニールハウス (向きのある矩形)
+    const rect = (r: { x: number; z: number; ux: number; uz: number; hl: number; hw: number }) => {
+      g.beginPath();
+      [[-1, -1], [1, -1], [1, 1], [-1, 1]].forEach(([a, b], k) => {
+        const X = (r.x + r.ux * a * r.hl - r.uz * b * r.hw - hf.x0) / MPP, Y = (r.z + r.uz * a * r.hl + r.ux * b * r.hw - hf.z0) / MPP;
+        if (k) g.lineTo(X, Y); else g.moveTo(X, Y);
+      });
+      g.closePath(); g.fill();
+    };
+    if (stage.farm) {
+      g.fillStyle = '#7d7a72';
+      for (const s of stage.farm.steads) for (const pt of s.parts) rect(pt);
+      g.fillStyle = '#b8c8bf';
+      for (const gh of stage.farm.greenhouses) rect(gh);
+    }
     // PA・SA・駐車場・岸壁・防波堤
     for (const pad of stage.sites.pads) {
       g.fillStyle = pad.surface === 'asphalt' ? '#6c6f74' : '#9c9a92';

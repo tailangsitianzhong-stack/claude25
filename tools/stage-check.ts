@@ -583,7 +583,7 @@ for (const LAT of [0.7, 0.9]) {
       if (!finite) bad.push(`${c.id} LOD${lod}: 座標が不正`);
       if (Math.abs(L - c.L) > 0.08) bad.push(`${c.id} LOD${lod}: 全長 ${L.toFixed(3)} ≠ ${c.L}`);
       if (H < c.H - 0.03 || H > c.H + (c.roofItem ? 0.17 : 0.03)) bad.push(`${c.id} LOD${lod}: 全高 ${H.toFixed(3)} ≠ ${c.H}`);
-      if (W > c.W + 0.35 || W < c.W - 0.03) bad.push(`${c.id} LOD${lod}: 全幅 ${W.toFixed(3)} (表 ${c.W})`);
+      if (c.tractor ? W > c.W + 0.35 || W < Math.max(...c.plan.map((q) => q[1])) * c.W - 0.05 : W > c.W + 0.35 || W < c.W - 0.03) bad.push(`${c.id} LOD${lod}: 全幅 ${W.toFixed(3)} (表 ${c.W})`);
       if (b.min.y < -0.005) bad.push(`${c.id} LOD${lod}: 地面の下 ${b.min.y.toFixed(3)}`);
       if (Math.abs(b.min.z + b.max.z) > 0.1) bad.push(`${c.id} LOD${lod}: 前後の中心がずれている`);
       if (lod === 0) triMax = Math.max(triMax, p.length / 9);

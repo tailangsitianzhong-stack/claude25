@@ -69,11 +69,14 @@ const BUS_ROADS = new Set(['avenue', 'arterial', 'collector']);
 export const TRAILER_ROADS = new Set(['expressway', 'ramp', 'link', 'avenue', 'arterial']);
 /** トレーラーが曲がって入ってよい道路 (幹線街路へは曲がって入らない: 端が行き止まりの T 字路で 狭い街路へ曲がることになるため) */
 const TRAILER_TRUNK = new Set(['expressway', 'ramp', 'link', 'avenue']);
+/** トラクターが走る道路 */
+const FARM_ROADS = new Set(['farm', 'rural']);
 /** 走らせる車種 (すべて) */
 export const ENABLED_KINDS = CAR_SPECS.map((_, i) => i);
 /** 道路の種類 → 車種表の出やすさの区分 */
 function mixClass(t: string): keyof CarSpec['mix'] {
   if (t === 'expressway' || t === 'link' || t === 'ramp') return 'exp';
+  if (t === 'farm' || t === 'rural') return 'farm';
   if (t === 'avenue' || t === 'arterial' || t === 'collector') return 'town';
   if (t === 'local') return 'local';
   return 'rural';
@@ -445,7 +448,7 @@ export class TrafficSim {
     if (d < 55 || d > R) return;
     const s = sl.s + (this.rnd() - 0.5) * 30;
     const dir: 1 | -1 = r.sec.oneWay ? 1 : this.rnd() < 0.5 ? 1 : -1;
-    const cls = mixClass(r.type), kind: CarKind = pickW(this.kinds, (k) => CAR_SPECS[k].mix[cls], this.rnd()), spec = CAR_SPECS[kind];
+    const cls = mixClass(r.type), kind: CarKind = pickW(this.kinds, (k) => CAR_SPECS[k].mix[cls] ?? CAR_SPECS[k].mix.local, this.rnd()), spec = CAR_SPECS[kind];
     if (spec.bus && !BUS_ROADS.has(r.type)) return;
     if (spec.trailer && !TRAILER_ROADS.has(r.type)) return;
     // 幹線街路のトレーラーは、この先で大通りへ出られる向きにだけ出す
@@ -615,6 +618,8 @@ export class TrafficSim {
       // トレーラー: 大通り・高速へ出る動きだけ (なければ そのまま直進)
       if (sp.trailer && a.road.type !== 'expressway') { const ok = moves.filter((m) => TRAILER_TRUNK.has(m.to.road.type)); const th = moves.filter((m) => m.through); moves = ok.length ? ok : th.length ? th : moves; }
       if (sp.trailer && a.road.type === 'expressway') { const b = moves.filter((m) => m.through); const c = moves.filter((m) => m.kind !== 'diverge'); moves = b.length ? b : c.length ? c : moves; }
+      // トラクター: 田舎道・農道へ出る動きだけ (なければ そのまま)
+      if (sp.tractor) { const f = moves.filter((m) => FARM_ROADS.has(m.to.road.type)); if (f.length) moves = f; }
       // 直進 (同じ道路) を優先。高速の分流は 2 割、街の右左折は 3 割ほど
       const thr = moves.find((m) => m.through);
       let pick: Move;

@@ -168,10 +168,10 @@ export class Shape {
   hw(u: number) { return (interp(this.c.plan, u) * this.c.W) / 2; }
   /** タイヤハウスの上端の高さ (タイヤの所でなければ null) */
   arch(u: number) {
-    const c = this.c, R = c.tireR + 0.05;
-    for (const ua of [c.ovF, c.ovF + c.wb]) {
-      const d = u - ua;
-      if (Math.abs(d) < R) return c.tireR * 0.9 + Math.sqrt(R * R - d * d);
+    const c = this.c;
+    for (const [ua, r] of [[c.ovF, c.tireRF ?? c.tireR], [c.ovF + c.wb, c.tireR]]) {
+      const d = u - ua, R = r + 0.05;
+      if (Math.abs(d) < R) return r * 0.9 + Math.sqrt(R * R - d * d);
     }
     return null;
   }
@@ -237,7 +237,7 @@ export function trailerWheelSlots(c: CarSpec): WheelSlot[] {
 export function wheelSlots(c: CarSpec): WheelSlot[] {
   const out: WheelSlot[] = [];
   for (const s of [-1, 1]) {
-    out.push({ x: (s * c.tread) / 2, u: c.ovF, r: c.tireR, w: c.tireW, steer: true });
+    out.push({ x: (s * c.tread) / 2, u: c.ovF, r: c.tireRF ?? c.tireR, w: c.tireWF ?? c.tireW, steer: true });
     if (c.dualRear) {
       const xc = c.W / 2 - 1.05 * c.tireW - 0.02;
       for (const k of [-1, 1]) out.push({ x: s * (xc + k * 0.53 * c.tireW), u: c.ovF + c.wb, r: c.tireR, w: c.tireW, steer: false });
@@ -268,8 +268,9 @@ export function buildCarGeometry(c: CarSpec, lod: Lod): THREE.BufferGeometry {
     st.push(...sh.dlo);
     for (const [pu, pw] of c.pillars) st.push(pu - pw / 2, pu + pw / 2);
   }
-  const R = c.tireR + 0.05, na = [10, 4, 2][lod];
-  for (const ua of [c.ovF, c.ovF + c.wb]) {
+  const na = [10, 4, 2][lod];
+  for (const [ua, r] of [[c.ovF, c.tireRF ?? c.tireR], [c.ovF + c.wb, c.tireR]]) {
+    const R = r + 0.05;
     if (ua + R > sh.u1) continue;
     for (let k = 0; k <= na; k++) st.push(ua - R * Math.cos((Math.PI * k) / na));
     for (const e of [-R, R]) st.push(ua + e - 0.003, ua + e + 0.003);
