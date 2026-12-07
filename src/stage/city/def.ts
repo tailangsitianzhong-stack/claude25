@@ -234,6 +234,9 @@ export function buildCityLayout(): TownLayout {
     add({ id: 'pass', name: '瑞都峠', type: 'touge', pts, hs, struct: structOf(pts, hs, nat) });
   }
 
+  // ランプの構造を 格子の街路まで そろってから 決め直す (街路の上を 盛土で越えて 街路を埋めないように)
+  for (const r of rampDefs) r.struct = rampStruct(r, roads, nat, true);
+
   // ---- 鉄道 (C6): 東の山のトンネル (潮見へ) → 街を高架で東西に → 西の丘のトンネル ----
   add(buildCityRail(nat, basin, roads));
 

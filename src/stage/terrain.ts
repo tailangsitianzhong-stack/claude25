@@ -93,6 +93,12 @@ export function channelSurface(sp: WaterSpec, lvl: number, crest: number, d: num
   return bed + (crest - bed) * (d - sp.b) / (sp.t - sp.b);
 }
 
+/** 区間 s の前後 3 区間以内に 橋・高架 (struct 2) がある */
+function nearBridge(r: { n: number; struct: Uint8Array }, s: number) {
+  for (let k = Math.max(0, s - 3); k <= Math.min(r.n - 1, s + 4); k++) if (r.struct[k] === 2) return true;
+  return false;
+}
+
 export function buildTerrain(layout: TownLayout, net: RoadNetwork, sites?: Sites, land: Land = TOWN_LAND): Terrain {
   const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const { x0, x1, z0, z1 } = land.bounds, naturalHeight = land.natural, coastZ = land.coastZ;
@@ -162,6 +168,19 @@ export function buildTerrain(layout: TownLayout, net: RoadNetwork, sites?: Sites
         const x = x0 + i * STEP, z = z0 + j * STEP;
         const pr = segProject(x, z, ax, az, bx, bz);
         if (pr.d > R) continue;
+        // 橋・高架の近くの区間は 端より先 (端の点のまわりの円) を 前後の区間に任せる。
+        // 任せないと 橋の手前の区間の 端の円が 橋の下 (下を通る道路の歩道・車線) を 橋の高さまで埋める
+        if ((pr.t <= 0 || pr.t >= 1) && nearBridge(r, s)) {
+          const dir = pr.t <= 0 ? -1 : 1;
+          let owned = false;
+          for (let q = s + dir, k2 = 0; q >= 0 && q < r.n - 1 && k2 < 8; q += dir, k2++) {
+            const l2 = (r.x[q + 1] - r.x[q]) ** 2 + (r.z[q + 1] - r.z[q]) ** 2 || 1;
+            const tq = ((x - r.x[q]) * (r.x[q + 1] - r.x[q]) + (z - r.z[q]) * (r.z[q + 1] - r.z[q])) / l2;
+            if (tq >= 0 && tq <= 1) { owned = true; break; }
+            if (dir < 0 ? tq > 1 : tq < 0) break;      // 曲がりの外側のすき間 (どの区間の帯にも入らない) は 自分で
+          }
+          if (owned) continue;
+        }
         const off = pr.side * pr.d;
         const hr = r.surfaceH(s, pr.t, off);
         let w: number, tgt: number;

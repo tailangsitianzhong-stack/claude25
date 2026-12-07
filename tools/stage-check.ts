@@ -1998,6 +1998,39 @@ driveAll(city, '瑞都: ');
     bad.length === 0 && lines.length >= 6 && inTunnel, `${lines.join(' / ')}、トンネルの中 ${tunnels.length} / 6${bad.length ? '、' + bad.join(' / ') : ''}`);
 }
 
+// ---- 地形が 車道・歩道の上に出ない (描画される 4 m の三角形で。潮見・瑞都の全道路) ----
+{
+  const triH = (hf: Ground['hf'], x: number, z: number) => {
+    const fx0 = (x - hf.x0) / hf.step, fz0 = (z - hf.z0) / hf.step;
+    const i = Math.max(0, Math.min(hf.nx - 2, Math.floor(fx0))), j = Math.max(0, Math.min(hf.nz - 2, Math.floor(fz0)));
+    const fx = fx0 - i, fz = fz0 - j, H = (a: number, b: number) => hf.h[(j + b) * hf.nx + i + a];
+    return fx + fz <= 1 ? H(0, 0) + (H(1, 0) - H(0, 0)) * fx + (H(0, 1) - H(0, 0)) * fz : H(1, 1) + (H(0, 1) - H(1, 1)) * (1 - fx) + (H(1, 0) - H(1, 1)) * (1 - fz);
+  };
+  const lines: string[] = []; let ok = true;
+  for (const [mk, S] of [['潮見', st], ['瑞都', city]] as const) {
+    const hfm = S.terrain.hf; let worst = 0, at = '', n = 0, over = 0;
+    for (const r of S.net.roads) {
+      if (r.type === 'railway') continue;
+      const side = Math.max(r.sec.sidewalk, 0);
+      for (let s = 0; s < r.n - 1; s++) {
+        let nearT = false; for (let k = Math.max(0, s - 3); k <= Math.min(r.n - 1, s + 4); k++) if (r.struct[k] === 1) nearT = true;
+        if (nearT || (r.struct[s] && r.struct[s + 1])) continue;
+        for (const t of [0, 0.5]) {
+          const cx = r.x[s] + (r.x[s + 1] - r.x[s]) * t, cz = r.z[s] + (r.z[s + 1] - r.z[s]) * t;
+          for (let o = -(r.hw + side); o <= r.hw + side + 1e-6; o += 1) {
+            const d = triH(hfm, cx - r.tz[s] * o, cz + r.tx[s] * o) - r.surfaceH(s, t, o); n++;
+            if (d > 0.1) over++;
+            if (d > worst) { worst = d; at = `${r.id} (${(cx - r.tz[s] * o).toFixed(0)}, ${(cz + r.tx[s] * o).toFixed(0)}) 横 ${o.toFixed(1)} m`; }
+          }
+        }
+      }
+    }
+    if (worst > 0.5) ok = false;
+    lines.push(`${mk}: ${n} 点のうち 0.1 m 以上 上に出る ${over} 点、最大 ${worst.toFixed(2)} m ${at}`);
+  }
+  check('地形が 車道・歩道の上に出ない (描画の三角形で 0.5 m 以内。橋の下を通る道路・ランプの高架の下の街路も)', ok, lines.join(' / '));
+}
+
 // ---- C8: 夜に光る看板 ----
 {
   const C = city, ex = C.extras, B = C.town.buildings.filter((b) => !b.tower && !b.mall), hf = C.terrain.hf, P = C.layout.promenades ?? [];

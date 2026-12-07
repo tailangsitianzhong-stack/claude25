@@ -6,7 +6,7 @@
 import type { TowerSpec } from './tower';
 import type { Promenade } from './extras';
 import { catmull, clamp, cumLength, movingAverage, mulberry32, primLength, sstep, turtle, type P2, type Prim } from '../geom';
-import type { RoadType } from '../scale';
+import { SECTIONS, sectionWidth, type RoadType } from '../scale';
 
 export interface Bounds { x0: number; x1: number; z0: number; z1: number }
 export const BOUNDS: Bounds = { x0: -2500, x1: 2500, z0: -2000, z1: 2000 };
@@ -344,7 +344,7 @@ export function buildTrumpet(id: string, name: string, expPts: P2[], expHs: numb
  * 立体交差の構造: ランプが他の道路の上を LEVEL 以上高く通る所 (前後 12 m) と、地面より 5 m 以上高い所は高架。
  * 短い区間 (40 m 未満) は土工のまま
  */
-export function rampStruct(r: RoadDef, others: RoadDef[], natural: (x: number, z: number) => number = naturalHeight) {
+export function rampStruct(r: RoadDef, others: RoadDef[], natural: (x: number, z: number) => number = naturalHeight, rampsNotFill = false) {
   const n = r.pts.length, st = new Uint8Array(n), fill = new Uint8Array(n);
   // 道路ごとの範囲 (離れた道路は 点を見ない)
   const box = new Map(others.map((o) => {
@@ -357,14 +357,16 @@ export function rampStruct(r: RoadDef, others: RoadDef[], natural: (x: number, z
     let high = r.hs[i] - natural(x, z) > 5, over = false, onFill = false;
     for (const o of others) {
       if (o === r) continue;
-      const hw = o.type === 'expressway' ? 15.75 : o.type === 'ramp' ? 3 : o.type === 'boulevard' ? 17.5 : 4.5;
+      const sec = SECTIONS[o.type];   // 舗装の半幅 (幹線・補助幹線は 4.5 m より広い)
+      const hw = Math.max(o.type === 'expressway' ? 15.75 : o.type === 'ramp' ? 3 : o.type === 'boulevard' ? 17.5 : 4.5, sec ? sectionWidth(sec) / 2 : 0);
       const b = box.get(o)!, m = hw + 12;
       if (x < b[0] - m || x > b[1] + m || z < b[2] - m || z > b[3] + m) continue;
       for (let k = 0; k < o.pts.length; k += 2) {
         const d = Math.hypot(o.pts[k][0] - x, o.pts[k][1] - z);
         if (d < hw + 12 && r.hs[i] - o.hs[k] > 3.5) over = true;
         // 同じ高さの土工の道路と重なる所 (取付道路との分岐・合流) は土工
-        if (d < hw + 12 && Math.abs(r.hs[i] - o.hs[k]) < 1.5 && !(o.struct && o.struct[k])) onFill = true;
+        // rampsNotFill: 並んで走る ほかのランプは 土工の理由にしない (2 本の高いループが 互いを盛土にしあう)
+        if (d < hw + 12 && Math.abs(r.hs[i] - o.hs[k]) < 1.5 && !(o.struct && o.struct[k]) && !(rampsNotFill && o.type === 'ramp')) onFill = true;
       }
     }
     if (over || (high && !onFill)) st[i] = 2;
