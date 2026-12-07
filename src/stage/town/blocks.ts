@@ -257,7 +257,9 @@ export function furnish(layout: TownLayout, net: RoadNetwork, terrain: Terrain):
       const dc = cross.hw + cross.sec.sidewalk;
       // 信号: 交差点の向こう側・左の歩道に立て、腕を車線の上へ
       const px = X + tx * (dc - 1.2) + lx * (own.hw + Math.max(0.8, own.sec.sidewalk - 0.8)), pz = Z + tz * (dc - 1.2) + lz * (own.hw + Math.max(0.8, own.sec.sidewalk - 0.8));
-      signals.push({ x: px, z: pz, y: hf.sample(px, pz) + (own.sec.sidewalk > 0 ? SCALE.curb : 0), dx: -tx, dz: -tz, arm: Math.min(own.hw, 7), axis: tx !== 0 ? 0 : 1 });
+      // 柱の根もとの高さ: 腕の下の路面に合わせる (盛土・高架の交差点で 地面が路面より低くても 灯器が低くならない)
+      const off = own.hw + Math.max(0.8, own.sec.sidewalk - 0.8), rh = net.query(px - lx * (off - own.hw + 1), pz - lz * (off - own.hw + 1), 0.5);
+      signals.push({ x: px, z: pz, y: (rh ? rh.h : hf.sample(px, pz)) + (own.sec.sidewalk > 0 ? SCALE.curb : 0), dx: -tx, dz: -tz, arm: Math.min(own.hw, 7), axis: tx !== 0 ? 0 : 1 });
       box(px, pz, 0.15);
       // 横断歩道 (交差点の手前) と停止線 (左側の車線だけ)
       const cw = SCALE.crosswalk, c0 = dc + 0.5 + cw.width / 2;

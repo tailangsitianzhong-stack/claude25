@@ -156,6 +156,16 @@ for (const r of net.roads) {
     }
   }
   check(`柱が車道に立たない (街灯${T.lamps.length} 電柱${T.poles.length} 信号${T.signals.length} 踏切${T.crossings.length})`, onPave === 0, onPave ? `${onPave} 本 例: ${pw}` : 'すべて車道の外');
+  // 信号: 腕の下の路面から 灯器の高さが 5.0〜6.0 m (盛土・高架の交差点でも 低くならない)
+  let sigLo = Infinity, sigHi = -Infinity, sigAt = '';
+  for (const sg of T.signals) {
+    const th = Math.atan2(sg.dx, sg.dz), ax = sg.x + 5.0 * Math.cos(th), az = sg.z - 5.0 * Math.sin(th), h = net.query(ax, az, 1.0);
+    if (!h) continue;
+    const hd = sg.y + SCALE.signal.height - h.h;
+    if (hd < sigLo) { sigLo = hd; sigAt = `(${sg.x.toFixed(0)}, ${sg.z.toFixed(0)})`; }
+    sigHi = Math.max(sigHi, hd);
+  }
+  check(`信号の灯器の高さ (${T.signals.length} 基): 腕の下の路面から 5.0〜6.0 m`, sigLo >= 5.0 && sigHi <= 6.0, `最低 ${sigLo.toFixed(2)} m ${sigAt}、最高 ${sigHi.toFixed(2)} m`);
   // 橋: 水面から床版の下まで 0.5 m 以上
   let minClr = Infinity, cw = '';
   const rivers = st.layout.waterways.map((w, n) => ({ w, lv: st.terrain.water[n].levels })).filter((o) => !isChannel(o.w.kind));

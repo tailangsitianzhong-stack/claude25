@@ -15,6 +15,7 @@
  * 車内視点では高域をこもらせる (setView)。
  */
 import { mulberry32 } from './textures';
+import { TrainAudio } from './train-audio';
 
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 
@@ -247,6 +248,13 @@ export class EngineAudio {
   resume() { void this.ctx?.resume(); }
 
   /** 車内視点ではこもらせる */
+  // ---------- 電車の走行音 (train-audio.ts) ----------
+  private trainAu?: TrainAudio;
+  trains(): TrainAudio | null {
+    if (!this.ctx || !this.viewFilter) return null;
+    return (this.trainAu ??= new TrainAudio(this.ctx, this.viewFilter, this.noise));
+  }
+
   // ---------- 踏切の警報音 (電子音の「カン、カン」: 0.42 秒ごとに 短く減衰する音) ----------
   private bellGain?: GainNode;
   private bellNext = 0;

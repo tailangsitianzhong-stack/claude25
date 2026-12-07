@@ -243,6 +243,7 @@ function signalGeo() {
   const H = SCALE.signal.height;
   return parts([
     { geo: cyl(0.12, 0.1, H + 0.3, 0), color: 0x8a9096 },
+    { geo: cyl(0.14, 0.14, 7, -7), color: 0x6f757b },       // 盛土の上に立つとき 地面まで届く根もと (ふつうは地中)
     { geo: bx(5.6, 0.12, 0.12, 2.8, H, 0), color: 0x8a9096 },
     { geo: bx(1.3, 0.42, 0.28, 5.0, H - 0.05, 0), color: 0x4c5560 },
     { geo: bx(1.4, 0.06, 0.4, 5.0, H + 0.2, 0.06), color: 0x4c5560 },

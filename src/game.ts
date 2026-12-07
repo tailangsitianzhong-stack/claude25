@@ -20,6 +20,7 @@ import { StanceFollower } from './stage/stance';
 import { TrafficScene } from './stage/town/traffic-scene';
 import { TougeAttack, tougeCourses } from './stage/town/touge';
 import { buildTougeGates } from './stage/town/touge-scene';
+import { TrainEars } from './train-audio';
 
 const $ = (id: string) => document.getElementById(id)!;
 const canvas = $('c') as HTMLCanvasElement;
@@ -399,6 +400,8 @@ function updateTouge(dt: number) {
 const visPt = new THREE.Vector3();
 const trafficVisible = (x: number, y: number, z: number) => frustum.containsPoint(visPt.set(x, y, z)) && Math.hypot(x - camWorld.x, z - camWorld.z) < (tier?.drawDist ?? 900);
 const player = { x: 0, z: 0, y: 0, vx: 0, vz: 0, heading: 0 };
+const trainEars = new TrainEars();
+const earDir = new THREE.Vector3();
 function updateTraffic(dt: number, now: number) {
   if (!town || !trafficScene) return;
   if (state !== 'menu') {
@@ -413,6 +416,13 @@ function updateTraffic(dt: number, now: number) {
   let bell = 0;
   if (state !== 'menu') for (const g of town.crossings.gates) if (g.alarm) { const d = Math.hypot(g.lc.x - car.x, g.lc.z - car.z); bell = Math.max(bell, Math.max(0, 1 - d / 300) ** 1.6); }
   audio.bell(bell);
+  // 電車の走行音 (近くの電車を 主にして 継ぎ目・走行音・インバータ・ブレーキ)
+  const rail = town.railSide?.rail, ta = audio.trains();
+  if (rail && ta) {
+    camera.getWorldDirection(earDir);
+    const h = Math.hypot(earDir.x, earDir.z) || 1;
+    trainEars.update(rail, town.trains.trains, { x: camWorld.x, z: camWorld.z, vx: car.vx, vz: car.vz, dx: earDir.x / h, dz: earDir.z / h }, ta, state !== 'menu');
+  }
   trafficScene.update(town.traffic, now, camWorld, trafficVisible, town.parked);
 }
 
