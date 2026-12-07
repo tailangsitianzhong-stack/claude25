@@ -4,6 +4,7 @@
  * 道路の縦断 (標高) はここで決め、地形はあとで道路に合わせて整形する (terrain.ts)。
  */
 import type { TowerSpec } from './tower';
+import type { Promenade } from './extras';
 import { catmull, clamp, cumLength, movingAverage, mulberry32, primLength, sstep, turtle, type P2, type Prim } from '../geom';
 import type { RoadType } from '../scale';
 
@@ -104,6 +105,8 @@ export interface TownLayout {
   waterways: Waterway[];
   ponds: Pond[];
   groves: Grove[];
+  /** 歩行者天国 (C5)。街区の割り付けが入れる */
+  promenades?: Promenade[];
   rail: P2[];
   town: { x0: number; x1: number; z0: number; z1: number; cell: number; cbd: P2 };
   lots: Lot[];

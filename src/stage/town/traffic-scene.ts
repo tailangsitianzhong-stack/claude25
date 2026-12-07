@@ -12,6 +12,7 @@ import { CAR_SPECS } from './car-types';
 import { buildBusStopGeometry, buildCarGeometry, buildTrailerGeometry, buildWheelGeometry, carMaterial, trailerWheelSlots, wheelSlots, type Lod, type WheelSlot } from './car-model';
 import type { Agent, TrafficSim } from './traffic';
 import type { BusStop, ParkedCar, ParkedIndex } from './parking';
+import type { LotCarDraw } from './extras-scene';
 
 const CAP: Record<Lod, number> = { 0: 12, 1: 64, 2: 64 };
 const TRAILER_CAP: Record<Lod, number> = { 0: 6, 1: 16, 2: 24 };
@@ -101,7 +102,7 @@ export class TrafficScene {
   }
 
   /** cam: カメラの位置 (詳細度を決める)。vis: 見えるか (見えない車は描かない。近くの車は影のため描く) */
-  update(sim: TrafficSim | null, nowMs: number, cam?: THREE.Vector3, vis?: (x: number, y: number, z: number) => boolean, parked?: ParkedIndex | null) {
+  update(sim: TrafficSim | null, nowMs: number, cam?: THREE.Vector3, vis?: (x: number, y: number, z: number) => boolean, parked?: ParkedIndex | null, lot?: readonly LotCarDraw[]) {
     for (const row of this.slots) for (const s of row) s.n = 0;
     for (const row of this.trailerSlots) if (row) for (const s of row) s.n = 0;
     this.wheelN[0] = this.wheelN[1] = 0;
@@ -119,6 +120,8 @@ export class TrafficScene {
       if (d > PARK_D || (d > 30 && vis && !vis(c.x, c.y + 1, c.z))) return;
       order.push({ a: c, d });
     });
+    // 駐車場 (モール) の近くの車
+    if (lot && cam) for (const c of lot) order.push({ a: c as unknown as ParkedCar, d: Math.hypot(c.x - cam.x, c.y - cam.y, c.z - cam.z) });
     order.sort((p, q) => p.d - q.d);
     let nearN = 0;
     const seen = new Set<number>();

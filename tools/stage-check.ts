@@ -38,6 +38,7 @@ import { cityNatural, CITY_CONST } from '../src/stage/city/def';
 import { cityDistrict } from '../src/stage/city/blocks';
 import { towerParts } from '../src/stage/town/tower';
 import { BBuf, addBuilding, addTower } from '../src/stage/town/townscape';
+import { BOLLARD, mallAtria } from '../src/stage/town/extras';
 import { PROBE_DEF } from './probe-def';
 import { inGate } from '../src/travel';
 import { newGround as newGround2, type Gate, type Stage } from '../src/stage/stage';
@@ -1720,6 +1721,112 @@ driveAll(city, '瑞都: ');
   check('瑞都の描画の重さ: 超高層は 1 棟 平均 300 三角形以内 (窓は シェーダ)、建物の三角形は どこから見ても 18 万以内 (高画質の目標 40 万のうち)',
     perTower < 300 && vis.every(([, t]) => t < 180000),
     `超高層 ${TW.length} 棟で ${(towerTris / 1e4).toFixed(1)} 万 (1 棟 平均 ${perTower.toFixed(0)})、${vis.map(([n, t]) => `${n} ${(t / 1e4).toFixed(1)} 万`).join('・')}`);
+}
+
+// ---- C5: 歩行者天国とモール ----
+{
+  const C = city, cn = C.net, ex = C.extras, P = C.layout.promenades ?? [];
+  // 1) 歩行者天国の中に 道路 (車線) がない
+  let roadIn = 0;
+  for (const p of P) for (let x = p.x0; x <= p.x1; x += 1) for (let z = p.z - p.w / 2; z <= p.z + p.w / 2; z += 1) { const h = cn.query(x, z, 0); if (h && h.edge < 0) roadIn++; }
+  // 2) 塗りつぶし: 通りの真ん中から 車の中心が行ける所 (壁から 車の半幅 0.74 m 以上) を広げて、道路に届かない
+  const minHW = Math.min(...CAR_SPECS.filter((s) => !s.trailer).map((s) => s.W / 2));
+  const leaks: string[] = [];
+  for (const p of P) {
+    const g = 0.25, X0 = p.x0 - 8, Z0 = p.z - 14, nx = Math.ceil((p.x1 + 8 - X0) / g), nz = Math.ceil(28 / g);
+    const blocked = new Uint8Array(nx * nz);
+    const near = cn.walls.filter((w) => Math.max(w.ax, w.bx) > X0 - 2 && Math.min(w.ax, w.bx) < X0 + nx * g + 2 && Math.max(w.az, w.bz) > Z0 - 2 && Math.min(w.az, w.bz) < Z0 + nz * g + 2);
+    const boxes = ex.boxes.filter((b) => b.x > X0 - 3 && b.x < X0 + nx * g + 3 && b.z > Z0 - 3 && b.z < Z0 + nz * g + 3);
+    for (let i = 0; i < nx; i++) for (let j = 0; j < nz; j++) {
+      const x = X0 + (i + 0.5) * g, z = Z0 + (j + 0.5) * g;
+      let b = false;
+      for (const w of near) { if (segProject(x, z, w.ax, w.az, w.bx, w.bz).d < minHW) { b = true; break; } }
+      if (!b) for (const q of boxes) { const dx = x - q.x, dz = z - q.z, a = Math.abs(dx * q.ux + dz * q.uz) - q.hl, c = Math.abs(-dx * q.uz + dz * q.ux) - q.hw; if (Math.hypot(Math.max(a, 0), Math.max(c, 0)) < minHW) { b = true; break; } }
+      blocked[i + j * nx] = b ? 1 : 0;
+    }
+    const seen = new Uint8Array(nx * nz), st: number[] = [];
+    const si = Math.floor(((p.x0 + p.x1) / 2 - X0) / g), sj = Math.floor((p.z - Z0) / g);
+    // 植え込みの上なら 少しずらす
+    let s0 = si + sj * nx; while (blocked[s0]) s0 += 4;
+    st.push(s0); seen[s0] = 1;
+    let reach = 0, edge = 0;
+    while (st.length) {
+      const k = st.pop()!, i = k % nx, j = (k - i) / nx;
+      const x = X0 + (i + 0.5) * g, z = Z0 + (j + 0.5) * g, h = cn.query(x, z, 0);
+      if (h && h.edge < 0) reach++;
+      if (i === 0 || j === 0 || i === nx - 1 || j === nz - 1) { edge++; continue; }
+      for (const d of [1, -1, nx, -nx]) { const q = k + d; if (!seen[q] && !blocked[q]) { seen[q] = 1; st.push(q); } }
+    }
+    if (reach || edge) leaks.push(`${p.x0.toFixed(0)}..${p.x1.toFixed(0)}: 道路 ${reach}・外 ${edge}`);
+  }
+  // 3) ボラードの すき間 (隣どうし) は 車の幅より狭い
+  let maxGap = 0;
+  const byLine = new Map<number, number[]>();
+  for (const b of ex.bollards) { const k = Math.round(b.x * 10); if (!byLine.has(k)) byLine.set(k, []); byLine.get(k)!.push(b.z); }
+  for (const zs of byLine.values()) { zs.sort((a, b) => a - b); for (let k = 1; k < zs.length; k++) maxGap = Math.max(maxGap, zs[k] - zs[k - 1] - 2 * BOLLARD.r); }
+  // 4) 実際に 車で突っ込む: 両端から 通りの幅いっぱい (0.25 m おき)・3 つの角度で 15 m/s。ボラードの線を越えない
+  let through = 0, tried = 0;
+  for (const p of P) for (const [bx, dir] of [[p.x0 + 0.4, 1], [p.x1 - 0.4, -1]] as const) {
+    for (let z = p.z - p.w / 2 - 1; z <= p.z + p.w / 2 + 1; z += 0.25) for (const ang of [-0.4, 0, 0.4]) {
+      const car = new Car(), hd = Math.atan2(-dir, 0) + ang;   // 前向き = (-sin, -cos)
+      car.reset(bx - dir * 6, z, hd); C.setLevel?.(null);
+      tried++;
+      for (let k = 0; k < 150; k++) {
+        car.vx = -Math.sin(car.heading) * 15; car.vz = -Math.cos(car.heading) * 15;
+        car.x += car.vx * 0.01; car.z += car.vz * 0.01; C.collide(car);
+      }
+      if ((car.x - bx) * dir > 0.3) through++;
+    }
+  }
+  // ほかの車: 車線網 (traffic の道) は 歩行者天国を通らない
+  let laneIn = 0;
+  for (const r of cn.roads) for (let i = 0; i < r.n; i++) for (const p of P) if (r.x[i] > p.x0 + 0.5 && r.x[i] < p.x1 - 0.5 && Math.abs(r.z[i] - p.z) < p.w / 2 + 0.5) laneIn++;
+  check(`歩行者天国 (C5): 「${P[0]?.name}」 ${P.length} 区間 (幅 ${P[0]?.w} m) に 車が入れない (道路・車線なし、ボラードのすき間 < 車の幅、塗りつぶしで 道路から届かない、突っ込んでも 越えない)`,
+    P.length >= 3 && roadIn === 0 && laneIn === 0 && leaks.length === 0 && maxGap < 2 * minHW && through === 0 && P.some((p) => p.arcade),
+    `道路 ${roadIn}・車線の点 ${laneIn}、ボラード ${ex.bollards.length} 本 すき間 最大 ${maxGap.toFixed(2)} m (いちばん細い車 ${(2 * minHW).toFixed(2)} m)、塗りつぶしの もれ ${leaks.length ? leaks.join(' / ') : 'なし'}、突っ込み ${tried} 回で 越えた ${through}、アーケード ${P.filter((p) => p.arcade).length} 区間、ベンチ ${ex.benches.length}・植え込み ${ex.planters.length}・ゲート ${ex.gates.length}`);
+  // 5) モール: 200 × 120 m・4 階、屋上駐車場、看板・塔の看板
+  const M = C.town.buildings.find((b) => b.mall)!, pad = C.sites.pads.find((q) => q.id === 'mall')!;
+  const mw = M.x1 - M.x0, md = M.z1 - M.z0, roofY = M.y1 - 1.1;
+  const ground = ex.cars.filter((c) => c.y < roofY - 5), roof = ex.cars.filter((c) => c.y >= roofY - 5);
+  // 止まっている車: 平面の車は 敷地の中、建物・吹き抜け・斜路・道路にかからず、たがいに重ならない
+  const corners = (c: { x: number; z: number; heading: number; kind: number }) => { const s = CAR_SPECS[c.kind], fx = -Math.sin(c.heading), fz = -Math.cos(c.heading); return [[1, 1], [1, -1], [-1, -1], [-1, 1]].map(([a, b]) => [c.x + fx * a * s.L / 2 + fz * b * s.W / 2, c.z + fz * a * s.L / 2 - fx * b * s.W / 2]); };
+  const rects = [[M.x0, M.z0, M.x1, M.z1], M.mall!.ramp, ...mallAtria(M)];
+  let offPad = 0, onBld = 0, onRoad = 0, overlap = 0, onSky = 0;
+  for (const c of ground) for (const [x, z] of corners(c)) {
+    if (!padContains(pad, x, z)) offPad++;
+    if (rects.some((r) => x > r[0] && x < r[2] && z > r[1] && z < r[3])) onBld++;
+    const h = cn.query(x, z, 0); if (h && h.edge < 0) onRoad++;
+  }
+  const sk = M.mall!.skylight;
+  for (const c of roof) for (const [x, z] of corners(c)) if (x < M.x0 || x > M.x1 || z < M.z0 || z > M.z1 || (x > sk[0] && x < sk[2] && z > sk[1] && z < sk[3])) onSky++;
+  const all = ex.cars;
+  for (let a = 0; a < all.length; a++) for (let b = a + 1; b < all.length; b++) {
+    if (Math.abs(all[a].x - all[b].x) > 6 || Math.abs(all[a].z - all[b].z) > 6 || Math.abs(all[a].y - all[b].y) > 3) continue;
+    // 分離軸 (2 つの箱の 4 軸)
+    const A = corners(all[a]), B2 = corners(all[b]);
+    const sep = [A, B2].some((R) => [0, 1].some((e) => { const ax = R[e + 1][0] - R[e][0], az = R[e + 1][1] - R[e][1]; const pa = A.map((p) => p[0] * ax + p[1] * az), pb = B2.map((p) => p[0] * ax + p[1] * az); return Math.max(...pa) <= Math.min(...pb) + 1e-6 || Math.max(...pb) <= Math.min(...pa) + 1e-6; }));
+    if (!sep) overlap++;
+  }
+  // 出入口から 車で入れる (街路 → 駐車場)、生け垣は 越えられない
+  const sz = cn.roads.find((r) => r.id === 'sz1080')!;
+  const drive = (x: number, z0: number) => {
+    const car = new Car(); car.reset(x, z0, Math.PI); C.setLevel?.(null);   // 南 (+z) 向き
+    let hit = 0;
+    for (let k = 0; k < 300; k++) { car.vx = 0; car.vz = 8; car.x += car.vx * 0.01; car.z += car.vz * 0.01; hit = Math.max(hit, C.collide(car)); }
+    return { hit, z: car.z, pad: !!padAt(C.sites, car.x, car.z) };
+  };
+  const saved = C.traffic.agents.splice(0);   // 街路の車は どける
+  const gIn = [456, 744].map((x) => drive(x, sz.z[0] + 4)), hedge = drive(600, sz.z[0] + 14.5);   // 生け垣の前 (歩道) から
+  C.traffic.agents.push(...saved);
+  check(`モール (C5): 「瑞都モール」 ${mw.toFixed(0)} × ${md.toFixed(0)} m・${M.floors} 階、平面 ${ground.length} 台・屋上 ${roof.length} 台 (敷地の中、建物・道路・天窓にかからず 重ならない)、街路から 2 か所で入れて 生け垣は 越えられない`,
+    Math.abs(mw - 200) < 1 && Math.abs(md - 120) < 1 && M.floors === 4 && ground.length > 500 && roof.length > 100 && offPad === 0 && onBld === 0 && onRoad === 0 && onSky === 0 && overlap === 0 &&
+    gIn.every((r) => r.hit === 0 && r.pad) && hedge.z > sz.z[0] + 15 && hedge.z < pad.bbox[1] + 1 && ex.signs.length >= 2 && ex.pylons.length >= 1,
+    `敷地の外の角 ${offPad}・建物の上 ${onBld}・道路の上 ${onRoad}・屋上のはみ出し ${onSky}・重なり ${overlap}、出入口 ${gIn.map((r) => `壁 ${r.hit.toFixed(1)} → ${r.pad ? '駐車場' : '外'}`).join('・')}、生け垣で 止まる z ${hedge.z.toFixed(1)} (敷地の北の端 ${pad.bbox[1]})`);
+  // 6) 重さ: モールの建物 + 止まっている車 (箱 36 三角形) + 小物
+  const mb = new BBuf(); addBuilding(mb, M);
+  const carTris = ex.cars.length * 36;
+  check('モールの描画の重さ: 建物 + 止まっている車 (遠くは 箱) が 6 万三角形以内', mb.idx.length / 3 + carTris < 60000,
+    `建物 ${(mb.idx.length / 3).toFixed(0)}、車 ${ex.cars.length} 台 × 36 = ${carTris} (近くの 16 台だけ 車の形)`);
 }
 
 // ---- C1: マップ移動の出入口 (潮見 ⇄ 瑞都) ----

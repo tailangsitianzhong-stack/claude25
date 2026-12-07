@@ -112,7 +112,7 @@ function fitAlong(pts: [number, number, number][]) {
 }
 
 
-function makePad(base: Omit<Pad, 'bbox' | 'x0' | 'z0' | 'h0' | 'gx' | 'gz' | 'edge'>, plane: { x0: number; z0: number; h0: number; gx: number; gz: number }, edgeH?: [number, number, number][]): Pad {
+export function makePad(base: Omit<Pad, 'bbox' | 'x0' | 'z0' | 'h0' | 'gx' | 'gz' | 'edge'>, plane: { x0: number; z0: number; h0: number; gx: number; gz: number }, edgeH?: [number, number, number][]): Pad {
   const edge = edgeH ? { x: edgeH.map((p) => p[0]), z: edgeH.map((p) => p[1]), h: edgeH.map((p) => p[2]) } : undefined;
   return { ...base, ...plane, edge, bbox: bboxOf(base.poly) };
 }

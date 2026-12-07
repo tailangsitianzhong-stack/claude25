@@ -10,6 +10,7 @@ import { CrossingScene } from './crossing-scene';
 import { TrainScene } from './train-scene';
 import { RailSideScene } from './rail-side-scene';
 import { BALLAST_TOP, TAPER, railLevel } from './rail-profile';
+import { ExtrasScene } from './extras-scene';
 import { BBuf, TownProps, addBuilding, addTower, buildingMaterial, towerMaterial, wireSegments } from './townscape';
 import { Buf } from './buf';
 import { RoadsideScene } from './roadside-scene';
@@ -82,6 +83,10 @@ export class TownScene implements Scenery {
   readonly forest: ForestScene;
   private seaNormal: THREE.Texture;
 
+  /** 歩行者天国・モールの小物と 駐車場の車 (C5)。ない地図は null */
+  readonly extras: ExtrasScene | null = null;
+  /** 駐車場の車のうち カメラの近くのもの (traffic-scene が 車の形で描く) */
+  get lotNear() { return this.extras?.nearCars; }
   constructor(private stage: TownStage, aniso: number) {
     this.shadowReach = stage.town.buildings.some((b) => b.tower) ? 420 : 120;
     const hf = stage.terrain.hf;
@@ -176,6 +181,11 @@ export class TownScene implements Scenery {
     this.buildRoads(aniso);
     this.roadside = new RoadsideScene(stage, aniso, (x, z) => this.chunkAt(x, z));
     this.group.add(this.roadside.group);
+    const ex = stage.extras;
+    if (ex.paving.length || ex.cars.length || ex.signs.length) {
+      (this as { extras: ExtrasScene | null }).extras = new ExtrasScene(ex, aniso);
+      this.group.add(this.extras!.group);
+    }
     this.buildBuildings();
     this.buildRiver();
     this.props = new TownProps(stage.town);
@@ -713,6 +723,7 @@ export class TownScene implements Scenery {
     this.railSideScene?.setNight(lamps);
     this.farmScene.setNight(windows, lamps);
     this.roadside.applyTod(lamps);
+    this.extras?.setNight(lamps);
   }
   /** トンネルの中の暗さ (world が日差しと空の明るさを落とす) */
   shade(cam: THREE.Vector3) { return this.roadside.shade(cam); }
@@ -723,6 +734,7 @@ export class TownScene implements Scenery {
     this.riverMat.envMap = env; this.riverMat.needsUpdate = true;
     if (this.towerMat) { this.towerMat.envMap = env; this.towerMat.needsUpdate = true; }
     this.roadside.setEnvMap(env);
+    this.extras?.setEnvMap(env);
   }
 
   /**
@@ -734,6 +746,7 @@ export class TownScene implements Scenery {
     const now = performance.now();
     this.forest.update(cam, camera, now);
     this.props.update(cam, now);
+    this.extras?.update(cam);
     this.crossingScene.update(this.stage.crossings.time);
     this.trainScene?.update(this.stage.trains.trains);
     this.roadside.update(now);

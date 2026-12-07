@@ -7,6 +7,7 @@ import type { TownLayout } from './layout';
 import { TOWN_DEF, type MapDef } from './mapdef';
 import { furnish, planLots, type TownData } from './blocks';
 import { padAt, padGround, type Sites } from './sites';
+import { BoxIndex, emptyExtras, type Extras } from './extras';
 import { ChannelGround } from './water';
 import { furnishRoadside, type Roadside } from './roadside';
 import type { Gate, GroundInfo, Pose, Stage } from '../stage';
@@ -33,6 +34,10 @@ export class TownStage implements Stage {
   readonly terrain: Terrain;
   readonly town: TownData;
   readonly sites: Sites;
+  /** 追加の物 (C5: 歩行者天国・モール) */
+  readonly extras: Extras;
+  /** 動かない箱 (駐車場の車・ボラード) の索引 */
+  readonly boxes: BoxIndex;
   readonly roadside: Roadside;
   readonly buildMs: number;
   private g = { gx: 0, gz: 0 };
@@ -87,6 +92,9 @@ export class TownStage implements Stage {
     lap('town');
     this.roadside = furnishRoadside(this.layout, this.net, this.terrain, this.sites, this.town, def);
     lap('roadside');
+    this.extras = def.extras?.(this) ?? emptyExtras();
+    this.boxes = new BoxIndex(this.extras.boxes);
+    lap('extras');
     const stn = this.layout.pois.find((p) => p.kind === 'station') ?? { x: 180, z: 300 };
     this.railSide = planRailSide(this.net, this.town.levels, stn, (x, z) => this.terrain.hf.sample(x, z));
     lap('railSide');
@@ -96,7 +104,7 @@ export class TownStage implements Stage {
     lap('forest');
     this.channels = new ChannelGround(this.layout, this.terrain);
     lap('channels');
-    this.net.buildWalls((x, z) => this.terrain.hf.sample(x, z), [...this.town.walls, ...this.roadside.walls, ...(this.railSide?.walls ?? []), ...this.farm.walls], (x, z) => padAt(this.sites, x, z) !== null);
+    this.net.buildWalls((x, z) => this.terrain.hf.sample(x, z), [...this.town.walls, ...this.roadside.walls, ...this.extras.walls, ...(this.railSide?.walls ?? []), ...this.farm.walls], (x, z) => padAt(this.sites, x, z) !== null);
     lap('net');
     const graph = new TrafficGraph(this.net, def.signalized, def.signalPlan);
     this.traffic = new TrafficSim(graph, (Date.now() & 0xffff) + 1);
@@ -180,6 +188,11 @@ export class TownStage implements Stage {
     this.net.wallsAt(car.x, car.z, (w) => {
       if (y !== null && w.y0 !== undefined && (y < w.y0 || y > w.y1!)) return;      // 立体交差の上や下の壁
       hit = Math.max(hit, car.collideSegment(w.ax, w.az, w.bx, w.bz));
+    });
+    // 動かない箱 (駐車場の車・ボラード)
+    this.boxes.near(car.x, car.z, (b) => {
+      if (y !== null && Math.abs(y - b.y) > 3) return;
+      hit = Math.max(hit, car.collideBox(b.x, b.z, b.ux, b.uz, b.hl, b.hw, 0, 0));
     });
     // 木の幹 (0.8 m 角の柱)
     if (this.forest.solidOn) this.forest.solidNear(car.x, car.z, 6, (tx, ty, tz, th) => {

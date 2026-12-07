@@ -15,6 +15,7 @@
  */
 import { catmull, clamp, cumLength, sstep, type P2 } from '../geom';
 import type { RoadType } from '../scale';
+import { buildCityExtras, mallPad } from './extras';
 import {
   autoProfile, buildTrumpet, IC, nearestIndex, rampStruct, rounded, structOf,
   type Interchange, type Poi, type RoadDef, type TownLayout, type Zone,
@@ -276,7 +277,8 @@ export const CITY_DEF: MapDef = {
   keepOut: [],
   cbdFloors: { base: 6, extra: 18, radius: 900, jitter: 4 },
   planBlock: planCityBlock,
-  sites: () => ({ pads: [], islands: [] }),
+  sites: () => ({ pads: [mallPad()], islands: [] }),
+  extras: buildCityExtras,
   farm: () => emptyFarm(),
   signalized: citySignalized,
   signalPlan: (x, z) => (SCRAMBLE.some(([sx, sz]) => Math.hypot(x - sx, z - sz) < 25) ? 2 : 0),

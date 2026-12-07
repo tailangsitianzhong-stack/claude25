@@ -20,7 +20,9 @@ export type District = 'core' | 'office' | 'shop' | 'bay';
 const SHOP_C: [number, number] = [-400, -200];
 /** 都心の中心 (超高層の最も高い所) */
 const CORE_C: [number, number] = [100, 0];
-export const CITY_DISTRICT = { SHOP_C, SHOP_R: 260, CORE_C, CORE_R: 620, OFFICE_R: 960, BAY_Z: -720 };
+/** 歩行者天国 (C5): 北大通り (z −360) と その南の街路 (z −180) の間の 3 区画 (x −720〜−180) を 東西に抜ける。真ん中の区画は アーケード */
+const PROMENADE = { name: '瑞都中央商店街', x0: -700, x1: -200, z0: -300, z1: -230, w: 14, arcadeX: -452 };
+export const CITY_DISTRICT = { SHOP_C, SHOP_R: 260, CORE_C, CORE_R: 620, OFFICE_R: 960, BAY_Z: -720, PROMENADE };
 /** ランドマーク (約 300 m): 中央交差点の北西の区画 */
 const LANDMARK: [number, number] = [-90, -90];
 
@@ -175,6 +177,33 @@ export function planCityBlock(ctx: BlockCtx): boolean {
       else lot(inset(q, 1), { use: 'parking' });
     });
   } else if (dist === 'shop') {
+    const P = CITY_DISTRICT.PROMENADE;
+    if (cz > P.z0 && cz < P.z1 && cx > P.x0 && cx < P.x1 && ok(R)) {
+      // 歩行者天国 (C5): 区画の真ん中を東西に 抜ける 幅 14 m の通り。通りに面する店は すき間なく並べて 通りを囲む
+      const w = P.w, zc = (R[1] + R[3]) / 2;
+      for (const half of [[R[0], R[1], R[2], zc - w / 2], [R[0], zc + w / 2, R[2], R[3]]] as Rect[]) {
+        const north = half[3] <= zc;
+        const dP = 16 + rnd() * 4, dO = 20 + rnd() * 6;
+        // 通りに面する店の並び (間口 8〜15 m、すき間なし、3〜6 階。アーケードの屋根 9 m より高い)
+        const pz0 = north ? half[3] - dP : half[1], pz1 = north ? half[3] : half[1] + dP;
+        let x = half[0];
+        while (x < half[2] - 0.01) {
+          let fw = 8 + rnd() * 7; if (half[2] - x - fw < 8) fw = half[2] - x;
+          lot([x, pz0, x + fw, pz1], { kind: 'office', floors: 3 + Math.floor(rnd() * 4), shop: true });
+          x += fw;
+        }
+        // 外の道路に面する並び (6〜11 階) と その間の 裏の駐車場
+        const oz0 = north ? half[1] : half[3] - dO, oz1 = north ? half[1] + dO : half[3];
+        let q = half[0];
+        while (q < half[2] - 8) { const fw = Math.min(14 + rnd() * 20, half[2] - q); if (fw >= 8) lot([q, oz0, q + fw, oz1], { kind: 'office', floors: 6 + Math.floor(rnd() * 6), shop: true }); q += fw + rnd() * 1.5; }
+        const mz0 = north ? oz1 + 3 : pz1 + 3, mz1 = north ? pz0 - 3 : oz0 - 3;
+        if (mz1 - mz0 > 6) lot([half[0] + 2, mz0, half[2] - 2, mz1], { use: 'parking' });
+      }
+      lot([R[0], zc - w / 2, R[2], zc + w / 2], { use: 'path' });          // 通りの地面 (石畳の下)
+      (ctx.layout.promenades ??= []).push({ name: P.name, x0: R[0], x1: R[2], z: zc, w, arcade: Math.abs(cx - P.arcadeX) < 60 });
+      for (const l of out) ctx.lots.push(l);
+      return true;
+    }
     if (rnd() < 0.3 && ok(inset(R, 2))) {
       // 百貨店: 区画いっぱいの 7〜9 階
       const [a, b] = split(inset(R, 2), 0.78, 8);

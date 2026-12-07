@@ -12,6 +12,7 @@ import { SCALE } from '../scale';
 import type { Building, Prop, Signal, TownData } from './blocks';
 import { signalPhase } from './signals';
 import { PODIUM_FH, towerParts, type PartSkin } from './tower';
+import { ATRIUM, mallAtria } from './extras';
 
 // ---------- アトラス (1024 x 1024) ----------
 const A = 1024;
@@ -253,6 +254,7 @@ class BBuf {
 const tmpC = new THREE.Color(), tmpR = new THREE.Color();
 /** 建物1棟をバッファへ */
 export function addBuilding(buf: BBuf, b: Building) {
+  if (b.mall) { addMall(buf, b); return; }
   const wall = tmpC.set(b.wall), roof = tmpR.set(b.roofColor);
   const C = [[b.x0, b.z0], [b.x0, b.z1], [b.x1, b.z1], [b.x1, b.z0]];
   const bay = SCALE.building.bay;
@@ -369,6 +371,91 @@ export function addTower(buf: BBuf, b: Building) {
     }
   }
   buf.curCell = [0, 0];
+}
+
+/**
+ * ショッピングモール (C5): 窓の少ない 大きな箱。1 階は 店の並ぶ面 (北・西 = 駐車場の側)、上は 外装の板と 階ごとの帯。
+ * 入口は 2 階分の ガラスの吹き抜け (張り出し) と 庇。屋上は 駐車場 (舗装・手すり壁・天窓)、東に 屋上へ上がる 斜路の棟
+ */
+function addMall(buf: BBuf, b: Building) {
+  const m = b.mall!, c = new THREE.Color(), H = b.floors * b.fh, roofY = b.y1 - 1.1, g = roofY - H, top = b.y1;
+  const wall = new THREE.Color(b.wall), band = new THREE.Color(0x8c8f94), dark = new THREE.Color(0x4a4e54);
+  const C = [[b.x0, b.z0], [b.x0, b.z1], [b.x1, b.z1], [b.x1, b.z0]];
+  // 辺 k (C の k → k+1) が 向いている方位: 0 = 西, 1 = 南, 2 = 東, 3 = 北
+  const atria = mallAtria(b);
+  for (let k = 0; k < 4; k++) {
+    const [ax, az] = C[k], [bx, bz] = C[(k + 1) % 4], len = Math.hypot(bx - ax, bz - az), tx = (bx - ax) / len, tz = (bz - az) / len;
+    const nx = tz, nz = -tx;   // 外向き
+    const front = k === 0 || k === 3;
+    // 吹き抜けの区間 (辺の上の t)
+    const cuts: [number, number][] = [];
+    for (const r of atria) {
+      const onEdge = k === 3 ? r[3] === b.z0 : k === 1 ? r[1] === b.z1 : k === 2 ? r[0] === b.x1 : r[2] === b.x0;
+      if (!onEdge) continue;
+      const t0 = ((k === 0 || k === 2 ? r[1] : r[0]) - (k === 0 || k === 2 ? az : ax)) * (k === 0 || k === 2 ? tz : tx);
+      const t1 = ((k === 0 || k === 2 ? r[3] : r[2]) - (k === 0 || k === 2 ? az : ax)) * (k === 0 || k === 2 ? tz : tx);
+      cuts.push([Math.min(t0, t1), Math.max(t0, t1)]);
+    }
+    cuts.sort((p, q) => p[0] - q[0]);
+    const P = (t: number, y: number, o = 0) => [ax + tx * t + nx * o, y, az + tz * t + nz * o];
+    const atH = g + ATRIUM.floors * b.fh;
+    let t = 0;
+    const seg = (t0: number, t1: number, hole: boolean) => {
+      if (t1 - t0 < 0.05) return;
+      const n = (t1 - t0) / SCALE.building.bay / 8, u0 = t0 / SCALE.building.bay / 8;
+      const yb = hole ? atH : g + b.fh;
+      if (!hole) {
+        if (front) buf.quad(P(t0, b.y0), P(t1, b.y0), P(t1, g + b.fh), P(t0, g + b.fh), wall, [u0, 0, u0 + n, b.fh / b.fh * 0.92], R_SHOP);
+        else buf.quad(P(t0, b.y0), P(t1, b.y0), P(t1, g + b.fh), P(t0, g + b.fh), wall, [0, 0, 1, 1], R_PLAIN);
+      }
+      buf.quad(P(t0, yb), P(t1, yb), P(t1, top), P(t0, top), wall, [0, 0, 1, 1], R_PLAIN);
+      // 階ごとの 帯 (少し外へ)
+      for (let f = 1; f <= b.floors; f++) {
+        const y = g + f * b.fh; if (y < yb + 0.1) continue;
+        buf.quad(P(t0, y - 0.7, 0.08), P(t1, y - 0.7, 0.08), P(t1, y, 0.08), P(t0, y, 0.08), band, [0, 0, 1, 1], R_PLAIN);
+      }
+      // 正面の 3 階: 横長の 窓の帯
+      if (front) buf.quad(P(t0, g + 2 * b.fh + 1.2, 0.05), P(t1, g + 2 * b.fh + 1.2, 0.05), P(t1, g + 3 * b.fh - 1.0, 0.05), P(t0, g + 3 * b.fh - 1.0, 0.05), wall, [u0, 0, u0 + n, 0.25], R_GLASS);
+    };
+    for (const [c0, c1] of cuts) { seg(t, c0, false); seg(c0, c1, true); t = c1; }
+    seg(t, len, false);
+    // 屋上の手すり壁の内側
+    buf.quad(P(len, roofY, -0.3), P(0, roofY, -0.3), P(0, top, -0.3), P(len, top, -0.3), dark.clone().lerp(wall, 0.6), [0, 0, 1, 1], R_PLAIN);
+    buf.quad(P(0, top), P(len, top), P(len, top, -0.3), P(0, top, -0.3), c.set(0xc8c4bc), [0, 0, 1, 1], R_PLAIN);
+  }
+  // 屋上 (駐車場の舗装)
+  buf.quad([b.x0, roofY, b.z0], [b.x0, roofY, b.z1], [b.x1, roofY, b.z1], [b.x1, roofY, b.z0], c.set(0x5d6064), [0, 0, 1, 1], R_PLAIN);
+  // 天窓 (ガラスの ふくらみ)
+  const [sx0, sz0, sx1, sz1] = m.skylight;
+  const sk = new THREE.Color(0xa8c0d0);
+  addBox(buf, sx0, sz0, sx1, sz1, roofY, roofY + 1.0, c.set(0xb8b4ac));
+  buf.quad([sx0 + 1, roofY + 1.0, sz0 + 1], [sx0 + 1, roofY + 1.0, sz1 - 1], [(sx0 + sx1) / 2, roofY + 3.2, sz1 - 1], [(sx0 + sx1) / 2, roofY + 3.2, sz0 + 1], sk, [0, 0, 8, 1], R_GLASS);
+  buf.quad([sx1 - 1, roofY + 1.0, sz1 - 1], [sx1 - 1, roofY + 1.0, sz0 + 1], [(sx0 + sx1) / 2, roofY + 3.2, sz0 + 1], [(sx0 + sx1) / 2, roofY + 3.2, sz1 - 1], sk, [0, 0, 8, 1], R_GLASS);
+  // 入口の吹き抜け: ガラスの箱 + 庇
+  for (const [x0, z0, x1, z1] of atria) {
+    const R = [[x0, z0], [x0, z1], [x1, z1], [x1, z0]], yt = g + ATRIUM.floors * b.fh + 1.0;
+    for (let k = 0; k < 4; k++) {
+      const [ax, az] = R[k], [bx, bz] = R[(k + 1) % 4], l = Math.hypot(bx - ax, bz - az) / 4 / 8;
+      buf.quad([ax, b.y0, az], [bx, b.y0, bz], [bx, yt, bz], [ax, yt, az], c.set(0xe8eef2), [0, 0, l, (yt - g) / b.fh / 4], R_GLASS);
+    }
+    buf.quad([x0, yt, z0], [x0, yt, z1], [x1, yt, z1], [x1, yt, z0], c.set(0xd0d0cc), [0, 0, 1, 1], R_PLAIN);
+    // 庇 (入口の前へ 3 m)
+    const w = x1 - x0 > z1 - z0, cy = g + 4.2;
+    const e = w ? [x0 - 2, (z0 + z1) / 2 < (b.z0 + b.z1) / 2 ? z0 - 3 : z0, x1 + 2, (z0 + z1) / 2 < (b.z0 + b.z1) / 2 ? z1 : z1 + 3]
+      : [(x0 + x1) / 2 < (b.x0 + b.x1) / 2 ? x0 - 3 : x0, z0 - 2, (x0 + x1) / 2 < (b.x0 + b.x1) / 2 ? x1 : x1 + 3, z1 + 2];
+    addBox(buf, e[0], e[1], e[2], e[3], cy, cy + 0.45, c.set(0xb02030));
+  }
+  // 斜路の棟 (屋上へ上がる)。開いた階の帯 (暗い) と コンクリートの帯
+  const [rx0, rz0, rx1, rz1] = m.ramp, RC = [[rx0, rz0], [rx0, rz1], [rx1, rz1], [rx1, rz0]], con = new THREE.Color(0xcdc8be);
+  for (let k = 0; k < 4; k++) {
+    const [ax, az] = RC[k], [bx, bz] = RC[(k + 1) % 4];
+    for (let y = b.y0; y < top - 0.01; y += 2.75) {
+      const y1 = Math.min(top, y + 1.15), y2 = Math.min(top, y + 2.75);
+      buf.quad([ax, y, az], [bx, y, bz], [bx, y1, bz], [ax, y1, az], con, [0, 0, 1, 1], R_PLAIN);
+      if (y2 > y1) buf.quad([ax, y1, az], [bx, y1, bz], [bx, y2, bz], [ax, y2, az], dark, [0, 0, 1, 1], R_PLAIN);
+    }
+  }
+  buf.quad([rx0, top, rz0], [rx0, top, rz1], [rx1, top, rz1], [rx1, top, rz0], con, [0, 0, 1, 1], R_PLAIN);
 }
 
 function addBox(buf: BBuf, x0: number, z0: number, x1: number, z1: number, y0: number, y1: number, c: THREE.Color) {

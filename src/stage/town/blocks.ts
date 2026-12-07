@@ -13,6 +13,7 @@ import { WATER_SPEC, isChannel } from '../terrain';
 import type { Lot, TownLayout, Zone } from './layout';
 import type { MapDef } from './mapdef';
 import { towerParts, towerTop, type TowerSpec } from './tower';
+import type { MallSpec } from './extras';
 
 export type BuildingKind = 'office' | 'house' | 'apartment' | 'old' | 'tower';
 
@@ -32,6 +33,8 @@ export interface Building {
   seed: number;
   /** 超高層 (C4)。x0..z1 は台座 (または本体の最下段) の外形 */
   tower?: TowerSpec;
+  /** ショッピングモール (C5) */
+  mall?: MallSpec;
 }
 
 /** 立っている部品 (位置と、腕・正面の向き) */

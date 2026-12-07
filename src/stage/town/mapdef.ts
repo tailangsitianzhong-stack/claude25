@@ -10,6 +10,7 @@ import { planFarm, type Farm } from './farm';
 import { townSignalized } from './traffic';
 import { roadGate } from './gates';
 import type { TownStage } from './index';
+import type { Extras } from './extras';
 
 export interface MapDef extends Land {
   key: MapKey;
@@ -39,6 +40,8 @@ export interface MapDef extends Land {
   planBlock?(ctx: BlockCtx): boolean;
   /** マップ移動の出入口 */
   gates(stage: TownStage): Gate[];
+  /** 追加の物 (C5: 歩行者天国・モール)。道路沿いの物の後、当たり判定を作る前に呼ぶ */
+  extras?(stage: TownStage): Extras;
 }
 
 export interface BlockCtx {

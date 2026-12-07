@@ -509,7 +509,7 @@ function updateTraffic(dt: number, now: number) {
     const h = Math.hypot(earDir.x, earDir.z) || 1;
     trainEars.update(rail, town.trains.trains, { x: camWorld.x, z: camWorld.z, vx: car.vx, vz: car.vz, dx: earDir.x / h, dz: earDir.z / h }, ta, state !== 'menu');
   }
-  trafficScene.update(town.traffic, now, camWorld, trafficVisible, town.parked);
+  trafficScene.update(town.traffic, now, camWorld, trafficVisible, town.parked, scenery instanceof TownScene ? scenery.lotNear : undefined);
 }
 
 // ---------- frame ----------
