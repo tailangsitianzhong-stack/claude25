@@ -219,7 +219,7 @@ for (const assist of [1, 0.45]) {
 }
 
 // ---- コースを自動操縦で2周 ----
-for (const [carSpec, assist] of [[CARS[0], 1], [CARS[0], 0.45], [CARS[0], 0], [CARS[1], 1], [CARS[1], 0.45]] as const) {
+for (const [carSpec, assist] of [[CARS[0], 1], [CARS[0], 0.45], [CARS[0], 0], [CARS[1], 1], [CARS[1], 0.45], [CARS[2], 1], [CARS[2], 0.45]] as const) {
   const tr = new Track(); const c = new Car(carSpec); c.assist = assist;
   const p = tr.startPose(3); c.reset(p.x, p.z, p.heading);
   const N = tr.N, curv: number[] = [];

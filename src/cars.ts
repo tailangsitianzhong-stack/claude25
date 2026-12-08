@@ -2,7 +2,7 @@
  * 車ごとの諸元 (CarSpec)。物理 (car.ts) が これを読む。車を足すときは `defineCar` で 1 台ぶん作って CARS に並べる。
  * 名前の大文字は 物理の式と 同じ記号 (式を そのまま読めるように)。エンブレム・ロゴ類は 入れない。
  */
-export type CarId = 'r33' | 'aventador';
+export type CarId = 'r33' | 'aventador' | 'lfa';
 
 /** ドライブモード: 変速の速さ・変速点・走行アシスト (トラクション/スタビリティ制御) の強さ */
 export interface DriveMode {
@@ -146,5 +146,31 @@ export const AVENTADOR = defineCar({
   sound: { cyl: 12, anchors: [900, 1500, 2300, 3400, 4800, 6300, 7900], pipeHz: 190, rough: 0.45, drive: 0.85, turbo: false },
 });
 
-export const CARS: CarSpec[] = [R33, AVENTADOR];
+/**
+ * レクサス LFA (白)。V10 4.8L 自然吸気 (560ps/8700rpm・480Nm/7000rpm・レッド 9000rpm)、6速シングルクラッチ (ASG)、
+ * フロントミッドシップの後輪駆動 (トランスアクスル。前後 48:52)。車重 1480 kg。右ハンドル。
+ * 数値の出どころ: ギア比 3.231/2.188/1.609/1.233/0.970/0.795・最終 3.417 × カウンター 1.259、タイヤ 前 265/35R20・後 305/30R20
+ * 変速: ASG は 最速 0.2 秒。ノーマル/スポーツ/ウェット (ウェットは 変速をゆるやかに、アシストを強めに)
+ */
+export const LFA = defineCar({
+  id: 'lfa', name: 'レクサス LFA (白)', blurb: 'V10 自然吸気・フロントミッド後輪駆動・6速ASG。(外装・内装は準備中で R33 のまま)',
+  MASS: 1480, CG_FRONT: 1.355, CG_REAR: 1.25, CG_HEIGHT: 0.45, IZ: 2250,
+  WHEEL_R: 0.346, FINAL: 4.302, GEARS: [3.231, 2.188, 1.609, 1.233, 0.970, 0.795], REVERSE_RATIO: 3.59, EFF: 0.9,
+  IDLE: 1000, REDLINE: 9000, SHIFT_UP: 8700, AERO: 0.42, C_RR: 0.014,
+  TIRE_B_FRONT: 12, TIRE_B_REAR: 14, I_ENGINE: 0.2, I_WHEELS: 3.0,
+  HALF_WIDTH: 0.95, HALF_LENGTH: 2.25,
+  VIEW: { chaseDist: 5.6, chaseHeight: 1.4, lookHeight: 0.6, lookAhead: 1.0, chaseFov: 72, cockpitFov: 88 },
+  T_RPM: [1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000, 8700, 9000, 9300, 9700],
+  T_NM: [230, 300, 360, 400, 430, 460, 480, 470, 452, 420, 300, 100],
+  TURBO: false, NA_FRAC: 1,
+  GRIP: 1.2, DOWNFORCE: 0.1, DF_FRONT: 0.45, FRONT_BASE: 0, FRONT_EXTRA: 0,
+  MODES: [
+    { id: 'normal', name: 'ノーマル', shiftUp: 0.2, shiftDown: 0.14, upBase: 3000, upSpan: 4600, assistScale: 1 },
+    { id: 'sport', name: 'スポーツ', shiftUp: 0.1, shiftDown: 0.08, upBase: 4200, upSpan: 4500, assistScale: 0.65 },
+    { id: 'wet', name: 'ウェット', shiftUp: 0.3, shiftDown: 0.2, upBase: 2400, upSpan: 3600, assistScale: 1.3 },
+  ],
+  sound: { cyl: 10, anchors: [1000, 1700, 2600, 3800, 5200, 6900, 8700], pipeHz: 210, rough: 0.35, drive: 0.9, turbo: false },
+});
+
+export const CARS: CarSpec[] = [R33, AVENTADOR, LFA];
 export const carById = (id: string): CarSpec => CARS.find((c) => c.id === id) ?? R33;
