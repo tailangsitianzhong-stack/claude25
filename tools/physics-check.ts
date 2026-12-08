@@ -240,6 +240,22 @@ for (const spec of CARS) for (const assist of [1, 0.45, 0]) {
   check(`ハンドルを離すと収束 ${spec.id} assist=${assist}`, ok && Number.isFinite(worstT), `最長 ${worstT.toFixed(2)}s、離した後の回頭 最大 ${worstDh.toFixed(0)}° (${worstCase})`);
 }
 
+// ---- タイヤ・ブレーキの温度 ----
+{
+  // 全開の定常円を 20 秒続けるとタイヤが温まり、熱すぎても -5% 以内のグリップ低下で収まる (スピンしない)
+  const c = new Car(); c.assist = 1; c.reset(0, 0, 0); c.vz = -100 / 3.6; c.gear = 4; let t = 0, integ = 0, spun = false;
+  const T0 = c.tireTemp;
+  while (t < 20) { const e = 100 - kmh(c); integ += e * DT; c.update(DT, { throttle: Math.max(0, Math.min(1, e * 0.08 + integ * 0.02)), brake: e < -3 ? Math.min(1, -e * 0.03) : 0, steer: 0.7, handbrake: 0 }, ROAD); t += DT; if (Math.abs(c.beta) > 1.2) spun = true; }
+  check('タイヤの温度: 使うと上がる・上がりすぎない', c.tireTemp > T0 + 0.2 && c.tireTemp <= 1.6 && !spun, `${T0.toFixed(2)} → ${c.tireTemp.toFixed(2)} (定常円 100km/h 20 秒)`);
+  // 強い減速を続けるとフェード (効きが落ちる)、冷めれば戻る
+  const d = new Car(); d.reset(0, 0, 0);
+  const stop = () => { d.vz = -160 / 3.6; let m = 0, dist = 0; while (kmh(d) > 0.5 && m < 15) { const z0 = d.z; d.update(DT, { ...none, brake: 1 }, ROAD); dist += Math.abs(d.z - z0); m += DT; } return dist; };
+  const first = stop(); let last = first; for (let i = 0; i < 6; i++) last = stop();
+  check('ブレーキのフェード: 強い減速のくり返しで制動距離が伸びる', last > first * 1.08 && d.brakeTemp > 0.7, `160→0: 1 回目 ${first.toFixed(1)}m → 7 回目 ${last.toFixed(1)}m (温度 ${d.brakeTemp.toFixed(2)})`);
+  const e2 = new Car(); e2.reset(0, 0, 0); e2.vz = -160 / 3.6; while (kmh(e2) > 0.5) e2.update(DT, { ...none, brake: 1 }, ROAD);
+  check('ブレーキ: 1 回の全力制動ではフェードしない', e2.brakeTemp < 0.7, `温度 ${e2.brakeTemp.toFixed(2)}`);
+}
+
 // ---- コースを自動操縦で2周 ----
 for (const [carSpec, assist] of [[CARS[0], 1], [CARS[0], 0.45], [CARS[0], 0], [CARS[1], 1], [CARS[1], 0.45], [CARS[2], 1], [CARS[2], 0.45]] as const) {
   const tr = new Track(); const c = new Car(carSpec); c.assist = assist;

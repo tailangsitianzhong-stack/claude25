@@ -113,11 +113,16 @@ export class Car {
   rearSlip = 0;         // 後輪の周速 - 車速 [m/s] (+=空転, -=ロック)
   private slideHold = 0;
   private relT = 0;     // 舵が中立にある時間 [s]
+  /** タイヤの温度 (正規化。1 = 適温)。使うほど上がり、走るだけでは冷える。冷えすぎ・熱すぎでグリップが落ちる */
+  tireTemp = 0.8;
+  /** ブレーキの温度 (正規化。0.7 を超えるとフェード = 効きが落ちる)。強い減速のくり返しや 長い下りで上がる */
+  brakeTemp = 0;
 
   reset(x: number, z: number, heading: number) {
     const { MASS, CG_FRONT, CG_REAR, CG_HEIGHT, IZ, WHEEL_R, FINAL, GEARS, REVERSE_RATIO, EFF, IDLE, REDLINE, SHIFT_UP, AERO, C_RR, TIRE_B_FRONT, TIRE_B_REAR, I_ENGINE, I_WHEELS, HALF_WIDTH, HALF_LENGTH, WHEELBASE, LOCK_SLIP, TURBO, GRIP, DOWNFORCE, DF_FRONT, FRONT_BASE, FRONT_EXTRA, torqueFull, torqueNA } = this.spec;
     const mode = this.spec.modes[Math.min(this.driveMode, this.spec.modes.length - 1)];
     this.x = x; this.z = z; this.heading = heading;
+    this.tireTemp = 0.8; this.brakeTemp = 0;
     this.vx = this.vz = this.omega = 0;
     this.gear = 1; this.rpm = IDLE; this.steer = this.delta = 0;
     this.speed = this.vf = this.vl = this.beta = 0;
@@ -253,7 +258,11 @@ export class Car {
     // ロールが速く入れ替わる瞬間 (切り返し) は、ダンパーの力で後軸の荷重が一時的に偏り、後輪の横グリップが少し抜ける
     // (ロールの戻り中、かつ既に滑っているときだけ。グリップ走行の S 字では効かせない)
     const rollRate = this.rollV * this.rollA < 0 ? clamp(Math.abs(this.rollV) / (4 * mu * G), 0, 1) * clamp((Math.abs(beta) - 0.08) / 0.1, 0, 1) : 0;
-    const Df0 = mu * Nf * (1 - 0.07 * q * q), Dr0 = mu * Nr * (1 - 0.045 * q * q) * (1 - 0.15 * rollRate);
+    // タイヤの荷重依存 (荷重が増えても 比例してはグリップが増えない: 静的荷重との比の -0.06 乗) と、温度によるグリップ (冷えすぎ -5% / 熱すぎ 最大 -4%)
+    const th = this.tireTemp;
+    const gT = th < 1 ? 1 - 0.05 * (1 - th) ** 2 : 1 - 0.12 * Math.min(th - 1, 0.6) ** 2;
+    const sensF = (Nf / Math.max(MASS * G * cosN * CG_REAR / WHEELBASE, 1)) ** -0.06, sensR = (Nr / Math.max(MASS * G * cosN * CG_FRONT / WHEELBASE, 1)) ** -0.06;
+    const Df0 = mu * Nf * sensF * gT * (1 - 0.07 * q * q), Dr0 = mu * Nr * sensR * gT * (1 - 0.045 * q * q) * (1 - 0.15 * rollRate);
 
     // ---------- エンジン ----------
     // 後輪は空転できる: rearSlip = 後輪の周速 - 車速 [m/s]。エンジン回転は後輪の周速から決まる
@@ -360,7 +369,9 @@ export class Car {
     this.wheelspin += (spinK - this.wheelspin) * Math.min(1, dt * 8);
 
     // ---------- ブレーキ (ABS) ----------
-    const brakeTotal = brakePedal > 0.01 ? brakePedal * mu * W * 0.98 : 0;
+    // ブレーキのフェード: 温度が 0.7 を超えると効きが落ちる (最大 -35%)
+    const fade = 1 - 0.35 * clamp((this.brakeTemp - 0.7) / 0.6, 0, 1);
+    const brakeTotal = brakePedal > 0.01 ? brakePedal * mu * W * 0.98 * fade : 0;
     // 前寄りのブレーキバランス (後輪は荷重比の75%まで): ブレーキを残して曲がっても (トレイルブレーキ) リアが出すぎない
     const Br = brakeTotal * (Nr / W) * 0.75;
     const Bf = Math.min(brakeTotal - Br, Df0 * 0.98);
@@ -373,6 +384,16 @@ export class Car {
     const Fyf = clamp(Fyf0, -availF, availF);
     const Fyr = clamp(FyR0 * lowK, -availR, availR);
     const cd = Math.cos(delta), sd = Math.sin(delta);
+
+    // ---------- タイヤ・ブレーキの温度 ----------
+    {
+      // タイヤ: 前後軸のグリップ使用率 (横力 / 限界) の 2 乗で発熱、速度が上がるほど冷える
+      const uF = clamp(Math.abs(Fyf0) / Math.max(Df0, 1), 0, 1.2), uR = clamp(Math.max(Math.abs(FyR0 * lowK) / Math.max(Dr0, 1), Math.abs(this.rearSlip / vref) * 2), 0, 1.2);
+      const u = 0.5 * (uF + uR);
+      this.tireTemp = clamp(this.tireTemp + (0.3 * u * u - (0.05 + 0.004 * Math.abs(vf)) * this.tireTemp) * dt, 0, 1.6);
+      // ブレーキ: 制動の仕事 (力 × 速度) で発熱 (ゲーム用に 4 MJ で 1)、速度が上がるほど冷える
+      this.brakeTemp = clamp(this.brakeTemp + (((Bf + Br) * Math.abs(vf)) / 4e6 - (0.004 + 0.0008 * Math.abs(vf)) * this.brakeTemp) * dt, 0, 1.6);
+    }
 
     // ---------- 運動方程式 ----------
     const FxActive = FxR + Fdf * cd - Fyf * sd + MASS * gF;   // 駆動 + 舵角による抵抗 + 坂
