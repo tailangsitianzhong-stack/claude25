@@ -16,6 +16,7 @@ import type { TownLayout } from './layout';
 import type { MapDef } from './mapdef';
 import type { Building, PaintQuad, Prop, TownData } from './blocks';
 import { padAt, padH, padContains, type Pad, type Sites } from './sites';
+import type { SiteMap } from './site-map';
 
 /** 標識の面。key で絵柄を決める (描画側でアトラスに描く) */
 export interface Face { key: string; w: number; h: number }
@@ -93,7 +94,7 @@ export function findCorners(r: Road): Corner[] {
   return out;
 }
 
-export function furnishRoadside(layout: TownLayout, net: RoadNetwork, terrain: Terrain, sites: Sites, town: TownData, def: Pick<MapDef, 'key' | 'name'> = { key: 'town', name: '潮見' }): Roadside {
+export function furnishRoadside(layout: TownLayout, net: RoadNetwork, terrain: Terrain, sites: Sites, town: TownData, site: SiteMap, def: Pick<MapDef, 'key' | 'name'> = { key: 'town', name: '潮見' }): Roadside {
   const hf = terrain.hf, rnd = mulberry32(2525);
   const delineators: Delineator[] = [], mirrors: Prop[] = [], boards: Board[] = [], posts: Post[] = [], beams: Beam[] = [];
   const containers: Container[] = [], cranes: Crane[] = [], boats: Boat[] = [], tetrapods: Tetrapod[] = [], harborLights: HarborLight[] = [];
@@ -115,7 +116,8 @@ export function furnishRoadside(layout: TownLayout, net: RoadNetwork, terrain: T
     const y = Math.abs(off) <= r.hw ? r.surfaceH(i, 0, off) : pad ? padH(pad, x, z) : r.struct[i] ? r.surfaceH(i, 0, off) : Math.min(hf.sample(x, z), r.surfaceH(i, 0, off) + 0.6);
     return { x, z, y };
   };
-  const nearJunction = (r: Road, x: number, z: number, m: number) => net.onOtherRoad(r, x, z, m);
+  /** 道路わきの物を 立ててよいか (地面の分類: site-map の PLACE)。高速の標識は PA の縁にも立つ */
+  const free = (r: Road, p: { x: number; z: number; y: number }, kind: 'roadside' | 'roadsideExp' = 'roadside') => site.ok(kind, p.x, p.z, { own: r, y: p.y });
 
   // ---- 速度規制 (丸い標識): 道路の両端から 60 m と 1 km ごと、進行方向の左 ----
   const LIMIT: Record<string, number> = { expressway: 100, boulevard: 60, avenue: 50, coast: 50, touge: 40, 'touge-wide': 50, link: 50, rural: 40 };
@@ -125,7 +127,7 @@ export function furnishRoadside(layout: TownLayout, net: RoadNetwork, terrain: T
     if (r.struct[i] === 1) return;
     const off = -dir * (r.hw + (r.type === 'expressway' ? 1.4 : 1.0));
     const p = side(r, i, off);
-    if (nearJunction(r, p.x, p.z, 1.5) || padAt(sites, p.x, p.z) && r.type !== 'expressway') return;
+    if (!free(r, p, r.type === 'expressway' ? 'roadsideExp' : 'roadside')) return;
     const fx = -dir * r.tx[i], fz = -dir * r.tz[i];        // 面は来る車の方へ
     let y = p.y + clearance + 0.1;
     const top = y + faces.reduce((a, f) => a + f.h + 0.08, 0);
@@ -163,7 +165,7 @@ export function furnishRoadside(layout: TownLayout, net: RoadNetwork, terrain: T
         const sp = cs2 === sd ? (Math.abs(curvature(r, i)) > 1 / 60 ? 10 : 20) : cs2 === 0 ? 40 : 0;
         if (!sp || r.s[i] - last[k] < sp) continue;
         const off = sd * (r.hw + 0.75), p = side(r, i, off);
-        if (nearJunction(r, p.x, p.z, 2) || padAt(sites, p.x, p.z)) continue;
+        if (!free(r, p)) continue;
         last[k] = r.s[i];
         // 進行方向の左は白、右は橙 (正面 = +方向の車から見える面)
         delineators.push({ x: p.x, z: p.z, y: p.y, dx: -r.tx[i], dz: -r.tz[i], colorF: sd < 0 ? 0xffffff : 0xff9a1a, colorB: sd < 0 ? 0xff9a1a : 0xffffff });
@@ -186,7 +188,7 @@ export function furnishRoadside(layout: TownLayout, net: RoadNetwork, terrain: T
         for (let q = 0; q < n; q++) {
           const i = Math.round(c.i0 + (c.i1 - c.i0) * (q + 0.5) / n), sd = -c.dir;
           const p = side(r, i, sd * (r.hw + 1.1));
-          if (nearJunction(r, p.x, p.z, 2) || padAt(sites, p.x, p.z)) continue;
+          if (!free(r, p)) continue;
           // 正面は +方向の車 (来る方向 = −接線) に向ける。+方向の車にとって右カーブなら矢印は右
           const fF = c.dir > 0 ? 'chev:R' : 'chev:L', fB = c.dir > 0 ? 'chev:L' : 'chev:R';
           posts.push({ x: p.x, z: p.z, y0: p.y - 0.3, y1: p.y + 1.75, r: 0.04, color: 0x8d9196 });
@@ -197,7 +199,7 @@ export function furnishRoadside(layout: TownLayout, net: RoadNetwork, terrain: T
       // カーブミラー: 見通しの悪い急カーブ (R < 45 m) の外側、頂点に
       if (c.R < 45 && r.type !== 'coast') {
         const i = c.apex, sd = -c.dir, p = side(r, i, sd * (r.hw + 1.4));
-        if (!nearJunction(r, p.x, p.z, 2)) {
+        if (free(r, p)) {
           mirrors.push({ x: p.x, z: p.z, y: p.y, dx: r.tz[i] * sd, dz: -r.tx[i] * sd });   // 鏡はカーブの内側を向く
           box(p.x, p.z, 0.12, p.y);
         }
@@ -253,7 +255,7 @@ export function furnishRoadside(layout: TownLayout, net: RoadNetwork, terrain: T
     // 片側 (進行方向の車線の上) をまたぐ: 分離帯の端から路肩の外まで
     const inner = exp.sec.median / 2, outer = exp.hw + 1.2, H = 6.2;
     const a = side(exp, i, -dir * inner), b = side(exp, i, -dir * outer);
-    if (nearJunction(exp, b.x, b.z, 2)) return;
+    if (!free(exp, b, 'roadsideExp')) return;
     const ya = exp.surfaceH(i, 0, -dir * inner), yb = b.y;
     const top = Math.max(ya, exp.surfaceH(i, 0, -dir * exp.hw)) + H;
     posts.push({ x: a.x, z: a.z, y0: ya - 0.2, y1: top + 0.6, r: 0.22, color: 0x8a9096 }, { x: b.x, z: b.z, y0: yb - 0.5, y1: top + 0.6, r: 0.22, color: 0x8a9096 });

@@ -17,6 +17,7 @@ import type { Road, RoadNetwork } from '../roads';
 import { Ground, type Terrain } from '../terrain';
 import { padContains, polyEdgeDist, type Sites } from './sites';
 import { sstep } from '../geom';
+import type { SiteMap } from './site-map';
 
 export const enum TreeKind { Conifer = 0, Broad = 1, Shrub = 2 }
 
@@ -38,9 +39,8 @@ export const HAIRPIN_R = 100;
 export const SOLID_EDGE = 12;
 /** 幹の当たり判定の半分の幅 [m] */
 export const TRUNK_HALF = 0.4;
+/** 坑口から 木を離す距離 [m] (検査用。木の 地面の決まりは site-map の PLACE.tree: 坑口のまわり 14 m + 16 m) */
 export const PORTAL_CLEAR = 30;
-export const PAD_CLEAR = 8;
-export const RIVER_CLEAR_CELLS = 3;     // 地形の 4 m 格子で (川の水路 14 m + 12 m)
 export const MAX_SLOPE = 0.75;
 export const TREELINE = 200;
 
@@ -140,7 +140,6 @@ export const ROCK_SLOPE = 0.45;
 export class Forest {
   private cache = new Map<number, ForestChunk>();
   private curv: Float32Array[];
-  private portals: { x: number; z: number }[] = [];
   readonly nci: number; readonly ncj: number;
   /** 幹の当たり判定を使うか (木を描くまで (T2) は切っておく。見えない幹に当たらないように) */
   solidOn = false;
@@ -150,7 +149,7 @@ export class Forest {
   /** 地図の範囲 (地形の格子と同じ) */
   readonly bounds: Bounds;
 
-  constructor(readonly net: RoadNetwork, readonly terrain: Terrain, readonly sites: Sites, readonly groves: Grove[] = []) {
+  constructor(readonly net: RoadNetwork, readonly terrain: Terrain, readonly sites: Sites, readonly groves: Grove[], readonly site: SiteMap) {
     const hf = terrain.hf;
     this.bounds = { x0: hf.x0, z0: hf.z0, x1: hf.x0 + (hf.nx - 1) * hf.step, z1: hf.z0 + (hf.nz - 1) * hf.step };
     this.nci = Math.ceil((this.bounds.x1 - this.bounds.x0) / CHUNK);
@@ -171,9 +170,6 @@ export class Forest {
       }
       return held;
     });
-    for (const r of net.roads) for (let i = 1; i < r.n; i++) {
-      if ((r.struct[i - 1] === 1) !== (r.struct[i] === 1)) this.portals.push({ x: r.x[i], z: r.z[i] });
-    }
   }
 
   /** まとまり (ci, cj) の木。地図の外は 空 */
@@ -256,28 +252,9 @@ export class Forest {
     return v;
   }
 
-  private groundOk(x: number, z: number, riverCells = RIVER_CLEAR_CELLS) {
-    const T = this.terrain, hf = T.hf;
-    const ci = Math.round((x - hf.x0) / hf.step), cj = Math.round((z - hf.z0) / hf.step);
-    if (ci < 2 || cj < 2 || ci >= hf.nx - 2 || cj >= hf.nz - 2) return false;
-    const k0 = cj * hf.nx + ci;
-    if (T.kind[k0] !== Ground.Grass || T.holes[k0]) return false;
-    // 近くの 海・砂浜・街の区画・法面の小段 (8 m)、川 (12 m)
-    const RR = riverCells;
-    for (let dj = -RR; dj <= RR; dj++) for (let di = -RR; di <= RR; di++) {
-      const ii = ci + di, jj = cj + dj;
-      if (ii < 0 || jj < 0 || ii >= hf.nx || jj >= hf.nz) continue;
-      const g = T.kind[jj * hf.nx + ii];
-      if (g === Ground.River) return false;
-      if (Math.abs(di) <= 2 && Math.abs(dj) <= 2 && (g === Ground.Sea || g === Ground.Sand || g === Ground.Lot || T.holes[jj * hf.nx + ii])) return false;
-    }
-    for (const p of this.portals) if ((p.x - x) ** 2 + (p.z - z) ** 2 < PORTAL_CLEAR * PORTAL_CLEAR) return false;
-    for (const p of this.sites.pads) {
-      const b = p.bbox;
-      if (x < b[0] - PAD_CLEAR || x > b[2] + PAD_CLEAR || z < b[1] - PAD_CLEAR || z > b[3] + PAD_CLEAR) continue;
-      if (padContains(p, x, z) || polyEdgeDist(p.poly, x, z).d < PAD_CLEAR) return false;
-    }
-    return true;
+  /** 木を立ててよい地面か (地面の分類: site-map の PLACE.tree。林 (中洲など) の中は 川に 4 m まで寄せる) */
+  private groundOk(x: number, z: number, grove: boolean) {
+    return this.site.ok(grove ? 'treeGrove' : 'tree', x, z);
   }
 
   private generate(ci: number, cj: number): ForestChunk {
@@ -299,7 +276,7 @@ export class Forest {
       if (hash2(gi, gj, 3) >= p) continue;
       hf.gradient(x, z, g);
       if (Math.hypot(g.gx, g.gz) > MAX_SLOPE) continue;
-      if (!this.groundOk(x, z, gv > 0 ? 1 : RIVER_CLEAR_CELLS)) continue;
+      if (!this.groundOk(x, z, gv > 0)) continue;
       const rc = this.roadClearance(x, z);
       if (rc.clear < 0) continue;
       // 種類: 谷 (まわりより低い) は広葉樹、尾根は針葉樹。林ごとに まとまる

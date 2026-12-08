@@ -7,6 +7,7 @@ import type { Road, RoadNetwork, Wall } from '../roads';
 import type { LevelCrossing } from './blocks';
 import { railFrame } from './rail-profile';
 import type { LanePlan } from './trains';
+import type { SiteMap } from './site-map';
 
 export const POLE_SPACING = 40;
 export const WIRE_H = 5.1;           // 接触線の高さ (レールの頭から)。パンタグラフのすり板は 5.11 m
@@ -39,7 +40,7 @@ export interface RailSide {
   piers?: { s: number; lat: number }[];
 }
 
-export function planRailSide(net: RoadNetwork, levels: LevelCrossing[], station: { x: number; z: number }, ground: (x: number, z: number) => number): RailSide | null {
+export function planRailSide(net: RoadNetwork, levels: LevelCrossing[], station: { x: number; z: number }, ground: (x: number, z: number) => number, site: SiteMap): RailSide | null {
   const rail = net.roads.find((r) => r.type === 'railway');
   if (!rail) return null;
   const L = rail.s[rail.n - 1];
@@ -84,16 +85,15 @@ export function planRailSide(net: RoadNetwork, levels: LevelCrossing[], station:
   for (const lat of [0, -PLAT.edge - PLAT.width - 0.2, PLAT.edge + PLAT.width + 0.2]) rect(fs - 0.35, fs + 0.35, lat - 0.35, lat + 0.35);
   void sf;
   // ---- 柵 ----
-  // 踏切の範囲・跨線橋の下・駅舎の北 (駅舎の壁が柵のかわり)・切土 (地面がレールより 2 m 以上高い所は 地形が壁) では 切る
+  // 踏切の範囲・駅舎の北 (駅舎の壁が柵のかわり)・切土 (地面がレールより 2 m 以上高い所は 地形が壁) では 切る。
+  // ほかは 地面の分類 (site-map の PLACE.railFence): 道路・跨線橋の下・川や水路・海・敷地・段・建物・PA などの上には 立てない
   const fence: FenceRun[] = [];
   const open = (s: number, side: number) => {
     if (zones.some(([a, b]) => s > a - FENCE.step * 0.5 && s < b + FENCE.step * 0.5)) return false;
     if (side < 0 && Math.abs(s - stationS - HOUSE.s) < HOUSE.len / 2 + 1.2) return false;
     const f = railFrame(rail, s), x = f.x - f.tz * side * FENCE.lat, z = f.z + f.tx * side * FENCE.lat, y = rail.h[f.i];
     if (ground(x, z) > y + 2.0) return false;
-    let over = false;
-    net.forEachNear(x, z, 40, (o, k, t, d) => { if (!over && o !== rail && d <= o.hw + o.sec.sidewalk + 2.5 && o.level(k, t) > y + 3) over = true; });
-    return !over;
+    return site.ok('railFence', x, z, { own: rail, y: ground(x, z) });
   };
   for (const side of [-1, 1] as const) {
     let cur: FenceRun | null = null;

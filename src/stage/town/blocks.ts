@@ -15,6 +15,7 @@ import type { MapDef } from './mapdef';
 import { towerParts, towerTop, type TowerSpec } from './tower';
 import { planTerraces, TERRACE, type RoadSeg, type Terrace } from './terrace';
 import type { MallSpec } from './extras';
+import { Site, type SiteMap } from './site-map';
 
 export type BuildingKind = 'office' | 'house' | 'apartment' | 'old' | 'tower';
 
@@ -327,7 +328,7 @@ export function settleBuildings(buildings: Building[], hf: Heightfield) {
 }
 
 /** 地形ができた後: 建物の高さ、街の部品、当たり判定 */
-export function furnish(layout: TownLayout, net: RoadNetwork, terrain: Terrain, def: MapDef): TownData {
+export function furnish(layout: TownLayout, net: RoadNetwork, terrain: Terrain, def: MapDef, site: SiteMap): TownData {
   const hf = terrain.hf, rnd = mulberry32(77), T = layout.town;
   const buildings: Building[] = [], walls: Wall[] = [];
   // 柱の当たり判定。高さ y (根もと) があれば その上下だけ (高架の上の柱が 下の道路の車に当たらない)
@@ -388,7 +389,9 @@ export function furnish(layout: TownLayout, net: RoadNetwork, terrain: Terrain, 
     walls.push({ ax: cx0, az: cz0, bx: cx1, bz: cz0 }, { ax: cx1, az: cz0, bx: cx1, bz: cz1 }, { ax: cx1, az: cz1, bx: cx0, bz: cz1 }, { ax: cx0, az: cz1, bx: cx0, bz: cz0 });
   }
 
-  // ---- 街灯・電柱 ----
+  site.addBuildings(buildings);
+
+  // ---- 街灯・電柱 ---- (立ててよい所は 地面の分類 (site-map の PLACE) で決める)
   const lamps: Prop[] = [], poles: Prop[] = [], wires: { a: Prop; b: Prop }[] = [];
   const at = (r: Road, s: number) => {           // 道路の距離 s の位置の区間と t
     let i = 0; while (i < r.n - 2 && r.s[i + 1] < s) i++;
@@ -409,14 +412,15 @@ export function furnish(layout: TownLayout, net: RoadNetwork, terrain: Terrain, 
       const sp = SCALE.lamp.spacing;
       for (const side of [-1, 1]) for (let s = side > 0 ? 8 : 8 + sp / 2; s < r.length - 8; s += sp) {
         const p = place(r, s, side * (r.hw + sw - 0.6), SCALE.curb);
-        if (net.onOtherRoad(r, p.x, p.z, sw + 2) || underDeck(net, p.x, p.z, p.y)) continue;
+        // 交わる道路の口 (その車道から 自分の歩道の幅 + 2 m) には 立てない
+        if (!site.ok('lamp', p.x, p.z, { own: r, y: p.base, roadRad: sw + 1.7 })) continue;
         lamps.push(p); box(p.x, p.z, 0.15, p.y);
       }
     } else if (r.type === 'coast') {
       for (let s = 10; s < r.length - 10; s += 40) {
         const { i } = at(r, s), side = r.tx[i] > 0 ? 1 : -1;   // 陸側 (南) に立てる (右の法線の z 成分 = tx)
         const p = place(r, s, side * (r.hw + 1.3), 0);
-        if (net.onOtherRoad(r, p.x, p.z, 2)) continue;
+        if (!site.ok('lamp', p.x, p.z, { own: r, y: p.base })) continue;
         if (Math.abs(p.y - hf.sample(p.x, p.z)) > 0.6) continue;              // 盛土の法面の上には立てない
         lamps.push(p); box(p.x, p.z, 0.15, p.y);
       }
@@ -426,8 +430,9 @@ export function furnish(layout: TownLayout, net: RoadNetwork, terrain: Terrain, 
       let prev: Prop | null = null;
       for (let s = 12; s < r.length - 6; s += SCALE.pole.spacing) {
         const p = place(r, s, side * (r.hw + (r.type === 'rural' ? 1.0 : 0.55)), 0);
-        if (underDeck(net, p.x, p.z, p.y)) { prev = null; continue; }      // 跨線橋の下: 柱も電線も通さない
-        if (net.onOtherRoad(r, p.x, p.z, 1.5)) { continue; }
+        const bad = site.bad('pole', p.x, p.z, { own: r, y: p.base });
+        if (bad & Site.UnderDeck) { prev = null; continue; }               // 跨線橋の下: 柱も電線も通さない
+        if (bad) continue;
         if (r.type === 'rural' && (r.struct[at(r, s).i] || Math.abs(p.y - hf.sample(p.x, p.z)) > 0.6)) continue;   // 橋・盛土の法面には立てない
         poles.push(p); box(p.x, p.z, 0.2, p.y);
         if (prev && Math.hypot(prev.x - p.x, prev.z - p.z) < SCALE.pole.spacing * 2.2) wires.push({ a: prev, b: p });
@@ -445,6 +450,14 @@ export function furnish(layout: TownLayout, net: RoadNetwork, terrain: Terrain, 
   // 塗る面の高さ: paintY があれば その高さの路面 (高架の下の交差点で 高架の上に塗らない)
   let paintY: number | undefined;
   const surf = (x: number, z: number) => { const h = net.query(x, z, 0.5, paintY); return h ? h.h + h.road.rank * 0.004 + 0.03 : hf.sample(x, z) + 0.03; };
+  // 塗ってよいか (車道の上: site-map の PLACE.paint)。横断歩道は 中央と両端、停止線は 中央で見る
+  const paintable = (x: number, z: number) => site.ok('paint', x, z, paintY === undefined ? {} : { y: paintY });
+  const crosswalk = (cx: number, cz: number, tx: number, tz: number, lx: number, lz: number, span: number) => {
+    const cw = SCALE.crosswalk;
+    if (!paintable(cx, cz) || !paintable(cx + lx * (span - cw.stripe), cz + lz * (span - cw.stripe)) || !paintable(cx - lx * (span - cw.stripe), cz - lz * (span - cw.stripe))) return;
+    for (let o = -span + cw.stripe / 2; o <= span - cw.stripe / 2 + 1e-6; o += cw.stripe * 2) quad(cx + lx * o, cz + lz * o, tx, tz, cw.width, cw.stripe);
+  };
+  const stopLine = (x: number, z: number, tx: number, tz: number, len: number) => { if (paintable(x, z)) quad(x, z, tx, tz, SCALE.stopLine.width, len); };
   const quad = (cx: number, cz: number, ux: number, uz: number, lu: number, lv: number) => {
     // 中心 (cx,cz)、u 方向の長さ lu、それに垂直な長さ lv の長方形 (反時計回り)
     const vx = -uz, vz = ux, q: PaintQuad = [];
@@ -465,18 +478,23 @@ export function furnish(layout: TownLayout, net: RoadNetwork, terrain: Terrain, 
       const own = tx !== 0 ? rz : rx, cross = tx !== 0 ? rx : rz;      // x 方向に走る = z 一定の道路
       const lx = tz, lz = -tx;                                         // 進行方向の左
       const dc = cross.hw + cross.sec.sidewalk;
+      // この向きから 交差点へ来る道路がない (格子の端・T 字路の 突き当たり側): 信号も 横断歩道も 停止線も いらない
+      if (!site.armThere(X - tx * (dc + 8), Z - tz * (dc + 8), tx, tz, paintY)) continue;
       // 信号: 交差点の向こう側・左の歩道に立て、腕を車線の上へ
       const px = X + tx * (dc - 1.2) + lx * (own.hw + Math.max(0.8, own.sec.sidewalk - 0.8)), pz = Z + tz * (dc - 1.2) + lz * (own.hw + Math.max(0.8, own.sec.sidewalk - 0.8));
       // 柱の根もとの高さ: 腕の下の路面に合わせる (盛土・高架の交差点で 地面が路面より低くても 灯器が低くならない)
       const off = own.hw + Math.max(0.8, own.sec.sidewalk - 0.8), rh = net.query(px - lx * (off - own.hw + 1), pz - lz * (off - own.hw + 1), 0.5, levelAt(own, X, Z));
-      signals.push({ x: px, z: pz, y: (rh ? rh.h : hf.sample(px, pz)) + (own.sec.sidewalk > 0 ? SCALE.curb : 0), dx: -tx, dz: -tz, arm: Math.min(own.hw, 7), axis: tx !== 0 ? 0 : 1, ...(plan ? { plan } : {}) });
-      box(px, pz, 0.15, signals[signals.length - 1].y);
+      const sy = rh ? rh.h : hf.sample(px, pz);
+      if (site.ok('signal', px, pz, { own, y: sy })) {
+        signals.push({ x: px, z: pz, y: sy + (own.sec.sidewalk > 0 ? SCALE.curb : 0), dx: -tx, dz: -tz, arm: Math.min(own.hw, 7), axis: tx !== 0 ? 0 : 1, ...(plan ? { plan } : {}) });
+        box(px, pz, 0.15, signals[signals.length - 1].y);
+      }
       // 横断歩道 (交差点の手前) と停止線 (左側の車線だけ)
       const cw = SCALE.crosswalk, c0 = dc + 0.5 + cw.width / 2;
       const cx = X - tx * c0, cz = Z - tz * c0, span = own.hw - 0.6;
-      for (let o = -span + cw.stripe / 2; o <= span - cw.stripe / 2 + 1e-6; o += cw.stripe * 2) quad(cx + lx * o, cz + lz * o, tx, tz, cw.width, cw.stripe);
+      crosswalk(cx, cz, tx, tz, lx, lz, span);
       const sl = c0 + cw.width / 2 + SCALE.stopLine.gap + SCALE.stopLine.width / 2, inner = own.sec.median / 2 + 0.1, outer = own.hw - own.sec.outerShoulder;
-      quad(X - tx * sl + lx * (inner + outer) / 2, Z - tz * sl + lz * (inner + outer) / 2, tx, tz, SCALE.stopLine.width, outer - inner);
+      stopLine(X - tx * sl + lx * (inner + outer) / 2, Z - tz * sl + lz * (inner + outer) / 2, tx, tz, outer - inner);
     }
     // スクランブル交差点 (歩行者だけが渡る時間がある): 対角線の横断歩道 2 本
     if (plan === 2) {
@@ -522,16 +540,24 @@ export function furnish(layout: TownLayout, net: RoadNetwork, terrain: Terrain, 
             // 側道の端は 道路が続かないが、交わる道路の 向こう側の歩道に立てる
             if (endHit || (so + dir * (dc + 2) >= 0 && so + dir * (dc + 2) <= own.length)) {
               const side = own.hw + Math.max(0.8, own.sec.sidewalk - 0.8);
-              const px = X + tx * (dc - 1.2) + lx * side, pz = Z + tz * (dc - 1.2) + lz * side;
-              const rh = net.query(px - lx * (side - own.hw + 1), pz - lz * (side - own.hw + 1), 0.5, levelAt(own, X, Z));      // 高架の下でも 自分の道路の高さ
-              signals.push({ x: px, z: pz, y: (rh ? rh.h : hf.sample(px, pz)) + (own.sec.sidewalk > 0 ? SCALE.curb : 0), dx: -tx, dz: -tz, arm: Math.min(own.hw, 7), axis, ...(plan ? { plan } : {}) });
-              box(px, pz, 0.15, signals[signals.length - 1].y);
+              // 斜めに交わると 柱が 交わる道路の車道に かかることがある: その時は 交差点から 1 m ずつ 4 m まで 先へずらす
+              let px = 0, pz = 0, sy = 0, ok = false;
+              for (let push = 0; push <= 4 && !ok; push++) {
+                px = X + tx * (dc - 1.2 + push) + lx * side; pz = Z + tz * (dc - 1.2 + push) + lz * side;
+                const rh = net.query(px - lx * (side - own.hw + 1), pz - lz * (side - own.hw + 1), 0.5, levelAt(own, X, Z));      // 高架の下でも 自分の道路の高さ
+                sy = rh ? rh.h : hf.sample(px, pz);
+                ok = site.ok('signal', px, pz, { own, y: sy });
+              }
+              if (ok) {
+                signals.push({ x: px, z: pz, y: sy + (own.sec.sidewalk > 0 ? SCALE.curb : 0), dx: -tx, dz: -tz, arm: Math.min(own.hw, 7), axis, ...(plan ? { plan } : {}) });
+                box(px, pz, 0.15, signals[signals.length - 1].y);
+              }
             }
             const cw = SCALE.crosswalk, c0 = dc + 0.5 + cw.width / 2;
             const cx = X - tx * c0, cz = Z - tz * c0, span = own.hw - 0.6;
-            for (let q = -span + cw.stripe / 2; q <= span - cw.stripe / 2 + 1e-6; q += cw.stripe * 2) quad(cx + lx * q, cz + lz * q, tx, tz, cw.width, cw.stripe);
+            crosswalk(cx, cz, tx, tz, lx, lz, span);
             const sl = c0 + cw.width / 2 + SCALE.stopLine.gap + SCALE.stopLine.width / 2, inner = own.sec.median / 2 + 0.1, outer = own.hw - own.sec.outerShoulder;
-            quad(X - tx * sl + lx * (inner + outer) / 2, Z - tz * sl + lz * (inner + outer) / 2, tx, tz, SCALE.stopLine.width, outer - inner);
+            stopLine(X - tx * sl + lx * (inner + outer) / 2, Z - tz * sl + lz * (inner + outer) / 2, tx, tz, outer - inner);
           }
         }
         i += 4;                                                               // 同じ交差点を 2 度数えない
@@ -552,7 +578,7 @@ export function furnish(layout: TownLayout, net: RoadNetwork, terrain: Terrain, 
       signals.push({ x: px, z: pz, y: hf.sample(px, pz), dx: -tx, dz: -tz, arm: Math.min(own.hw, 7), axis: tx !== 0 ? 0 : 1, plan: 1 });
       box(px, pz, 0.15);
       const sl = dc + 1.5, outer = own.hw - own.sec.outerShoulder;
-      quad(X - tx * sl + lx * (0.1 + outer) / 2, Z - tz * sl + lz * (0.1 + outer) / 2, tx, tz, SCALE.stopLine.width, outer - 0.1);
+      stopLine(X - tx * sl + lx * (0.1 + outer) / 2, Z - tz * sl + lz * (0.1 + outer) / 2, tx, tz, outer - 0.1);
     }
     break;
   }
@@ -715,9 +741,3 @@ function levelAt(r: Road, x: number, z: number) {
   return h;
 }
 
-/** (x, z) の真上 (y より 2 m 以上高い所) に 高架の床版があるか (柱・街灯を立てない) */
-export function underDeck(net: RoadNetwork, x: number, z: number, y: number) {
-  let hit = false;
-  net.forEachNear(x, z, 30, (o, k, t, d) => { if (!hit && o.struct[k] === 2 && d <= o.hw + o.sec.sidewalk + 1.5 && o.level(k, t) > y + 2) hit = true; });
-  return hit;
-}

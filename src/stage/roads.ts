@@ -168,20 +168,30 @@ export class RoadNetwork {
 
   /** 位置 (x,z) から半径 rad 以内の道路区間すべて */
   forEachNear(x: number, z: number, rad: number, cb: (r: Road, i: number, t: number, d: number, side: number) => void) {
-    const g = this.grid, seen = new Set<number>();
+    // 同じ区間を 2 度呼ばない: 印 (呼び出しごとの番号)。入れ子の呼び出しは Set で (印が 外の呼び出しと ぶつかる)
+    const g = this.grid, nested = this.nearDepth++ > 0, seen = nested ? new Set<number>() : null;
+    if (!nested && this.nearMark.length !== this.segRoad.length) this.nearMark = new Uint32Array(this.segRoad.length);
+    const mark = this.nearMark, stamp = nested ? 0 : ++this.nearStamp;
     const i0 = Math.floor((x - rad - g.x0) / g.cell), i1 = Math.floor((x + rad - g.x0) / g.cell);
     const j0 = Math.floor((z - rad - g.z0) / g.cell), j1 = Math.floor((z + rad - g.z0) / g.cell);
-    for (let j = Math.max(0, j0); j <= Math.min(g.nz - 1, j1); j++) for (let i = Math.max(0, i0); i <= Math.min(g.nx - 1, i1); i++) {
-      const c = j * g.nx + i;
-      for (let p = g.start[c]; p < g.start[c + 1]; p++) {
-        const k = g.items[p];
-        if (seen.has(k)) continue; seen.add(k);
-        const r = this.roads[this.segRoad[k]], si = this.segIdx[k];
-        const pr = segProject(x, z, r.x[si], r.z[si], r.x[si + 1], r.z[si + 1]);
-        if (pr.d <= rad) cb(r, si, pr.t, pr.d, pr.side);
+    try {
+      for (let j = Math.max(0, j0); j <= Math.min(g.nz - 1, j1); j++) for (let i = Math.max(0, i0); i <= Math.min(g.nx - 1, i1); i++) {
+        const c = j * g.nx + i;
+        for (let p = g.start[c]; p < g.start[c + 1]; p++) {
+          const k = g.items[p];
+          if (seen) { if (seen.has(k)) continue; seen.add(k); }
+          else { if (mark[k] === stamp) continue; mark[k] = stamp; }
+          const r = this.roads[this.segRoad[k]], si = this.segIdx[k];
+          // segProject を 中に書いたもの (物を作らない)
+          const ax = r.x[si], az = r.z[si], dx = r.x[si + 1] - ax, dz = r.z[si + 1] - az, l2 = dx * dx + dz * dz || 1e-9;
+          const t = clamp(((x - ax) * dx + (z - az) * dz) / l2, 0, 1);
+          const d = Math.hypot(x - (ax + dx * t), z - (az + dz * t));
+          if (d <= rad) cb(r, si, t, d, (x - ax) * -dz + (z - az) * dx >= 0 ? 1 : -1);
+        }
       }
-    }
+    } finally { this.nearDepth--; }
   }
+  private nearMark = new Uint32Array(0); private nearStamp = 0; private nearDepth = 0;
 
   /**
    * いちばん「乗っている」道路。舗装の上にいる道路が複数あれば順位の高い方、

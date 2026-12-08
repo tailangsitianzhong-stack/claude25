@@ -64,7 +64,7 @@ export function buildCityExtras(st: TownStage): Extras {
       const a = X0 + (X1 - X0) * k / n, b = X0 + (X1 - X0) * (k + 1) / n;
       ex.paving.push([[a, gy(a, z0), z0], [a, gy(a, z1), z1], [b, gy(b, z1), z1], [b, gy(b, z0), z0]]);
     }
-    // 入口のボラード (両端)
+    // 入口のボラード (両端)。列の途中を抜くと 車が通れるので、地面の決まり (site-map の PLACE.bollard) は 抜かずに 検査 (E1) が見る
     const nb = Math.ceil((p.w - 1.5) / BOLLARD.pitch) + 1;
     for (const [bx, dir] of [[p.x0 + 0.4, 1], [p.x1 - 0.4, -1]] as const) {
       for (let k = 0; k < nb; k++) {

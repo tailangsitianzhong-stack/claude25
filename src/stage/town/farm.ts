@@ -7,11 +7,8 @@
  *  どれも 道路・用水・溜池・盛土や切土・急な所を避け、ほかの部品と重ならない。
  *  部品の下の畑は 区画の図 (fields.ts) から抜く (clears)
  */
-import { Ground, WATER_SPEC, isChannel, pondRho } from '../terrain';
-import { distToLine } from '../geom';
 import type { Wall } from '../roads';
 import type { TownStage } from './index';
-import { BANK_W } from './water';
 import { Crop, FIELD, plotAt } from './fields';
 
 /** 向きのある箱 (中心・長さ方向の向き・半分の長さ/幅) */
@@ -43,26 +40,16 @@ export const inRect = (r: Rect, x: number, z: number, pad = 0) => {
 };
 
 export function planFarm(st: TownStage): Farm {
-  const hf = st.terrain.hf, shaped = st.terrain.shaped, kind = st.terrain.kind, net = st.net, L = st.layout;
-  const wl = L.waterways;
+  const hf = st.terrain.hf, shaped = st.terrain.shaped, net = st.net, L = st.layout;
+  const byId = new Map(net.roads.map((r) => [r.id, r]));
   const grad = { gx: 0, gz: 0 };
-  /** 点 (x, z) が 草地で平ら・道路・水から 離れているか。road: 道路の舗装の端から この距離は空ける */
+  /** 点 (x, z) が 畑の中の 草地で平ら・道路・水から 離れているか (地面は site-map の PLACE.farm)。road: 舗装の端から この距離は空ける (except の道路は 除く) */
   const free = (x: number, z: number, road: number, water: number, except?: string) => {
     if (x < FIELD.x0 + 6 || x > FIELD.x1 - 6 || z < FIELD.z0 + 30 || z > FIELD.z1 - 14) return false;
-    const gi = Math.round((x - hf.x0) / hf.step), gj = Math.round((z - hf.z0) / hf.step);
-    if (kind[gj * hf.nx + gi] !== Ground.Grass) return false;
     if (Math.abs(hf.sample(x, z) - shaped.sample(x, z)) > 0.25) return false;
     hf.gradient(x, z, grad);
     if (Math.hypot(grad.gx, grad.gz) > 0.05) return false;
-    let ok = true;
-    net.forEachNear(x, z, road + net.maxHw + 2, (o, _i, _t, d) => { if (o.id !== except && d < o.hw + road) ok = false; });
-    if (!ok) return false;
-    for (const w of wl) {
-      const sp = WATER_SPEC[w.kind], need = (isChannel(w.kind) ? sp.t + sp.apron + BANK_W : sp.W) + water;
-      if (distToLine(w.pts, x, z) < need) return false;
-    }
-    for (const p of L.ponds) if (pondRho(p, x, z) < 1.5 + water / Math.min(p.rx, p.rz)) return false;
-    return true;
+    return st.site.ok('farm', x, z, { own: except ? byId.get(except) : undefined }, [water, road]);
   };
   const freeRect = (r: Rect, road: number, water: number, except?: string) => {
     if (!free(r.x, r.z, road, water, except)) return false;
@@ -163,7 +150,7 @@ export function planFarm(st: TownStage): Farm {
   }
 
   // ---- ポンプ小屋: 南用水のほとり (水路の北側 10 m) ----
-  const canal = wl.find((w) => w.id === 'yosui');
+  const canal = L.waterways.find((w) => w.id === 'yosui');
   if (canal) {
     let last = -1e9;
     for (let k = 4; k < canal.pts.length - 4 && pumps.length < 4; k += 3) {

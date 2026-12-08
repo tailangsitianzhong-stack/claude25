@@ -43,6 +43,7 @@ import { RET } from '../src/stage/retaining';
 import { towerParts } from '../src/stage/town/tower';
 import { BBuf, addBuilding, addTower } from '../src/stage/town/townscape';
 import { BOLLARD, mallAtria } from '../src/stage/town/extras';
+import { Site, siteNames } from '../src/stage/town/site-map';
 import { PROBE_DEF } from './probe-def';
 import { CSTATION, PIER, SHIOMI_WEST_END, deckHalf, outerLat } from '../src/stage/city/rail';
 import { inGate } from '../src/travel';
@@ -1072,13 +1073,13 @@ driveAll(st, '');
 {
   const F = st.forest, net = st.net, T = st.terrain, hf = T.hf;
   const atStart = forestAtStart; void F;
-  const tc0 = performance.now(); const F2 = new Forest(net, T, st.sites, st.layout.groves); const ctorMs = performance.now() - tc0;
+  const tc0 = performance.now(); const F2 = new Forest(net, T, st.sites, st.layout.groves, st.site); const ctorMs = performance.now() - tc0;
   const tg0 = performance.now(); let nAll = 0; F2.forEachTree(() => { nAll++; }); const allMs = performance.now() - tg0;
   check('山の木: 起動時に作らない (近づいた所から まとまりごとに作る)', atStart === 0 && ctorMs < 30,
     `起動時に作った まとまり ${atStart}、準備 ${ctorMs.toFixed(1)} ms、地図全体 (${F2.built} まとまり・${nAll} 本) を作ると ${allMs.toFixed(0)} ms (1 まとまり ${(allMs / F2.built).toFixed(2)} ms)`);
 
   // 同じ番号なら同じ木 (作る順番によらない)
-  const F3 = new Forest(net, T, st.sites, st.layout.groves);
+  const F3 = new Forest(net, T, st.sites, st.layout.groves, st.site);
   const ids = [[20, 10], [5, 18], [45, 30], [33, 7]];
   for (const [i, j] of [...ids].reverse()) F3.chunk(i, j);
   const same = ids.every(([i, j]) => { const a = F2.chunk(i, j).data, b = F3.chunk(i, j).data; return a.length === b.length && a.every((v, k) => v === b[k]); });
@@ -1227,7 +1228,7 @@ driveAll(st, '');
     }
   }
   // まだ作っていない所へ来た 1 回目: まとまりを作るのは 1 回 24 個まで (引っかかりを抑える)
-  const F4 = new Forest(net, T, st.sites, st.layout.groves), pk4 = new ForestPicker(F4);
+  const F4 = new Forest(net, T, st.sites, st.layout.groves, st.site), pk4 = new ForestPicker(F4);
   const g0 = performance.now(); pk4.pick(-1754, -307, FOREST_BUDGET[3], () => true); const firstMs = performance.now() - g0;
   check('山の木: 描画の選び方 (峠 4 か所 × 画質 6 段): 上限を超えず 描画命令 7 以内、中で 2 万三角形以内、50 m 以内は後ろも描く', bad.length === 0 && worstMs < 3 && F4.built <= 24,
     (bad.length ? bad.join(', ') + ' / ' : '') + rows.join(' / ') + ` / 選び直し 最大 ${worstMs.toFixed(2)} ms、初めての場所 ${firstMs.toFixed(1)} ms (まとまり ${F4.built} 個)`);
@@ -1235,7 +1236,7 @@ driveAll(st, '');
 
 // ---- 山の木 (T4: 法面の岩・開けた視界) ----
 {
-  const net = st.net, T = st.terrain, hf = T.hf, F = new Forest(net, T, st.sites, st.layout.groves);
+  const net = st.net, T = st.terrain, hf = T.hf, F = new Forest(net, T, st.sites, st.layout.groves, st.site);
   let nR = 0, minE = 99, maxE = 0, bad = 0, minSl = 9;
   const gr = { gx: 0, gz: 0 };
   for (let j = 0; j < F.ncj; j++) for (let i = 0; i < F.nci; i++) {
@@ -1356,7 +1357,7 @@ driveAll(st, '');
 
   // 5) 中洲の林・祠: 林に木が立ち、祠と鳥居の所には立たない。建物の区画は 水路にかからない
   const gr = L.groves[0], hok = L.pois.find((p) => p.kind === 'hokora')!;
-  const FF = new Forest(st.net, TT, st.sites, L.groves);
+  const FF = new Forest(st.net, TT, st.sites, L.groves, st.site);
   let nG = 0, nHok = 0;
   FF.chunksNear(gr.x, gr.z, gr.r + 10, (c) => { for (let k = 0; k < c.n; k++) { const x = c.data[k * STRIDE], z = c.data[k * STRIDE + 2]; if (Math.hypot(x - gr.x, z - gr.z) < gr.r) nG++; if (Math.hypot(x - hok.x, z - hok.z) < 4) nHok++; } });
   let lotHit = 0;
@@ -2212,6 +2213,49 @@ driveAll(city, '瑞都: ');
     lines.push(`${mk}: 段 ${T.length} (壁 ${segs} 枚・低い側の高さ 平均 ${(hsum / Math.max(1, T.length)).toFixed(2)} m・最高 ${hmax.toFixed(1)} m)、段の上に出る地面 ${poke}、石積みが 地面まで届かない ${uncovered}/${nEdge}、重なり ${overlap}、道路にかかる ${onRoad}、床・外壁が 段と合わない ${floorBad}、段のない建物で 地面の差 0.3 m 超 ${steep}、段に上がった車 ${inside}/${tries}${at}`);
   }
   check('敷地の造成 (D4): 地面の差が 0.3 m を超える敷地は 平らな段 (いちばん高い地面に 盛る)。段の上に 地面が出ず、低い側は 石積みが 地面の下まで、段は 重ならず 路地・駐車場・道路に かからない、1 階の床は 段の上面、車は 段に上がれない', ok, lines.join(' / '));
+}
+
+// ---- 地面の分類 (E1): 置くものは site-map の決まり (PLACE) で 立てる所を決める。川の中の柵・地図の端の横断歩道のような「置いただけ」の物がない ----
+{
+  const lines: string[] = []; let ok = true;
+  for (const [mk, S] of [['潮見', st], ['瑞都', city]] as const) {
+    const site = S.site, hfm = S.terrain.hf;
+    // 線路の柵の柱: 川・土手・道路・敷地などの上にない
+    let fence = 0, fenceBad = 0, fenceAt = '';
+    const rs = S.railSide;
+    if (rs) for (const r of rs.fence) for (const s0 of r.s) {
+      const f = railFrame(rs.rail, s0), x = f.x - f.tz * r.side * 8, z = f.z + f.tx * r.side * 8;
+      fence++;
+      const bad = site.bad('railFence', x, z, { own: rs.rail, y: hfm.sample(x, z) });
+      if (bad) { fenceBad++; if (!fenceAt) fenceAt = ` (${x.toFixed(0)}, ${z.toFixed(0)} ${siteNames(bad)})`; }
+    }
+    // 横断歩道・停止線: 塗りの中心が 車道の上 (モールの区画線は 平らな場所の上)
+    let paint = 0, paintOff = 0, paintAt = '';
+    for (const q of S.town.paint) {
+      const cx = q.reduce((a, p) => a + p[0], 0) / q.length, cz = q.reduce((a, p) => a + p[2], 0) / q.length;
+      paint++;
+      const cy = q.reduce((a, p) => a + p[1], 0) / q.length;
+      if (!(site.at(cx, cz, { y: cy }) & (Site.Road | Site.Pad))) { paintOff++; if (!paintAt) paintAt = ` (${cx.toFixed(0)}, ${cz.toFixed(0)})`; }
+    }
+    // 信号: その向きから 交差点へ来る道路がある (腕の先の線から 後ろ 25〜100 m、横へ 6 m までの どこかに 同じ向きの車道。T 字路の 向こう側の柱は 腕の下が 歩道でもよい)
+    let sig = 0, noArm = 0, sigAt = '';
+    for (const g of S.town.signals) {
+      sig++;
+      const there = [0, 3, 6].some((o) => { const ax = g.x + g.dz * (g.arm - 0.3 + o), az = g.z - g.dx * (g.arm - 0.3 + o); return [25, 40, 55, 70, 85, 100].some((k) => site.armThere(ax + g.dx * k, az + g.dz * k, g.dx, g.dz, g.y)); });
+      if (!there) { noArm++; if (!sigAt) sigAt = ` (${g.x.toFixed(0)}, ${g.z.toFixed(0)})`; }
+    }
+    // 木: 決まりの地面だけ (林の中の 川べりの緩い決まりでも 見る)
+    let trees = 0, treeBad = 0, k = 0;
+    S.forest.forEachTree((d, o) => { if (k++ % 4) return; trees++; if (!site.ok('treeGrove', d[o], d[o + 2])) treeBad++; });
+    // 農家の部品・ボラード (列を抜かない物): 決まりの地面
+    const F = S.farm, farmPts = [...F.steads.flatMap((x) => x.parts), ...F.greenhouses, ...F.scarecrows, ...F.pumps];
+    const farmBad = farmPts.filter((p) => !site.ok('farm', p.x, p.z)).length;
+    const bol = S.extras.bollards ?? [], bolBad = bol.filter((b) => !site.ok('bollard', b.x, b.z)).length;
+    const bad = fenceBad + paintOff + noArm + treeBad + farmBad + bolBad;
+    if (bad) ok = false;
+    lines.push(`${mk}: 柵の柱 ${fence} (決まりの外 ${fenceBad}${fenceAt})、塗り ${paint} (車道の外 ${paintOff}${paintAt})、信号 ${sig} (来る道路がない ${noArm}${sigAt})、木 ${trees} (1/4) 決まりの外 ${treeBad}、農家の部品 ${farmPts.length} 外 ${farmBad}、ボラード ${bol.length} 外 ${bolBad}、問い合わせ ${site.queries} 回`);
+  }
+  check('地面の分類 (E1): 柵・信号・横断歩道・木・農家・ボラードは 地面の分類 (site-map) の決まりの所だけ。川の中の柵・道路のない腕の信号や横断歩道がない', ok, lines.join(' / '));
 }
 
 // ---- C8: 夜に光る看板 ----

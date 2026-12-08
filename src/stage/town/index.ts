@@ -11,6 +11,7 @@ import { padAt, padGround, type Sites } from './sites';
 import { BoxIndex, emptyExtras, type Extras } from './extras';
 import { ChannelGround } from './water';
 import { furnishRoadside, type Roadside } from './roadside';
+import { SiteMap } from './site-map';
 import type { Gate, GroundInfo, Pose, Stage } from '../stage';
 import { lanePose } from './gates';
 import { CrossingSystem } from './crossings';
@@ -58,6 +59,8 @@ export class TownStage implements Stage {
   /** 用水路のまわりの 走る地面 */
   readonly channels: ChannelGround;
   private wet = { wet: false };
+  /** 地面の分類 (E1): 置くものは ここに 立ててよいかを聞く */
+  readonly site: SiteMap;
   /** 線路ぎわ: 架線柱と潮見駅 */
   readonly railSide: RailSide | null;
   /** 田舎の部品: 農家の屋敷・ビニールハウス・かかし・ポンプ小屋 */
@@ -89,20 +92,23 @@ export class TownStage implements Stage {
     lap('sites');
     this.terrain = buildTerrain(this.layout, this.net, this.sites, def);
     lap('terrain');
-    this.town = furnish(this.layout, this.net, this.terrain, def);
+    this.site = new SiteMap(this.net, this.terrain, this.sites, this.layout);
+    this.town = furnish(this.layout, this.net, this.terrain, def, this.site);
     lap('town');
-    this.roadside = furnishRoadside(this.layout, this.net, this.terrain, this.sites, this.town, def);
+    const nb = this.town.buildings.length;
+    this.roadside = furnishRoadside(this.layout, this.net, this.terrain, this.sites, this.town, this.site, def);
     lap('roadside');
     this.extras = def.extras?.(this) ?? emptyExtras();
     this.boxes = new BoxIndex(this.extras.boxes);
+    this.site.addBuildings(this.town.buildings.slice(nb));      // PA の建物・モールなど (後から置いた建物)
     settleBuildings(this.town.buildings, this.terrain.hf);      // 建物の外壁を 敷地の いちばん低い地面まで
     lap('extras');
     const stn = this.layout.pois.find((p) => p.kind === 'station') ?? { x: 180, z: 300 };
-    this.railSide = def.railSide ? def.railSide(this) : planRailSide(this.net, this.town.levels, stn, (x, z) => this.terrain.hf.sample(x, z));
+    this.railSide = def.railSide ? def.railSide(this) : planRailSide(this.net, this.town.levels, stn, (x, z) => this.terrain.hf.sample(x, z), this.site);
     lap('railSide');
     this.farm = def.farm(this);
     lap('farm');
-    this.forest = new Forest(this.net, this.terrain, this.sites, this.layout.groves);
+    this.forest = new Forest(this.net, this.terrain, this.sites, this.layout.groves, this.site);
     lap('forest');
     this.channels = new ChannelGround(this.layout, this.terrain);
     lap('channels');
