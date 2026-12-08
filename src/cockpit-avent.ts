@@ -95,8 +95,32 @@ export class AventadorCockpit implements CockpitLike {
     const trimDark = M({ color: 0x0f1011, roughness: 0.55 });
     const carpet = M({ color: 0x2a2a2d, roughness: 1, map: carpetTex });
     const leather = M({ color: 0x2a2b30, roughness: 0.5, map: leatherTex });
-    const seatM = M({ color: 0x2e3035, roughness: 0.55, map: leatherTex });
-    const insert = M({ color: 0x3d5226, roughness: 0.75, map: alcantara });
+    // 革のシート: 細かいシボ (grain) と、ひし形のキルティング + 緑のステッチ。Batcher は UV を捨てるので 個別のメッシュで作る
+    const hide = noiseTex(31, 150, 70, 256, (ctx, sz) => {
+      for (let i = 0; i < 900; i++) { const x = Math.random() * sz, y = Math.random() * sz; ctx.fillStyle = 'rgba(0,0,0,0.18)'; ctx.beginPath(); ctx.arc(x, y, 1.1 + Math.random() * 1.2, 0, 7); ctx.fill(); }
+    });
+    hide.repeat.set(5, 5);
+    const quiltTex = (() => {
+      const S = 256, { c, ctx } = makeCanvas(S, S);
+      ctx.fillStyle = '#3a3b40'; ctx.fillRect(0, 0, S, S);
+      const g = ctx.createRadialGradient(S / 2, S / 2, 6, S / 2, S / 2, S * 0.5);   // ひし形のふくらみ
+      g.addColorStop(0, 'rgba(255,255,255,0.12)'); g.addColorStop(1, 'rgba(0,0,0,0.45)');
+      ctx.fillStyle = g; ctx.fillRect(0, 0, S, S);
+      ctx.lineWidth = 6; ctx.strokeStyle = 'rgba(0,0,0,0.7)';
+      ctx.beginPath(); ctx.moveTo(S / 2, 0); ctx.lineTo(S, S / 2); ctx.lineTo(S / 2, S); ctx.lineTo(0, S / 2); ctx.closePath(); ctx.stroke();
+      ctx.lineWidth = 2.2; ctx.strokeStyle = '#6bc02a'; ctx.setLineDash([9, 6]);
+      ctx.beginPath(); ctx.moveTo(S / 2, 2); ctx.lineTo(S - 2, S / 2); ctx.lineTo(S / 2, S - 2); ctx.lineTo(2, S / 2); ctx.closePath(); ctx.stroke();
+      const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 4;
+      return t;
+    })();
+    quiltTex.repeat.set(2, 3);
+    const seatM = M({ color: 0x34363b, roughness: 0.38, metalness: 0.05, map: hide }, false);
+    const insert = M({ color: 0xffffff, roughness: 0.4, metalness: 0.05, map: quiltTex, emissive: 0x16171a }, false);
+    seatM.emissive.set(0x141518);
+    this.envMats.push(seatM, insert);
+    const solid = (geo: THREE.BufferGeometry, m: THREE.Material, mx: THREE.Matrix4) => {
+      const o = new THREE.Mesh(geo, m); o.matrixAutoUpdate = false; o.matrix.copy(mx); o.castShadow = o.receiveShadow = true; this.group.add(o);
+    };
     const green = M({ color: 0x4a9a1c, roughness: 0.6 });
     const metal = M({ color: 0x9aa0a6, roughness: 0.3, metalness: 0.9 });
     const carbon = M({ color: 0x17181c, roughness: 0.3, metalness: 0.45 });
@@ -230,13 +254,13 @@ export class AventadorCockpit implements CockpitLike {
 
     // ---------------- シート (バケット型) ----------------
     const seat = (x: number) => {
-      B.add(rbox(0.5, 0.1, 0.52, 0.04), seatM, mat4([x, 0.22, 0.12], [0.06, 0, 0]));
-      for (const s of [-1, 1]) B.add(rbox(0.09, 0.13, 0.48, 0.04), seatM, mat4([x + s * 0.235, 0.265, 0.12], [0.06, 0, 0]));
+      solid(rbox(0.5, 0.1, 0.52, 0.04), seatM, mat4([x, 0.22, 0.12], [0.06, 0, 0]));
+      solid(rbox(0.3, 0.012, 0.4, 0.005), insert, mat4([x, 0.272, 0.12], [0.06, 0, 0]));                    // 座面のキルティング
+      for (const s of [-1, 1]) solid(rbox(0.09, 0.13, 0.48, 0.04), seatM, mat4([x + s * 0.235, 0.265, 0.12], [0.06, 0, 0]));
       const back = mat4([x, 0.26, 0.34], [0.4, 0, 0]);
-      B.add(rbox(0.38, 0.6, 0.09, 0.035), insert, back.clone().multiply(mat4([0, 0.32, 0.045])));
-      for (const s of [-1, 1]) B.add(rbox(0.11, 0.58, 0.17, 0.045), seatM, back.clone().multiply(mat4([s * 0.215, 0.31, 0.0], [0, -s * 0.16, 0])));
-      B.add(rbox(0.3, 0.24, 0.1, 0.045), seatM, back.clone().multiply(mat4([0, 0.8, 0.05])));            // 一体のヘッドレスト
-      for (const s of [-1, 1]) B.add(new THREE.BoxGeometry(0.004, 0.5, 0.004), green, back.clone().multiply(mat4([s * 0.16, 0.34, -0.001])));  // ステッチ
+      solid(rbox(0.38, 0.6, 0.09, 0.035), insert, back.clone().multiply(mat4([0, 0.32, 0.045])));
+      for (const s of [-1, 1]) solid(rbox(0.11, 0.58, 0.17, 0.045), seatM, back.clone().multiply(mat4([s * 0.215, 0.31, 0.0], [0, -s * 0.16, 0])));
+      solid(rbox(0.3, 0.24, 0.1, 0.045), seatM, back.clone().multiply(mat4([0, 0.8, 0.05])));            // 一体のヘッドレスト
       B.add(new THREE.BoxGeometry(0.4, 0.04, 0.44), trimDark, mat4([x, 0.17, 0.1]));                       // シートレール
     };
     seat(DX); seat(-DX);

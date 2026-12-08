@@ -110,7 +110,7 @@ export class AventadorBody implements BodyLike {
       const stations: number[] = [];
       for (let z = Z_FRONT; z < Z_REAR - 1e-6; z += z < NOSE_Z || Math.abs(z - AXLE_F) < 0.5 || Math.abs(z - AXLE_R) < 0.5 ? 0.01 : 0.02) stations.push(z);
       stations.push(Z_REAR);
-      const rings = stations.map((z) => lowerRing(z, 1, 3));
+      const rings = stations.map((z) => lowerRing(z, 1, 2));
       const W = rings[0].pts.length;
       const pos: number[] = [];
       rings.forEach((r, i) => r.pts.forEach(([x, y]) => pos.push(x, y, stations[i])));
@@ -176,7 +176,7 @@ export class AventadorBody implements BodyLike {
 
       // バンパー正面 (開口を抜いた平面で閉じる)
       {
-        const outline = lowerRing(Z_FRONT, 1, 3).pts.slice(0, -1);
+        const outline = lowerRing(Z_FRONT, 1, 2).pts.slice(0, -1);
         const shape = new THREE.Shape(outline.map(([x, y]) => new THREE.Vector2(x, y)));
         for (const h of BUMPER_HOLES) shape.holes.push(new THREE.Path(h.map(([x, y]) => new THREE.Vector2(x, y))));
         const cg = new THREE.ShapeGeometry(shape);
@@ -186,7 +186,7 @@ export class AventadorBody implements BodyLike {
       }
       // テールパネル
       {
-        const ring = lowerRing(Z_REAR, 1, 3).pts;
+        const ring = lowerRing(Z_REAR, 1, 2).pts;
         const cy = ring.reduce((a, p) => a + p[1], 0) / ring.length;
         const cp: number[] = [];
         for (let j = 0; j < ring.length - 1; j++) { const p = ring[j], q = ring[j + 1]; cp.push(0, cy, Z_REAR, p[0], p[1], Z_REAR, q[0], q[1], Z_REAR); }
