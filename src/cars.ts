@@ -196,7 +196,7 @@ export const LFA = defineCar({
  * 変速: ATなので 速い。ノーマル/スポーツ/トラック
  */
 export const CHALLENGER = defineCar({
-  id: 'challenger', name: 'ダッジ チャレンジャー (黒)', blurb: 'スーパーチャージャー V8・後輪駆動・8速AT。(外装・内装は準備中で R33 のまま)',
+  id: 'challenger', name: 'ダッジ チャレンジャー (黒)', blurb: 'スーパーチャージャー V8・後輪駆動・8速AT。(内装は準備中で R33 のまま)',
   MASS: 2008, CG_FRONT: 1.267, CG_REAR: 1.679, CG_HEIGHT: 0.55, IZ: 3900,
   WHEEL_R: 0.363, FINAL: 2.62, GEARS: [4.71, 3.14, 2.10, 1.67, 1.29, 1.00, 0.84, 0.67], REVERSE_RATIO: 3.30, EFF: 0.88,
   IDLE: 700, REDLINE: 6200, SHIFT_UP: 6000, AERO: 0.52, C_RR: 0.015,
