@@ -113,6 +113,19 @@ export function synthLoop(sr: number, rpm: number, load: number, seed: number, s
     }
   }
 
+  // --- 高音の「咆哮」: 点火周波数の整数倍 (2〜4 倍) の澄んだ成分を 高回転ほど足す (LFA 特有の高音を際立たせる)。ループの長さに合わせて位相を決めるので継ぎ目で鳴らない ---
+  if (snd.howl) {
+    let r = 0;
+    for (let i = 0; i < L; i++) r += out[i] * out[i];
+    r = Math.sqrt(r / L);
+    const w = snd.howl * Math.min(1, Math.max(0, (rpm - 3000) / 5000)) * (0.35 + 0.65 * load);
+    const k0 = CYL * cycles;                          // 点火 1 回転ぶんの周期数 (ループ全体で何周期か)
+    for (let i = 0; i < L; i++) {
+      const ph = (2 * Math.PI * k0 * i) / L;
+      out[i] += r * w * (1.0 * Math.sin(2 * ph) + 0.75 * Math.sin(3 * ph + 0.7) + 0.45 * Math.sin(4 * ph + 1.9));
+    }
+  }
+
   // --- 正規化 (回転数・負荷によらず同じ RMS に。音量カーブは実行時に付ける) ---
   let e = 0;
   for (let i = 0; i < L; i++) e += out[i] * out[i];

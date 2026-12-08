@@ -102,6 +102,7 @@ export class LfaBody implements BodyLike {
     this.tailLamp = new THREE.MeshStandardMaterial({ color: 0x9c1410, roughness: 0.18, metalness: 0.1, emissive: 0xff1a0e, emissiveIntensity: 0.08 });
     const lens = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.02, metalness: 0, transparent: true, opacity: 0.16, depthWrite: false });
     const amber = new THREE.MeshStandardMaterial({ color: 0xd8780e, roughness: 0.2, emissive: 0x5a2600, emissiveIntensity: 0.3 });
+    const intakeMat = new THREE.MeshStandardMaterial({ color: 0x6a7078, roughness: 0.5 });
     const plate = new THREE.MeshStandardMaterial({ color: 0xd9d9d2, roughness: 0.5 });
     this.envMats.push(paint, glass, chrome, darkChrome, steel, this.headLamp, this.drl, lens, this.tailLamp, carbon);
 
@@ -284,11 +285,11 @@ export class LfaBody implements BodyLike {
         pts.push([az - Math.sin(a) * (ar + 0.006) * -1, ay + Math.cos(a) * (ar + 0.006) * 0 + Math.sin(a) * 0]);
       }
       pts.length = 0;
-      for (let k = 0; k <= 40; k++) {
-        const a = Math.PI * (-0.1 + 1.2 * (k / 40));        // 0 = 前の水平、π/2 = 真上、π = 後ろの水平
+      for (let k = 0; k <= 120; k++) {
+        const a = Math.PI * (-0.1 + 1.2 * (k / 120));        // 0 = 前の水平、π/2 = 真上、π = 後ろの水平
         pts.push([az - Math.cos(a) * (ar + 0.008), ay + Math.sin(a) * (ar + 0.008)]);
       }
-      B.add(surfaceLine(pts, 'side', 0.03, 0.0016), black, undefined, true);
+      B.add(surfaceLine(pts, 'side', 0.045, 0.0016), black, undefined, true);
     }
 
     // ---------------- 見切り線 (ドア・ボンネット・エンジンカバー・バンパー) ----------------
@@ -315,13 +316,13 @@ export class LfaBody implements BodyLike {
     {
       const poly: V2[] = [[0.26, 0.60], [0.40, 0.65], [0.68, 0.62], [0.78, 0.52], [0.64, 0.38], [0.42, 0.32], [0.30, 0.38]];
       const inside = (z: number, y: number) => pointInPoly(z, y, poly);
-      B.add(sideDecal(0.24, 0.8, 0.30, 0.68, 0.0018, 80, 40, inside), plastic, undefined, true);
+      B.add(sideDecal(0.24, 0.8, 0.30, 0.68, 0.0018, 80, 40, inside), intakeMat, undefined, true);
       // 内側のルーバー (斜めの桟)
       for (let k = 0; k < 6; k++) {
         const z0 = 0.32 + k * 0.07;
-        B.add(surfaceLine([[z0, 0.37], [z0 + 0.05, 0.58]], 'side', 0.012, 0.0032), steel, undefined, true);
+        B.add(surfaceLine([[z0, 0.37], [z0 + 0.05, 0.58]], 'side', 0.012, 0.0032), paint, undefined, true);
       }
-      B.add(surfaceLine(closed(poly), 'side', 0.006, 0.0015), darkChrome, undefined, true);
+      B.add(surfaceLine(closed(poly), 'side', 0.004, 0.0015), intakeMat, undefined, true);
     }
 
     // ---------------- リアデッキのベント (細いルーバー) ----------------

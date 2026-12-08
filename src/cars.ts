@@ -23,6 +23,7 @@ export interface SoundSpec {
   rough: number;        // 燃焼のばらつき (1 = 直6 並み。小さいほど なめらか)
   drive: number;        // 排気のひずみ (荒さ)
   turbo: boolean;       // 過給の笛・ブローオフを鳴らすか
+  howl?: number;        // 高回転の澄んだ高音 (点火周波数の 2〜4 倍) の強さ。0 / なし = 足さない
 }
 
 export interface CarRaw {
@@ -169,7 +170,7 @@ export const LFA = defineCar({
     { id: 'sport', name: 'スポーツ', shiftUp: 0.1, shiftDown: 0.08, upBase: 4200, upSpan: 4500, assistScale: 0.65 },
     { id: 'wet', name: 'ウェット', shiftUp: 0.3, shiftDown: 0.2, upBase: 2400, upSpan: 3600, assistScale: 1.3 },
   ],
-  sound: { cyl: 10, anchors: [1000, 1700, 2600, 3800, 5200, 6900, 8700], pipeHz: 210, rough: 0.3, drive: 0.8, turbo: false },
+  sound: { cyl: 10, anchors: [1000, 1700, 2600, 3800, 5200, 6900, 8700], pipeHz: 260, rough: 0.3, drive: 0.7, turbo: false, howl: 0.4 },
 });
 
 export const CARS: CarSpec[] = [R33, AVENTADOR, LFA];

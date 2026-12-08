@@ -90,11 +90,11 @@ export class LfaCockpit implements CockpitLike {
       if (fill) this.mats.push(m);
       return m;
     };
-    const dash = M({ color: 0x3f4247, roughness: 0.8, map: grain });
-    const dashTop = M({ color: 0x232427, roughness: 0.95, map: alcantara });
-    const trim = M({ color: 0x50545a, roughness: 0.6, map: grain });
+    const dash = M({ color: 0x4d5056, roughness: 0.8, map: grain });
+    const dashTop = M({ color: 0x34363a, roughness: 0.95, map: alcantara });
+    const trim = M({ color: 0x62666c, roughness: 0.6, map: grain });
     const trimDark = M({ color: 0x0f1011, roughness: 0.55 });
-    const carpet = M({ color: 0x2a2a2d, roughness: 1, map: carpetTex });
+    const carpet = M({ color: 0x3a3a3e, roughness: 1, map: carpetTex });
     const leather = M({ color: 0x2a2b30, roughness: 0.5, map: leatherTex });
     // 革のシート: 細かいシボ (grain) と、ひし形のキルティング + 緑のステッチ。Batcher は UV を捨てるので 個別のメッシュで作る
     const hide = noiseTex(31, 150, 70, 256, (ctx, sz) => {
@@ -103,7 +103,7 @@ export class LfaCockpit implements CockpitLike {
     hide.repeat.set(5, 5);
     const quiltTex = (() => {
       const S = 256, { c, ctx } = makeCanvas(S, S);
-      ctx.fillStyle = '#44464c'; ctx.fillRect(0, 0, S, S);
+      ctx.fillStyle = '#8c1a1e'; ctx.fillRect(0, 0, S, S);
       const g = ctx.createRadialGradient(S / 2, S / 2, 6, S / 2, S / 2, S * 0.5);   // ひし形のふくらみ
       g.addColorStop(0, 'rgba(255,255,255,0.12)'); g.addColorStop(1, 'rgba(0,0,0,0.45)');
       ctx.fillStyle = g; ctx.fillRect(0, 0, S, S);
@@ -115,13 +115,14 @@ export class LfaCockpit implements CockpitLike {
       return t;
     })();
     quiltTex.repeat.set(2, 3);
-    const seatM = M({ color: 0x3e4046, roughness: 0.38, metalness: 0.05, map: hide }, false);
-    const insert = M({ color: 0xffffff, roughness: 0.4, metalness: 0.05, map: quiltTex, emissive: 0x16171a }, false);
-    seatM.emissive.set(0x141518);
+    const seatM = M({ color: 0x7c1519, roughness: 0.38, metalness: 0.05, map: hide }, false);
+    const insert = M({ color: 0xffffff, roughness: 0.4, metalness: 0.05, map: quiltTex, emissive: 0x2a0708 }, false);
+    seatM.emissive.set(0x2a0708);
     this.envMats.push(seatM, insert);
     const solid = (geo: THREE.BufferGeometry, m: THREE.Material, mx: THREE.Matrix4) => {
       const o = new THREE.Mesh(geo, m); o.matrixAutoUpdate = false; o.matrix.copy(mx); o.castShadow = o.receiveShadow = true; this.group.add(o);
     };
+    const redHide = M({ color: 0x8a1a1e, roughness: 0.42, metalness: 0.05 });
     const green = M({ color: 0xc8ccd2, roughness: 0.4, metalness: 0.6 });
     const metal = M({ color: 0x9aa0a6, roughness: 0.3, metalness: 0.9 });
     const carbon = M({ color: 0x17181c, roughness: 0.3, metalness: 0.45 });
@@ -149,7 +150,7 @@ export class LfaCockpit implements CockpitLike {
     B.add(extrudeZY(plain, -0.84, DX - 0.25), dash);
     B.add(extrudeZY(plain, DX + 0.25, 0.84), dash);
     // 運転席の前: メーターフード (ひさし) と メーターを収める くぼみ
-    B.add(extrudeZY([[-1.02, 0.77], [-0.8, 0.8], [-0.62, 0.842], [-0.5, 0.842], [-0.5, 0.826], [-0.59, 0.826], [-0.59, 0.64], [-0.47, 0.64], [-0.47, 0.56], [-0.62, 0.5], [-0.98, 0.4]], DX - 0.25, DX + 0.25), dash);
+    B.add(extrudeZY([[-1.02, 0.77], [-0.8, 0.8], [-0.62, 0.866], [-0.5, 0.866], [-0.5, 0.85], [-0.59, 0.85], [-0.59, 0.64], [-0.47, 0.64], [-0.47, 0.56], [-0.62, 0.5], [-0.98, 0.4]], DX - 0.25, DX + 0.25), dash);
     B.add(new THREE.BoxGeometry(1.64, 0.004, 0.5), dashTop, mat4([0, 0.807, -0.78]));           // 上面のアルカンターラ
     // 左右の端のエアアウトレット (横長)
     for (const x of [-0.7, 0.7]) {
@@ -229,9 +230,9 @@ export class LfaCockpit implements CockpitLike {
 
     // ---------------- フルデジタルメーター ----------------
     this.tftTex = new THREE.CanvasTexture(this.tft.c); this.tftTex.colorSpace = THREE.SRGBColorSpace; this.tftTex.anisotropy = 8;
-    const PW = 0.36, PH = 0.12;
+    const PW = 0.42, PH = 0.14;
     const cluster = new THREE.Group();
-    const CY = 0.752, CZ = -0.55;
+    const CY = 0.745, CZ = -0.55;
     cluster.position.set(DX, CY, CZ);
     cluster.rotation.x = -Math.atan2(EYE_LFA.y - CY, EYE_LFA.z - CZ);
     this.group.add(cluster);
@@ -269,7 +270,8 @@ export class LfaCockpit implements CockpitLike {
       const x0 = s * 0.8;
       B.add(extrudeZY([[-0.95, 0.2], [0.8, 0.2], [0.8, 0.86], [-0.95, 0.88]], Math.min(x0, x0 + s * 0.05), Math.max(x0, x0 + s * 0.05)), trim);
       B.add(rbox(0.06, 0.04, 1.65, 0.015), dashTop, mat4([s * 0.78, 0.83, -0.12]));                   // 窓の下のスエード
-      B.add(rbox(0.07, 0.04, 0.46, 0.02), leather, mat4([s * 0.74, 0.58, 0.22]));                    // アームレスト
+      B.add(rbox(0.07, 0.04, 0.46, 0.02), redHide, mat4([s * 0.74, 0.58, 0.22]));                    // アームレスト (赤い革)
+      B.add(rbox(0.014, 0.3, 0.9, 0.01), redHide, mat4([s * 0.795, 0.5, -0.25]));                      // ドアの赤い革のインサート
       B.add(rbox(0.04, 0.03, 0.16, 0.01), trimDark, mat4([s * 0.76, 0.64, -0.12]));                  // ドアプル
       B.add(rbox(0.012, 0.022, 0.08, 0.006), metal, mat4([s * 0.775, 0.76, -0.3]));                  // インナーハンドル
       B.add(new THREE.CylinderGeometry(0.06, 0.06, 0.01, 24), black, mat4([s * 0.78, 0.4, -0.62], [0, 0, Math.PI / 2]));  // スピーカー

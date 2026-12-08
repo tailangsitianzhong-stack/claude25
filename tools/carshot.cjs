@@ -23,7 +23,7 @@ const VIEWS = {
   for (const [name, v] of Object.entries(VIEWS)) {
     if (process.argv[5] && !process.argv[5].split(',').includes(name)) continue;
     await p.evaluate(([v, interior]) => {
-      if (!v) { window.__game.setDebugCam(null); return; }
+      if (!v) { window.__game.setDebugCam(null); window.__game.cockpit.group.visible = true; return; }
       const g = window.__game, c = g.car, h = c.heading, fx = -Math.sin(h), fz = -Math.cos(h), rx = Math.cos(h), rz = -Math.sin(h);
       const w = (r, u, bk) => [c.x + rx * r - fx * bk, u, c.z + rz * r - fz * bk];
       const y0 = g.stage.terrain ? 0 : 0;
