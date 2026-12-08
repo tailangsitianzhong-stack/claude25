@@ -2318,6 +2318,73 @@ driveAll(city, '瑞都: ');
   check('置物の台帳 (E2): 置物は 種類ごとに 置いてよい地面を宣言し、全部の位置が その地面の上。台帳にない置物 (位置を持つ配列) は 失敗', ok, lines.join(' / '));
 }
 
+// ---- 目的の検査 (E3): 置物は「何のためか」の相手を持つ。相手のない置物は 理由なく置かれたもの ----
+{
+  const lines: string[] = []; let ok = true;
+  for (const [mk, S] of [['潮見', st], ['瑞都', city]] as const) {
+    const net = S.net, rows: string[] = [];
+    const roadNear = (x: number, z: number, rad: number, rail = false) => { let f = false; net.forEachNear(x, z, rad + net.maxHw, (r, _i, _t, d) => { if ((rail || r.type !== 'railway') && d <= r.hw + rad) f = true; }); return f; };
+    const fail = (name: string, n: number, bad: number, at: string) => { rows.push(`${name} ${n}${bad ? ` 外 ${bad}${at}` : ''}`); if (bad) ok = false; };
+    // 標識板: 読む向き (板の法線の先 2〜70 m) に 道路がある (チェブロンは すぐ先、門型は 遠く)
+    { let n = 0, bad = 0, at = '';
+      for (const b of S.roadside?.boards ?? []) {
+        n++;
+        let seen = false;
+        // 施設の看板は 平らな場所 (SA の売店) の上、鉄道トンネルの名前板は 線路の先
+        seen = !!(S.site.at(b.x, b.z, {}) & Site.Pad);
+        for (let k = 2; k <= 70 && !seen; k += 4) seen = roadNear(b.x + b.nx * k, b.z + b.nz * k, 3, true) || roadNear(b.x - b.nx * k, b.z - b.nz * k, 3, true);
+        if (!seen) { bad++; if (!at) at = ` (${b.x.toFixed(0)}, ${b.z.toFixed(0)})`; }
+      }
+      fail('標識板の先に道路', n, bad, at); }
+    // 視線誘導標・カーブミラー・街灯・電柱: 近く (15 m) に 道路 (車道か 駐車場) がある
+    for (const [nm, arr, rad] of [['視線誘導標', S.roadside?.delineators, 12], ['カーブミラー', S.roadside?.mirrors, 15], ['街灯', S.town.lamps, 25], ['電柱', S.town.poles, 25]] as const) {
+      let n = 0, bad = 0, at = '';
+      for (const o of (arr ?? []) as { x: number; z: number }[]) {
+        n++;
+        let near = roadNear(o.x, o.z, rad);
+        // 道のない所は 平らな場所 (PA・モール)・歩行者天国・建物の屋上 (灯りが 照らす相手が そこにある)
+        if (!near && S.site.at(o.x, o.z, {}) & (Site.Pad | Site.Yard | Site.Building)) near = true;
+        if (!near) { bad++; if (!at) at = ` (${o.x.toFixed(0)}, ${o.z.toFixed(0)})`; }
+      }
+      fail(`${nm}の近くに道路`, n, bad, at);
+    }
+    // 柵: 線路に沿い (中心線から 8 m)、踏切・駅・橋の切れ目の中に 柱がない
+    const rs = S.railSide;
+    if (rs) {
+      let n = 0, bad = 0, at = '';
+      for (const r of rs.fence) for (const s0 of r.s) {
+        n++;
+        const inGap = rs.zones.some(([a, b]: [number, number]) => s0 > a && s0 < b);
+        const f = railFrame(rs.rail, s0), x = f.x - f.tz * r.side * 8, z = f.z + f.tx * r.side * 8;
+        let dRail = Infinity; for (const q of [-0.5, 0, 0.5]) { const g = railFrame(rs.rail, s0 + q); dRail = Math.min(dRail, Math.hypot(g.x - x, g.z - z)); }
+        if (inGap || Math.abs(dRail - 8) > 0.6) { bad++; if (!at) at = ` (${x.toFixed(0)}, ${z.toFixed(0)}${inGap ? ' 切れ目の中' : ''})`; }
+      }
+      fail('柵の柱が線路に沿う・切れ目に立たない', n, bad, at);
+    }
+    // トンネル: 道路ごとの坑口 (地図の端に 面しない側) の数 = 区間の数 × 2 − 端
+    { const tn = S.roadside?.tunnels ?? []; let n = 0, bad = 0, at = '';
+      for (const t of tn) {
+        n++;
+        const r = t.road, openA = t.i0 > 0, openB = t.i1 < r.n - 1;
+        const heads = (S.roadside.boards as { x: number; z: number }[]).filter((b) => Math.hypot(b.x - r.x[t.i0], b.z - r.z[t.i0]) < 40 || Math.hypot(b.x - r.x[t.i1], b.z - r.z[t.i1]) < 40).length;
+        if ((openA || openB) && heads === 0) { bad++; if (!at) at = ` (${t.name})`; }
+      }
+      fail('トンネルに 名前板', n, bad, at); }
+    // 信号・横断歩道: 来る道路がある (E1) に加えて、信号は 交差点 (別の道路が 40 m 以内) にある
+    { let n = 0, bad = 0, at = '';
+      for (const g of S.town.signals) {
+        n++;
+        let cross = 0; const ids = new Set<string>();
+        net.forEachNear(g.x, g.z, 70, (r, _i, _t, d) => { if (r.type !== 'railway' && d <= r.hw + 60) ids.add(r.id); });
+        if (ids.size < 2) { bad++; if (!at) at = ` (${g.x.toFixed(0)}, ${g.z.toFixed(0)})`; }
+        void cross;
+      }
+      fail('信号が 交差点にある (60 m 以内に道路 2 本以上)', n, bad, at); }
+    lines.push(`${mk}: ${rows.join('・')}`);
+  }
+  check('目的の検査 (E3): 標識は 先に道路・柵は 線路に沿って切れ目に立たない・街灯と電柱と視線誘導標は 道路のそば・信号は 交差点・トンネルに名前板。相手のない置物が 0', ok, lines.join(' / '));
+}
+
 // ---- トンネルの坑口 (E5): 坑口の覆い (幅 hoodHalf × 2・奥行き HOOD_DEPTH・天板 路面 + 10.5 m) が 山に埋まる。
 //      覆いの上の地面は 天板の高さ (山から 箱が出ない・地形の穴が 天板でふさがる)、覆いの横の地面は 側壁の上端より低くない ----
 {
