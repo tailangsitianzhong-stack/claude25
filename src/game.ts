@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { Track } from './track';
 import { World } from './world';
 import { Car } from './car';
+import { CARS, carById } from './cars';
 import type { Stage } from './stage/stage';
 import { newGround } from './stage/stage';
 import { CircuitStage } from './stage/circuit';
@@ -130,7 +131,7 @@ function setView(v: View) {
   resize();
 }
 
-const car = new Car();
+const car = new Car(carById(settings.car));
 const input = new Input(canvas);
 const audio = new EngineAudio();
 
@@ -303,6 +304,8 @@ function syncSeg() {
     seg.querySelectorAll('button').forEach((b) => b.classList.toggle('sel', b.dataset.v === settings[key]));
   });
 }
+// 車の選択肢は 車の一覧 (cars.ts) から作る
+document.querySelector<HTMLElement>('.seg[data-key="car"]')!.innerHTML = CARS.map((c) => `<button data-v="${c.id}" title="${c.blurb}">${c.name}</button>`).join('');
 document.querySelectorAll<HTMLElement>('.seg').forEach((seg) => {
   seg.addEventListener('click', (e) => {
     const b = (e.target as HTMLElement).closest('button');
@@ -314,7 +317,7 @@ document.querySelectorAll<HTMLElement>('.seg').forEach((seg) => {
     if (key === 'mode') startMode = null;
     if (key === 'traffic' && town) town.traffic.maxAgents = trafficCount();
     if (key === 'trains' && town) town.trains.freq = settings.trains;
-    if (key === 'stage') {
+    if (key === 'stage' || key === 'car') {
       // ステージは作り直しが重いので、読み込み直す
       $('loading').style.display = 'flex';
       setTimeout(() => location.reload(), 50);

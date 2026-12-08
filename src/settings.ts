@@ -1,4 +1,5 @@
 import type { QualityKey } from './quality';
+import { CARS, type CarId } from './cars';
 export type { QualityKey };
 export type TimeOfDay = 'day' | 'sunset' | 'night';
 export type Mode = 'free' | 'attack' | 'drift';
@@ -22,12 +23,13 @@ export interface Settings {
   traffic: TrafficKey;  // 潮見: ほかの車の多さ
   trains: TrainsKey;    // 潮見: 電車の本数
   course: CourseKey;    // 潮見: 峠アタックのコース
+  car: CarId;           // 乗る車
 }
 
 const KEY = 'cockpit-drive-settings-v1';
 
 export function loadSettings(): Settings {
-  const d: Settings = { quality: 'auto', tod: 'day', mode: 'free', assist: 'high', steerUI: 'wheel', stage: 'town', traffic: 'normal', trains: 'normal', course: 'w-up' };
+  const d: Settings = { quality: 'auto', tod: 'day', mode: 'free', assist: 'high', steerUI: 'wheel', stage: 'town', traffic: 'normal', trains: 'normal', course: 'w-up', car: 'r33' };
   try {
     const s = JSON.parse(localStorage.getItem(KEY) || '{}');
     const m = { ...d, ...s } as Settings;
@@ -39,6 +41,7 @@ export function loadSettings(): Settings {
     if (!['normal', 'few', 'off'].includes(m.traffic)) m.traffic = d.traffic;
     if (!['many', 'normal', 'few', 'off'].includes(m.trains)) m.trains = d.trains;
     if (!['w-up', 'w-down', 'e-up', 'e-down'].includes(m.course)) m.course = d.course;
+    if (!CARS.some((c) => c.id === m.car)) m.car = d.car;
     return m;
   } catch {
     return d;

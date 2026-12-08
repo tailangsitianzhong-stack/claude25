@@ -249,5 +249,20 @@ for (const assist of [1, 0.45, 0]) {
   check(`自動操縦で2周 assist=${assist}`, laps === 2 && off < 1, `ラップ ${times.map((x) => x.toFixed(1)).join(', ')}s, 路肩 ${off.toFixed(1)}s`);
 }
 
+// ---- 車の諸元 (cars.ts): 数値の整合 ----
+import { CARS } from '../src/cars';
+for (const c of CARS) {
+  const ok = c.T_RPM.length === c.T_NM.length && c.T_RPM.every((v, i) => i === 0 || v > c.T_RPM[i - 1])
+    && c.GEARS.every((g, i) => i === 0 || g < c.GEARS[i - 1]) && c.REDLINE < c.T_RPM[c.T_RPM.length - 1] && c.IDLE < c.SHIFT_UP && c.SHIFT_UP <= c.REDLINE
+    && c.MASS > 800 && c.CG_FRONT > 0.8 && c.CG_REAR > 0.8 && c.torqueFull(c.IDLE) > 0;
+  const peak = Math.max(...c.T_NM), kw = Math.max(...c.T_RPM.map((r, i) => (c.T_NM[i] * r * Math.PI) / 30 / 1000));
+  check(`車の諸元 ${c.id}: トルク曲線・ギア・回転の整合`, ok, `${c.name}: 車重 ${c.MASS} kg、最大トルク ${peak} Nm、最高出力 ${(kw * 1.36).toFixed(0)} PS、${c.GEARS.length} 速`);
+  // 平らな舗装で 全開加速 0→100 km/h と 最高速 (数値の目安)
+  const car = new Car(c); car.reset(0, 0, 0); car.gear = 1;
+  let t = 0, t100 = 0, vmax = 0;
+  for (let i = 0; i < 240 * 90; i++) { car.update(1 / 240, { throttle: 1, brake: 0, steer: 0, handbrake: 0 }, { mu: 1.1, rolling: 0 }); t += 1 / 240; if (!t100 && car.speed * 3.6 >= 100) t100 = t; vmax = Math.max(vmax, car.speed * 3.6); }
+  check(`車の諸元 ${c.id}: 全開加速の目安`, t100 > 2 && t100 < 12 && vmax > 150, `0→100 km/h ${t100.toFixed(1)} 秒、最高速 ${vmax.toFixed(0)} km/h`);
+}
+
 console.log(failed ? `\n${failed} 件失敗` : '\nすべてOK');
 process.exit(failed ? 1 : 0);

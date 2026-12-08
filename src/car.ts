@@ -17,6 +17,8 @@
  * 状態 (x, z, heading, vx, vz, omega) だけで再現できるので、将来のネット同期にもそのまま使える。
  */
 
+import { R33, type CarSpec } from './cars';
+
 export interface CarInput {
   throttle: number;   // 0..1
   brake: number;      // 0..1
@@ -33,44 +35,16 @@ export interface Surface {
   gz?: number;
 }
 
-export const HALF_WIDTH = 0.9;
-export const HALF_LENGTH = 2.2;
-
 const G = 9.81;
-const MASS = 1530;              // BNR33 の車重
-const CG_FRONT = 1.25;          // 重心→前軸
-const CG_REAR = 1.45;           // 重心→後軸
-const WHEELBASE = CG_FRONT + CG_REAR;
-const CG_HEIGHT = 0.52;
-const IZ = 2700;                // ヨー慣性モーメント
-const WHEEL_R = 0.326;          // 245/45R17
-const FINAL = 3.545;
-const GEARS = [3.214, 1.925, 1.302, 1.0, 0.752];
-const REVERSE_RATIO = 3.438;
-const EFF = 0.87;               // 4WD の駆動系損失
-const IDLE = 800;
-const REDLINE = 8000;
-const SHIFT_UP = 7300;
-const AERO = 0.45;              // 0.5·ρ·Cd·A
-const C_RR = 0.015;
 // タイヤ: F = D·sin(C·atan(B·α))。前のBを小さくして弱アンダーに
 const TIRE_C = 1.45;
-const TIRE_B_FRONT = 12;
-const TIRE_B_REAR = 15;
-const FRONT_PEAK = Math.tan(Math.PI / (2 * TIRE_C)) / TIRE_B_FRONT;   // ≈0.155rad
 const MAX_LOCK = 0.6;
-// フルロックで前輪に許す「ニュートラルステアに必要な舵角」からの上乗せ (スリップ角分)。
-// 大きいと中間の入力でもう限界に達してしまい、半分以上の舵が「効かない領域」になる。
-// 小さくして、舵の量とG (横加速度) がほぼ比例するようにした
-const LOCK_SLIP = FRONT_PEAK * 0.3;
 const COUNTER_GAIN = 0.8;       // ドリフトアシストの前輪切り角 / 車体スリップ角
 const KICK_TIME = 0.4;          // クラッチキックの効いている時間 [s]
 // キックで上げた回転のうち後輪の空転に回る割合 (残りはつなぐ瞬間にエンジン側の回転が落ちる)
 const KICK_SHARE = 0.4;
 const SLIDE_MU = 0.86;          // すべり摩擦 / ピーク摩擦
 const KX = 1.25;                // 前後スリップ率の重み (ピーク κ ≈ 0.1)
-const I_ENGINE = 0.22;          // エンジン+フライホイールの慣性 [kg·m²]
-const I_WHEELS = 2.6;           // 後輪+ドライブシャフト周り [kg·m²]
 const PITCH_W = 2 * Math.PI * 1.5, PITCH_Z = 0.6;   // ピッチの固有振動数/減衰比
 const ROLL_W = 2 * Math.PI * 1.3, ROLL_Z = 0.5;
 
@@ -95,26 +69,16 @@ function combined(alpha: number, kappa: number, B: number, D: number): [number, 
   return [g * sx, -g * sy];
 }
 
-// RB26DETT (ブースト全開): 368Nm@4400 / 280ps@6800 (=289Nm)。低回転はターボが効かず細い
-const T_RPM = [800, 1500, 2000, 2500, 3000, 3500, 4400, 5000, 5500, 6000, 6800, 7500, 8000, 8400];
-const T_NM = [80, 100, 130, 210, 290, 345, 368, 355, 340, 320, 289, 245, 200, 100];
-function torqueFull(rpm: number) {
-  if (rpm <= T_RPM[0]) return T_NM[0];
-  for (let i = 1; i < T_RPM.length; i++) {
-    if (rpm < T_RPM[i]) { const t = (rpm - T_RPM[i - 1]) / (T_RPM[i] - T_RPM[i - 1]); return T_NM[i - 1] + (T_NM[i] - T_NM[i - 1]) * t; }
-  }
-  return 0;
-}
-/** ブーストなしの自然吸気分 (ツインターボが効かないときのトルク) */
-const torqueNA = (rpm: number) => torqueFull(rpm) * 0.45;
 
 export class Car {
+  constructor(public spec: CarSpec = R33) { this.rpm = spec.IDLE; }
+
   // 状態
   x = 0; z = 0; heading = 0;
   vx = 0; vz = 0;
   omega = 0;            // 右回り正 [rad/s]
   gear = 1;             // 1..5, 0=N, -1=R
-  rpm = IDLE;
+  rpm: number;
   steer = 0;            // 入力を速度制限したもの -1..1
   delta = 0;            // 前輪の実舵角 [rad]
   assist = 1;           // 0=なし .. 1=強 (トラクション/スタビリティ制御)
@@ -150,6 +114,7 @@ export class Car {
   private relT = 0;     // 舵が中立にある時間 [s]
 
   reset(x: number, z: number, heading: number) {
+    const { MASS, CG_FRONT, CG_REAR, CG_HEIGHT, IZ, WHEEL_R, FINAL, GEARS, REVERSE_RATIO, EFF, IDLE, REDLINE, SHIFT_UP, AERO, C_RR, TIRE_B_FRONT, TIRE_B_REAR, I_ENGINE, I_WHEELS, HALF_WIDTH, HALF_LENGTH, WHEELBASE, LOCK_SLIP, TURBO, torqueFull, torqueNA } = this.spec;
     this.x = x; this.z = z; this.heading = heading;
     this.vx = this.vz = this.omega = 0;
     this.gear = 1; this.rpm = IDLE; this.steer = this.delta = 0;
@@ -162,6 +127,7 @@ export class Car {
 
   /** 前へ速さ v [m/s] で走っている状態にする (マップ移動の到着)。ギアは回転数が 2,500〜6,000 rpm に入る段 */
   launch(v: number) {
+    const { MASS, CG_FRONT, CG_REAR, CG_HEIGHT, IZ, WHEEL_R, FINAL, GEARS, REVERSE_RATIO, EFF, IDLE, REDLINE, SHIFT_UP, AERO, C_RR, TIRE_B_FRONT, TIRE_B_REAR, I_ENGINE, I_WHEELS, HALF_WIDTH, HALF_LENGTH, WHEELBASE, LOCK_SLIP, TURBO, torqueFull, torqueNA } = this.spec;
     const fx = -Math.sin(this.heading), fz = -Math.cos(this.heading);
     this.vx = fx * v; this.vz = fz * v; this.vf = this.speed = v;
     const rpmAt = (g: number) => (v / WHEEL_R) * GEARS[g - 1] * FINAL * (60 / (2 * Math.PI));
@@ -172,6 +138,7 @@ export class Car {
 
   /** カウントダウン中: ニュートラルで空ぶかしだけできる */
   idle(dt: number, throttle: number) {
+    const { MASS, CG_FRONT, CG_REAR, CG_HEIGHT, IZ, WHEEL_R, FINAL, GEARS, REVERSE_RATIO, EFF, IDLE, REDLINE, SHIFT_UP, AERO, C_RR, TIRE_B_FRONT, TIRE_B_REAR, I_ENGINE, I_WHEELS, HALF_WIDTH, HALF_LENGTH, WHEELBASE, LOCK_SLIP, TURBO, torqueFull, torqueNA } = this.spec;
     this.vx = this.vz = this.omega = this.rearSlip = 0;
     this.gear = 0;
     const target = IDLE + throttle * (REDLINE - 300 - IDLE);
@@ -180,11 +147,12 @@ export class Car {
     this.shifting = false;
     this.load = 0;
     // 空ぶかしでも少しは過給が立ち上がる
-    const bt = throttle * clamp((this.rpm - 2500) / 3000, 0, 1) * 0.6;
+    const bt = TURBO ? throttle * clamp((this.rpm - 2500) / 3000, 0, 1) * 0.6 : 0;
     this.boost += (bt - this.boost) * Math.min(1, dt * (bt > this.boost ? 2 : 4));
   }
 
   update(dt: number, inp: CarInput, surf: Surface) {
+    const { MASS, CG_FRONT, CG_REAR, CG_HEIGHT, IZ, WHEEL_R, FINAL, GEARS, REVERSE_RATIO, EFF, IDLE, REDLINE, SHIFT_UP, AERO, C_RR, TIRE_B_FRONT, TIRE_B_REAR, I_ENGINE, I_WHEELS, HALF_WIDTH, HALF_LENGTH, WHEELBASE, LOCK_SLIP, TURBO, torqueFull, torqueNA } = this.spec;
     const sh = Math.sin(this.heading), ch = Math.cos(this.heading);
     const fx = -sh, fz = -ch;      // 前
     const rx = ch, rz = -sh;       // 右
@@ -297,7 +265,7 @@ export class Car {
     }
     // ターボ: 回転が低いほど立ち上がりが遅い (ターボラグ)。アクセルを戻すとすぐ抜ける
     {
-      const bt = drive > 0.05 ? clamp(drive * 1.1, 0, 1) * clamp((engineRpm - 1700) / 2600, 0, 1) : 0;
+      const bt = !TURBO ? 0 : drive > 0.05 ? clamp(drive * 1.1, 0, 1) * clamp((engineRpm - 1700) / 2600, 0, 1) : 0;
       const tau = bt > this.boost ? 0.15 + 0.85 * (1 - clamp((engineRpm - 1500) / 3500, 0, 1)) ** 1.5 : 0.18;
       this.boost += (bt - this.boost) * (1 - Math.exp(-dt / tau));
     }
@@ -490,6 +458,7 @@ export class Car {
    * 戻り値: 衝突速度 [m/s] (0=当たっていない)
    */
   collideRail(cx: number, cz: number, nx: number, nz: number, limit: number) {
+    const { MASS, CG_FRONT, CG_REAR, CG_HEIGHT, IZ, WHEEL_R, FINAL, GEARS, REVERSE_RATIO, EFF, IDLE, REDLINE, SHIFT_UP, AERO, C_RR, TIRE_B_FRONT, TIRE_B_REAR, I_ENGINE, I_WHEELS, HALF_WIDTH, HALF_LENGTH, WHEELBASE, LOCK_SLIP, TURBO, torqueFull, torqueNA } = this.spec;
     const sh = Math.sin(this.heading), ch = Math.cos(this.heading);
     const fx = -sh, fz = -ch, rx = ch, rz = -sh;
     let pen = 0, px = 0, pz = 0, side = 0;
@@ -509,6 +478,7 @@ export class Car {
    * 線分の範囲で反対側へはみ出した角を押し戻す。戻り値: 衝突速度 [m/s]
    */
   collideSegment(ax: number, az: number, bx: number, bz: number) {
+    const { MASS, CG_FRONT, CG_REAR, CG_HEIGHT, IZ, WHEEL_R, FINAL, GEARS, REVERSE_RATIO, EFF, IDLE, REDLINE, SHIFT_UP, AERO, C_RR, TIRE_B_FRONT, TIRE_B_REAR, I_ENGINE, I_WHEELS, HALF_WIDTH, HALF_LENGTH, WHEELBASE, LOCK_SLIP, TURBO, torqueFull, torqueNA } = this.spec;
     const dx = bx - ax, dz = bz - az, L2 = dx * dx + dz * dz;
     if (L2 < 1e-6) return 0;
     const L = Math.sqrt(L2);
@@ -540,6 +510,7 @@ export class Car {
    * 相手の速度を引いた相対速度で撃力を計算する (追突なら速度差ぶんだけ当たる)。戻り値は衝突の相対速度
    */
   collideBox(cx: number, cz: number, ux: number, uz: number, hl: number, hw: number, vx: number, vz: number) {
+    const { MASS, CG_FRONT, CG_REAR, CG_HEIGHT, IZ, WHEEL_R, FINAL, GEARS, REVERSE_RATIO, EFF, IDLE, REDLINE, SHIFT_UP, AERO, C_RR, TIRE_B_FRONT, TIRE_B_REAR, I_ENGINE, I_WHEELS, HALF_WIDTH, HALF_LENGTH, WHEELBASE, LOCK_SLIP, TURBO, torqueFull, torqueNA } = this.spec;
     const dx = this.x - cx, dz = this.z - cz;
     if (dx * dx + dz * dz > (hl + HALF_LENGTH + 1) ** 2) return 0;
     this.vx -= vx; this.vz -= vz;
@@ -570,6 +541,7 @@ export class Car {
 
   /** 角 (px,pz: 車の中心からの位置) が法線 (n1,n2) 向きに pen だけ食い込んだ接触の撃力 */
   private contact(pen: number, px: number, pz: number, n1: number, n2: number) {
+    const { MASS, CG_FRONT, CG_REAR, CG_HEIGHT, IZ, WHEEL_R, FINAL, GEARS, REVERSE_RATIO, EFF, IDLE, REDLINE, SHIFT_UP, AERO, C_RR, TIRE_B_FRONT, TIRE_B_REAR, I_ENGINE, I_WHEELS, HALF_WIDTH, HALF_LENGTH, WHEELBASE, LOCK_SLIP, TURBO, torqueFull, torqueNA } = this.spec;
     this.x += n1 * pen; this.z += n2 * pen;
 
     // 接触点速度 (ワールドの角速度 ωy = -omega)
