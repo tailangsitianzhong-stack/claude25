@@ -8,7 +8,7 @@
  */
 import { TOWN_LAND, type Land, type Pond, type TownLayout, type WaterKind, type WaterLink } from './town/layout';
 import { padH, polyEdgeDist, inPoly, type Sites } from './town/sites';
-import { RoadNetwork } from './roads';
+import { RoadNetwork, type Road } from './roads';
 import { SCALE } from './scale';
 import { segProject, sstep } from './geom';
 import { planWalls, type RetWall } from './retaining';
@@ -111,6 +111,99 @@ function nearBridge(r: { n: number; struct: Uint8Array }, s: number) {
   return false;
 }
 
+/**
+ * トンネルの山 (E5) の寸法。top = 坑口の近くの 山の高さ (覆いの天板 = 路面 + 10.5 m の 5 cm 下: 天板が 坑口の穴を 上からふさぐ)、
+ * ridge = 奥の土かぶり、near = 坑口から top を保つ長さ、out = 坑門の面が 坑口 (トンネルの始まり) より 外へ出る長さ
+ */
+export const PORTAL_HILL = { top: 10.45, ridge: 11, near: 30, fade: 30, slope: 1.0, ridgeSlope: 0.6, out: 6 };
+
+/** 坑口の覆いの 横の半幅 (道路: hw + 9.5、線路の坑門: 9.2) */
+export function hoodHalf(r: Road) { return r.type === 'railway' ? 9.2 : r.hw + 9.5; }
+
+interface Portal { r: Road; x: number; z: number; fx: number; fz: number; y: number }
+
+/** 2b) トンネルの山 (base に盛る)。坑口の一覧を返す。盛った頂点は hill に印 */
+function portalHill(net: RoadNetwork, base: Float32Array, hill: Uint8Array, x0: number, z0: number, nx: number, nz: number): Portal[] {
+  const P = PORTAL_HILL, portals: Portal[] = [];
+  for (const r of net.roads) {
+    if (r.type === 'railway') continue;                      // 線路の坑門は 別 (scene.ts)
+    let i = 0;
+    while (i < r.n) {
+      if (r.struct[i] !== 1) { i++; continue; }
+      let j = i; while (j + 1 < r.n && r.struct[j + 1] === 1) j++;
+      const openA = i > 0, openB = j < r.n - 1;          // 地図の端で終わる側は 坑口がない
+      // y = 坑門の面 (坑口から out m 外) の 路面の高さ。覆いの天板は ここから 水平 (roadside-scene と同じ)
+      const grade = (q: number) => { const jj = Math.min(r.n - 1, q + 1), kk = jj === q ? q - 1 : q; return (r.h[jj] - r.h[kk]) / (r.s[jj] - r.s[kk] || 1); };
+      if (openA) portals.push({ r, x: r.x[i], z: r.z[i], fx: r.tx[i], fz: r.tz[i], y: r.h[i] - grade(i) * P.out });
+      if (openB) portals.push({ r, x: r.x[j], z: r.z[j], fx: -r.tx[j], fz: -r.tz[j], y: r.h[j] + grade(j) * P.out });
+      for (let s = i; s < j; s++) {
+        const fromPortal = Math.min(openA ? r.s[s] - r.s[i] : Infinity, openB ? r.s[j] - r.s[s + 1] : Infinity);
+        if (fromPortal > P.near + P.fade + 40) continue;
+        const ax = r.x[s], az = r.z[s], bx = r.x[s + 1], bz = r.z[s + 1];
+        const Wh = hoodHalf(r) + 1, Wr = r.hw + 5;
+        const reach = Wh + P.ridge / P.ridgeSlope + 4;
+        const i0 = Math.max(0, Math.floor((Math.min(ax, bx) - reach - x0) / STEP)), i1 = Math.min(nx - 1, Math.ceil((Math.max(ax, bx) + reach - x0) / STEP));
+        const j0 = Math.max(0, Math.floor((Math.min(az, bz) - reach - z0) / STEP)), j1 = Math.min(nz - 1, Math.ceil((Math.max(az, bz) + reach - z0) / STEP));
+        for (let jj = j0; jj <= j1; jj++) for (let ii = i0; ii <= i1; ii++) {
+          const px = x0 + ii * STEP, pz = z0 + jj * STEP;
+          const pr = segProject(px, pz, ax, az, bx, bz);
+          // 坑口の面より前 (切通しの側) は 2c で
+          if ((s === i && openA && pr.t <= 0) || (s + 1 === j && openB && pr.t >= 1)) continue;
+          const sp = r.s[s] + (r.s[s + 1] - r.s[s]) * pr.t;
+          const fp = Math.min(openA ? sp - r.s[i] : Infinity, openB ? r.s[j] - sp : Infinity);
+          const u = sstep(P.near, P.near + P.fade, fp);
+          const top = P.top + (P.ridge - P.top) * u, W = Wh + (Wr - Wh) * u;
+          const hr = r.h[s] + (r.h[s + 1] - r.h[s]) * pr.t;
+          const want = hr + top - Math.max(0, pr.d - W) / (P.slope + (P.ridgeSlope - P.slope) * u);
+          const k = jj * nx + ii;
+          if (want > base[k]) { base[k] = want; hill[k] = 1; }
+        }
+      }
+      i = j + 1;
+    }
+  }
+  return portals;
+}
+
+/**
+ * 2c) 覆いの上の 段 (切土・盛土の後の h)。覆いの範囲 (坑門の面から 奥へ HOOD_DEPTH m、横 hoodHalf + 1 m) は
+ * ちょうど 天板の 5 cm 下にする (山なら 削り、低ければ 盛る): 天板が 坑口の穴を 上からふさぎ、側壁も 出ない。
+ * 坑門の前の 道路の切通し (舗装 + 路肩 + 2 m) は そのまま。覆いの前と横は 1:1 で 下がる (盛るだけ)
+ */
+export const HOOD_DEPTH = 24;
+function portalBench(portals: Portal[], h: Float32Array, hill: Uint8Array, x0: number, z0: number, nx: number, nz: number) {
+  const P = PORTAL_HILL;
+  for (const p of portals) {
+    // 段は 覆いの側壁より 1 格子 + 1 m 外まで (描画の三角形が 側壁の所で 段の高さになる)。坑門の後ろの 切通しは 舗装 + 路肩 + 2 m + 1 格子
+    const r = p.r, W = hoodHalf(r) + STEP + 1, inner = r.hw + Math.max(SCALE.verge, r.sec.sidewalk) + BENCH + STEP + 1, reach = W + P.top / P.slope + 4;
+    const nxr = -p.fz, nzr = p.fx, top = p.y + P.top, R = reach + HOOD_DEPTH + P.out;
+    const i0 = Math.max(0, Math.floor((p.x - R - x0) / STEP)), i1 = Math.min(nx - 1, Math.ceil((p.x + R - x0) / STEP));
+    const j0 = Math.max(0, Math.floor((p.z - R - z0) / STEP)), j1 = Math.min(nz - 1, Math.ceil((p.z + R - z0) / STEP));
+    for (let jj = j0; jj <= j1; jj++) for (let ii = i0; ii <= i1; ii++) {
+      const dx = x0 + ii * STEP - p.x, dz = z0 + jj * STEP - p.z, f = dx * p.fx + dz * p.fz, o = Math.abs(dx * nxr + dz * nzr);
+      const k = jj * nx + ii;
+      if (f >= -P.out && f <= HOOD_DEPTH - P.out + STEP && o <= W) {      // 奥も 1 格子 先まで (穴の縁が 段の高さに)
+        if (f < 0 && o <= inner) continue;                           // 坑門の後ろの 切通し (管の中)
+        h[k] = top; hill[k] = 2;
+        continue;
+      }
+      if (f > 0 || f < -P.out - reach) continue;                     // 奥は 2b の山
+      if (o <= inner) continue;
+      const want = top - Math.hypot(Math.max(0, o - W), Math.max(0, -P.out - f)) / P.slope;
+      if (want > h[k]) { h[k] = want; hill[k] = 2; }
+    }
+  }
+}
+
+/** 道路の点 i から 向き dir (点の順で ±1) に 距離 lim までにある 坑口 (トンネルの始まり)。面の位置と トンネルの奥への向き */
+function portalNear(r: Road, i: number, dir: 1 | -1, lim: number) {
+  for (let k = i; k >= 0 && k < r.n && Math.abs(r.s[k] - r.s[i]) <= lim; k += dir) {
+    if (r.struct[k] === 1) return { x: r.x[k], z: r.z[k], fx: r.tx[k] * dir, fz: r.tz[k] * dir };
+    if (r.struct[k]) return null;
+  }
+  return null;
+}
+
 export function buildTerrain(layout: TownLayout, net: RoadNetwork, sites?: Sites, land: Land = TOWN_LAND): Terrain {
   const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const { x0, x1, z0, z1 } = land.bounds, naturalHeight = land.natural, coastZ = land.coastZ;
@@ -158,6 +251,12 @@ export function buildTerrain(layout: TownLayout, net: RoadNetwork, sites?: Sites
     base[j * nx + i] = n < 0 ? n : Math.max(n < 0.5 ? n : 0.5, n + fieldHF.sample(x, z));
   }
 
+  // 2b) トンネルの山 (E5): 大きな整形で 山が削られても、坑口の覆い (幅 hw + 9.5 m・高さ 11 m・奥行き 24 m) と 管が 地面に埋まるように
+  //     坑口の近くは 路面 + PORTAL_HILL.top、奥は 路面 + PORTAL_HILL.ridge まで盛る (横は 1:1 の斜面で 元の地面へ)。
+  //     坑口の前は 円く下がり、そこは 3) の切土が 道路の切通しにする
+  const hill = new Uint8Array(nx * nz);
+  const portals = portalHill(net, base, hill, x0, z0, nx, nz);
+
   // 擁壁 (街なか): 区間の左右ごとの 壁の線の位置 (0 = 壁なし)
   const walls: RetWall[] = land.walls ? planWalls(net, new Heightfield(x0, z0, STEP, nx, nz, base), land.walls) : [];
   const wallW = new Map<number, Float32Array>();
@@ -185,6 +284,8 @@ export function buildTerrain(layout: TownLayout, net: RoadNetwork, sites?: Sites
         if (fi >= 0 && fj >= 0 && fi < nx && fj < nz) dh = Math.max(dh, Math.abs(base[fj * nx + fi] - he));
       }
       const L = Math.min(50, Math.max(4, dh * 1.5)), R = inner + L;
+      // 前後 (R + 4 m まで) の 坑口: 面の位置と トンネルの奥への向き
+      const pa = portalNear(r, s, -1, R + 4), pb = portalNear(r, s + 1, 1, R + 4);
       const i0 = Math.max(0, Math.floor((Math.min(ax, bx) - R - x0) / STEP)), i1 = Math.min(nx - 1, Math.ceil((Math.max(ax, bx) + R - x0) / STEP));
       const j0 = Math.max(0, Math.floor((Math.min(az, bz) - R - z0) / STEP)), j1 = Math.min(nz - 1, Math.ceil((Math.max(az, bz) + R - z0) / STEP));
       for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
@@ -193,6 +294,9 @@ export function buildTerrain(layout: TownLayout, net: RoadNetwork, sites?: Sites
         if (pr.d > R) continue;
         // 橋・高架の近くの区間は 端より先 (端の点のまわりの円) を 前後の区間に任せる。
         // 任せないと 橋の手前の区間の 端の円が 橋の下 (下を通る道路の歩道・車線) を 橋の高さまで埋める
+        // 坑口の面より トンネルの側は 削らない: トンネルの山 (2b) を 坑口の面まで残す
+        if (pa && (x - pa.x) * pa.fx + (z - pa.z) * pa.fz > 0) continue;
+        if (pb && (x - pb.x) * pb.fx + (z - pb.z) * pb.fz > 0) continue;
         if ((pr.t <= 0 || pr.t >= 1) && nearBridge(r, s)) {
           const dir = pr.t <= 0 ? -1 : 1;
           let owned = false;
@@ -250,6 +354,7 @@ export function buildTerrain(layout: TownLayout, net: RoadNetwork, sites?: Sites
       if (d > maxFill) maxFill = d; if (-d > maxCut) maxCut = -d;
     }
   }
+  portalBench(portals, h, hill, x0, z0, nx, nz);
 
   // 3c) トンネルの上は天井 (路面 + 7.5 m) より 2 m 以上の土かぶり、高架の下は床版の下 (路面 − 2.5 m) より 1.5 m 以上あける
   const cover = new Uint8Array(nx * nz);
@@ -270,10 +375,13 @@ export function buildTerrain(layout: TownLayout, net: RoadNetwork, sites?: Sites
       const pr = segProject(px, pz, ax, az, bx, bz);
       if (pr.d > R) continue;
       const k = j * nx + i, hr = r.h[s] + (r.h[s + 1] - r.h[s]) * pr.t;
-      if (st === 1) { h[k] = Math.max(h[k], hr + 9.5); cover[k] = 1; }
+      if (st === 1) { if (hill[k] !== 2) h[k] = Math.max(h[k], hr + 9.5); cover[k] = 1; }      // 坑口の覆いの上 (段) は 覆いが 管をふさぐ
       else if (wv[k] >= 0 || ri[k] === r.index) h[k] = Math.min(h[k], hr - 4.0);      // 下を通る他の道路の舗装 (造成済み) はそのまま
     }
   }
+
+  // トンネルの山は 遠景 (粗い格子) でも 周りの最低値にしない (覆いが 山から出ないように)。道路の法面に かかった所は 除く
+  for (let k = 0; k < cover.length; k++) if (hill[k] === 2 || (hill[k] === 1 && wv[k] >= 1)) cover[k] = 1;
 
   // 3d) 坑口の穴: 坑口から内側 12 m の舗装 + 3.5 m の範囲 (描画で 1 格子ぶん広がる分は坑門と覆いが隠す)
   const holes = new Uint8Array(nx * nz);

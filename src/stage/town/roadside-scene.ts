@@ -165,7 +165,7 @@ export class RoadsideScene {
     for (const [g, open, dir] of [[rings[0], openA, -1], [rings[rings.length - 1], openB, 1]] as const) {
       if (!open) continue;
       const W = hw + HOOD_SIDE, y0 = r.h[g.i] + g.dy;
-      const fx = g.tx * -dir, fz = g.tz * -dir;              // 外向き
+      const fx = g.tx * dir, fz = g.tz * dir;                // 外向き (覆いは f < 0 = トンネルの奥へ)
       const rx = -g.tz, rz = g.tx;                          // 道路の右
       const W3 = (o: number, y: number, f: number) => [g.x + rx * o + fx * f, y0 + y, g.z + rz * o + fz * f];
       const shape = new THREE.Shape([new THREE.Vector2(-W, -2.5), new THREE.Vector2(W, -2.5), new THREE.Vector2(W, HOOD_TOP + 0.6), new THREE.Vector2(-W, HOOD_TOP + 0.6)]);
@@ -181,8 +181,10 @@ export class RoadsideScene {
       const D = -(HOOD_IN + PORTAL_OUT), T = HOOD_TOP;
       buf.quad(W3(-W - 0.3, T + 0.6, 0.6), W3(W + 0.3, T + 0.6, 0.6), W3(W + 0.3, T + 0.6, -1.2), W3(-W - 0.3, T + 0.6, -1.2), C.conc);
       buf.quad(W3(-W - 0.3, T + 0.3, 0.6), W3(W + 0.3, T + 0.3, 0.6), W3(W + 0.3, T + 0.6, 0.6), W3(-W - 0.3, T + 0.6, 0.6), C.conc);
-      buf.quad(W3(-W, T, -1.2), W3(W, T, -1.2), W3(W, T, D), W3(-W, T, D), C.earth);
-      for (const s of [-1, 1]) buf.quad(W3(s * W, -2.5, 0), W3(s * W, -2.5, D), W3(s * W, T + 0.6, D), W3(s * W, T + 0.6, 0), C.earthSide);
+      // 天板は 山の地面 (路面 + 10.45 m、terrain の PORTAL_HILL) の 少し下: 地面に隠れ、地形の穴の所だけ 見えて ふさぐ。側壁も 天板まで
+      const TP = T - 0.15;
+      buf.quad(W3(-W, TP, -1.2), W3(W, TP, -1.2), W3(W, TP, D), W3(-W, TP, D), C.earth);
+      for (const s of [-1, 1]) buf.quad(W3(s * W, -2.5, 0), W3(s * W, -2.5, D), W3(s * W, TP, D), W3(s * W, TP, 0), C.earthSide);
       // 管の外側と覆いの側壁の間の床 (下からのぞく穴をふさぐ)
       for (const [L, R] of tubes) for (const [a, b] of [[-W, L], [R, W]]) if (b - a > 0.5) buf.quad(W3(a, -0.4, 0), W3(b, -0.4, 0), W3(b, -0.4, D), W3(a, -0.4, D), C.concDark);
     }

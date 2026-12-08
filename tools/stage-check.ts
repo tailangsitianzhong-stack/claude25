@@ -25,7 +25,7 @@ import { CAR_SPECS, validateCarSpecs } from '../src/stage/town/car-types';
 import { buildCarGeometry, buildTrailerGeometry, buildWheelGeometry } from '../src/stage/town/car-model';
 import { buildParking, ParkedIndex, type ParkedCar } from '../src/stage/town/parking';
 import { Forest, forestCover, ROCK_EDGE, ROCK_SLOPE, STRIDE, ROAD_CLEAR, RAIL_CLEAR, PORTAL_CLEAR, MAX_SLOPE, HAIRPIN_R, HAIRPIN_CLEAR, SOLID_EDGE, TRUNK_HALF } from '../src/stage/town/forest';
-import { Ground, WATER_SPEC, isChannel, channelSurface, pondRho } from '../src/stage/terrain';
+import { Ground, WATER_SPEC, isChannel, channelSurface, pondRho, PORTAL_HILL, HOOD_DEPTH, hoodHalf } from '../src/stage/terrain';
 import { ForestPicker, FOREST_BUDGET, TRIS, INST } from '../src/stage/town/forest-lod';
 import { buildTreeGeometries } from '../src/stage/town/forest-scene';
 import { buildWaterScene } from '../src/stage/town/water-scene';
@@ -2256,6 +2256,47 @@ driveAll(city, '瑞都: ');
     lines.push(`${mk}: 柵の柱 ${fence} (決まりの外 ${fenceBad}${fenceAt})、塗り ${paint} (車道の外 ${paintOff}${paintAt})、信号 ${sig} (来る道路がない ${noArm}${sigAt})、木 ${trees} (1/4) 決まりの外 ${treeBad}、農家の部品 ${farmPts.length} 外 ${farmBad}、ボラード ${bol.length} 外 ${bolBad}、問い合わせ ${site.queries} 回`);
   }
   check('地面の分類 (E1): 柵・信号・横断歩道・木・農家・ボラードは 地面の分類 (site-map) の決まりの所だけ。川の中の柵・道路のない腕の信号や横断歩道がない', ok, lines.join(' / '));
+}
+
+// ---- トンネルの坑口 (E5): 坑口の覆い (幅 hoodHalf × 2・奥行き HOOD_DEPTH・天板 路面 + 10.5 m) が 山に埋まる。
+//      覆いの上の地面は 天板の高さ (山から 箱が出ない・地形の穴が 天板でふさがる)、覆いの横の地面は 側壁の上端より低くない ----
+{
+  const lines: string[] = []; let ok = true;
+  for (const [mk, S] of [['潮見', st], ['瑞都', city]] as const) {
+    const hfm = S.terrain.hf, P = PORTAL_HILL;
+    let n = 0, topBad = 0, sideBad = 0, worst = '';
+    for (const r of S.net.roads) {
+      if (r.type === 'railway') continue;
+      const grade = (q: number) => { const jj = Math.min(r.n - 1, q + 1), kk = jj === q ? q - 1 : q; return (r.h[jj] - r.h[kk]) / (r.s[jj] - r.s[kk] || 1); };
+      for (let i = 1; i < r.n; i++) {
+        if ((r.struct[i] === 1) === (r.struct[i - 1] === 1)) continue;
+        const a = r.struct[i] === 1, q = a ? i : i - 1, sg = a ? 1 : -1;
+        const fx = r.tx[q] * sg, fz = r.tz[q] * sg, nx = -fz, nz = fx;
+        const y = r.h[q] - sg * grade(q) * P.out, top = y + P.top, W = hoodHalf(r), inner = r.hw + Math.max(SCALE.verge, r.sec.sidewalk) + 2;
+        n++;
+        let dTop = 0, dSide = 0;
+        // 坑門のすぐ後ろ (前の 1 格子) と、切通し (舗装 + 路肩 + 2 m + 1 格子 + 1 m) から 坑口の奥 1 格子までは 斜面 (地形の穴で 抜く所) なので 見ない
+        // 奥の端 (最後の 1 格子) は 山へ続く斜面なので 見ない (山が 天板より高いのは よい)。坑口より前の 側壁は 切通しに面する 袖壁
+        for (let f = -P.out + 4; f <= HOOD_DEPTH - P.out; f += 2) {
+          if (f <= HOOD_DEPTH - P.out - 4) for (let o = -W; o <= W; o += 2) {
+            if (f < 4 && Math.abs(o) <= inner + 9) continue;
+            const g = hfm.sample(r.x[q] + fx * f + nx * o, r.z[q] + fz * f + nz * o);
+            // 天板より低い = 覆いが出る (どこでも)、高い = 地形の穴の縁が 開く (穴 = 奥 12 m・横 hw + 3.5 m、描画で 1 格子 広がる)
+            const inHole = f <= 16 && Math.abs(o) <= r.hw + 3.5 + 4;
+            if (inHole && f < 8) continue;                              // 穴の中 (描かない)
+            dTop = Math.max(dTop, top - g, inHole ? g - top : 0);
+          }
+          if (f >= 4) for (const o of [-W - 0.5, W + 0.5]) dSide = Math.max(dSide, top - 0.15 - hfm.sample(r.x[q] + fx * f + nx * o, r.z[q] + fz * f + nz * o));
+        }
+        if (dTop > 0.6) topBad++;
+        if (dSide > 0.6) sideBad++;
+        if ((dTop > 0.6 || dSide > 0.6) && !worst) worst = ` (${r.name} ${r.x[q].toFixed(0)},${r.z[q].toFixed(0)}: 天板との差 ${dTop.toFixed(1)} m・側壁の出 ${dSide.toFixed(1)} m)`;
+      }
+    }
+    if (topBad || sideBad) ok = false;
+    lines.push(`${mk}: 坑口 ${n}、覆いの上が 天板の高さでない ${topBad}、側壁が 地面から出る ${sideBad}${worst}`);
+  }
+  check('トンネルの坑口 (E5): 坑口の覆いは 山に埋まる (覆いの上の地面 = 天板の高さ、横の地面は 側壁より低くない)。山のない所に 箱が立たない', ok, lines.join(' / '));
 }
 
 // ---- C8: 夜に光る看板 ----
