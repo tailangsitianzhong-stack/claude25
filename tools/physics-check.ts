@@ -346,10 +346,20 @@ for (const spec of CARS) {
   const brake = () => { const c = new Car(spec); c.assist = 1; c.reset(0, 0, 0); c.vz = -100 / 3.6; let d = 0, t = 0; while (kmh(c) > 3 && t < 10) { const z = c.z; c.update(DT, { ...none, brake: 1 }, ROAD); d += Math.abs(c.z - z); t += DT; } return d; };
   const d1 = brake();
   check('ロードスター: 制動 100→0 は 軽いが 細いタイヤ (34〜45 m)', d1 > 34 && d1 < 45, `${d1.toFixed(1)} m`);
-  // 旋回の出口 (50km/h・2 速・舵 0.5) で全開: アシストありは安定。軽くて 低トルクなので アシストなしでも 暴れすぎない (チャレンジャーほど尻は出ない)
-  const exit = (assist: number) => { const c = new Car(spec); c.assist = assist; c.reset(0, 0, 0); c.vz = -50 / 3.6; c.gear = 2; let b = 0; for (let t = 0; t < 4; t += DT) { c.update(DT, { ...none, throttle: 1, steer: 0.5 }, ROAD); b = Math.max(b, Math.abs(c.beta) * 57.3); } return b; };
-  const e1 = exit(1), e0 = exit(0);
-  check('ロードスター: 旋回の出口の全開 — アシストありは安定・なしでも スピンしない', e1 < 8 && e0 < 60, `最大スリップ角 アシスト 1: ${e1.toFixed(0)}° / なし: ${e0.toFixed(0)}°`);
+  // 旋回の出口で全開 (舵 0.5〜0.6): 低トルクなので 2 速以上では尻は出ず、1 速では 出る (軽い後輪駆動の 踏めば出る性格)。アシストありは どれも安定
+  const exit = (assist: number, v: number, gear: number, steer: number) => { const c = new Car(spec); c.assist = assist; c.reset(0, 0, 0); c.vz = -v / 3.6; c.gear = gear; let b = 0; for (let t = 0; t < 4; t += DT) { c.update(DT, { ...none, throttle: 1, steer }, ROAD); b = Math.max(b, Math.abs(c.beta)); } return b * 57.3; };
+  const stable = [[30, 1, 0.6], [40, 2, 0.6], [50, 2, 0.5], [60, 3, 0.4]].map(([v, g, st]) => exit(1, v, g, st));
+  check('ロードスター: アシストありは 旋回の出口の全開でも 安定 (スリップ角 8° 以内)', stable.every((x) => x < 8), `最大スリップ角 ${stable.map((x) => x.toFixed(0) + '°').join(' / ')}`);
+  const e1st = exit(0, 40, 1, 0.5), e2nd = exit(0, 50, 2, 0.5);
+  check('ロードスター: アシストなしは 1 速で尻が出る (40 km/h で 10° 以上)・2 速は おとなしい (50 km/h で 15° 未満)', e1st > 10 && e2nd < 15, `1 速 40 km/h: ${e1st.toFixed(0)}° / 2 速 50 km/h: ${e2nd.toFixed(0)}°`);
+  // キックで ドリフトに入れ、ドリフトアシストで 続く (40〜50 km/h・2 速)
+  const kick = (v: number) => { const c = new Car(spec); c.assist = 0; c.driftAssist = 1; c.reset(0, 0, 0); c.vz = -v / 3.6; c.gear = 2; let end = 0; for (let t = 0; t < 3; t += DT) { c.update(DT, { ...none, throttle: 1, steer: 0.5, kick: t < 0.3 ? 1 : 0 }, ROAD); if (t > 2.5) end = Math.max(end, Math.abs(c.beta)); } return end * 57.3; };
+  const k40 = kick(40), k50 = kick(50);
+  check('ロードスター: キック + ドリフトアシストで 40〜50 km/h・2 速から ドリフトに入り 続く (終盤も 30° 以上)', k40 > 30 && k50 > 30, `終盤のスリップ角 40 km/h: ${k40.toFixed(0)}° / 50 km/h: ${k50.toFixed(0)}°`);
+  // 定常円 (60 km/h・2 速・舵 0.8) の 横G: 細いタイヤ相応 (0.85〜1.05 G)
+  const circle = () => { const c = new Car(spec); c.assist = 0; c.reset(0, 0, 0); c.vz = -60 / 3.6; c.gear = 2; let g = 0; for (let t = 0; t < 4; t += DT) { c.update(DT, { ...none, throttle: 0.3, steer: 0.8 }, ROAD); g = Math.max(g, Math.abs(c.latAcc) / 9.81); } return g; };
+  const g1 = circle();
+  check('ロードスター: 定常円の 最大横 G は 細いタイヤ相応 (0.85〜1.05 G)', g1 > 0.85 && g1 < 1.05, `${g1.toFixed(2)} G`);
 }
 
 // ---- コースを自動操縦で2周 ----
