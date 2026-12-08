@@ -10,7 +10,8 @@ import { CircuitScenery } from './stage/circuit-scene';
 import { TownStage } from './stage/town/index';
 import { TownScene } from './stage/town/scene';
 import { Minimap } from './minimap';
-import { Cockpit, EYE, MIRROR_W, MIRROR_H } from './cockpit';
+import { Cockpit, type CockpitLike } from './cockpit';
+import { AventadorCockpit } from './cockpit-avent';
 import { CarBody } from './carbody';
 import { AventadorBody } from './carbody-avent';
 import type { BodyLike } from './body-kit';
@@ -114,12 +115,11 @@ const mirrorCam = new THREE.PerspectiveCamera();
 mirrorCam.matrixAutoUpdate = false;
 chassis.add(mirrorCam);
 
-const cockpit = new Cockpit(mirrorRT.texture);
-chassis.add(cockpit.group);
 const carSpec = carById(settings.car);
+const cockpit: CockpitLike = carSpec.id === 'aventador' ? new AventadorCockpit(mirrorRT.texture) : new Cockpit(mirrorRT.texture);
+chassis.add(cockpit.group);
 const body: BodyLike = carSpec.id === 'aventador' ? new AventadorBody() : new CarBody();
-// 内装は R33 のものだけ (アヴェンタドールは 内装づくり (D) まで 車外視点で始める)
-const hasCockpit = carSpec.id === 'r33';
+const hasCockpit = true;
 chassis.add(body.group);
 carRoot.add(body.wheels);
 
@@ -165,7 +165,7 @@ let tier: Tier;
 let frameCounter = 0;
 const quality = new QualityManager((t) => {
   tier = t;
-  const h = Math.round(t.mirrorW * (MIRROR_H / MIRROR_W));
+  const h = Math.round(t.mirrorW * (cockpit.mirrorH / cockpit.mirrorW));
   mirrorRT.setSize(t.mirrorW, h);
   world.applyQuality(t);
   updatePixelRatio();
@@ -220,8 +220,8 @@ function updateMirrorCamera() {
   mInv.copy(mMat).invert();
   // 鏡の四隅をカメラ空間へ。近平面 = 鏡のいちばん手前の角 (鏡より手前=車内側は映さない)
   const pts = mCorners.map((c) => new THREE.Vector3().copy(M)
-    .addScaledVector(cockpit.mirrorRight, (c.x * MIRROR_W) / 2)
-    .addScaledVector(cockpit.mirrorUp, (c.y * MIRROR_H) / 2)
+    .addScaledVector(cockpit.mirrorRight, (c.x * cockpit.mirrorW) / 2)
+    .addScaledVector(cockpit.mirrorUp, (c.y * cockpit.mirrorH) / 2)
     .applyMatrix4(mInv));
   const near = Math.max(0.05, Math.min(...pts.map((p) => -p.z)) * 0.98);
   let l = Infinity, r = -Infinity, b = Infinity, t = -Infinity;
@@ -634,7 +634,7 @@ function frame(now: number) {
   body.setLights(settings.tod === 'night', state === 'run' && car.gear !== -1 ? input.brake : 0);
 
   if (view === 'cockpit') {
-    camera.position.set(EYE.x + headX + sx, EYE.y + sy + impact * 0.03 * Math.sin(now * 0.05), EYE.z - headPitch * 1.2);
+    camera.position.set(cockpit.eye.x + headX + sx, cockpit.eye.y + sy + impact * 0.03 * Math.sin(now * 0.05), cockpit.eye.z - headPitch * 1.2);
     camera.rotation.set(BASE_PITCH + input.lookPitch + headPitch + sy * 0.6 + impact * 0.04, input.lookYaw + sx * 0.5, -headX * 0.25);
   } else {
     // 車外: 少し遅れて車の後ろへ回り込む。ドラッグで周囲を見回せる
@@ -658,6 +658,7 @@ function frame(now: number) {
     throttle: state === 'run' || state === 'countdown' ? input.throttle : 0,
     brake: state === 'run' ? input.brake : 0,
     gear: car.gear, rpm: car.rpm, boost: car.boost, kmh: Math.abs(car.speed) * 3.6, headX,
+    mode: car.spec.modes[Math.min(car.driveMode, car.spec.modes.length - 1)].id, redline: car.spec.REDLINE, gearMax: car.spec.GEARS.length,
   });
 
   // HUD (10Hz)

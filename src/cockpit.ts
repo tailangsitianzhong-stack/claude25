@@ -46,12 +46,34 @@ export interface CockpitState {
   boost: number;        // ターボの過給 0..1
   kmh: number;
   headX: number;        // 頭の横揺れ (肩も少しつられる)
+  mode?: string;        // ドライブモードの名前 (STRADA など。デジタルメーター用)
+  redline?: number;     // レッドゾーンの回転数
+  gearMax?: number;
+}
+
+/** 車内クラスの共通の窓口 (R33 の Cockpit とアヴェンタドールの AventadorCockpit) */
+export interface CockpitLike {
+  readonly group: THREE.Group;
+  readonly head: THREE.Group;
+  readonly eye: THREE.Vector3;
+  readonly mirror: THREE.Mesh;
+  readonly mirrorAssembly: THREE.Group;
+  readonly mirrorCenter: THREE.Vector3;
+  readonly mirrorRight: THREE.Vector3;
+  readonly mirrorUp: THREE.Vector3;
+  readonly mirrorNormal: THREE.Vector3;
+  readonly mirrorW: number;
+  readonly mirrorH: number;
+  setLight(k: number): void;
+  setEnvMap(tex: THREE.Texture | null): void;
+  update(s: CockpitState): void;
+  drawInfo(lines: string[], force?: boolean): void;
 }
 
 // ---------- 小物 ----------
-const v3 = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
-const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
-const UP = v3(0, 1, 0);
+export const v3 = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
+export const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
+export const UP = v3(0, 1, 0);
 function mat(pos: THREE.Vector3 | [number, number, number], rot?: [number, number, number] | THREE.Quaternion, scale?: [number, number, number]) {
   const p = Array.isArray(pos) ? v3(...pos) : pos;
   const q = rot instanceof THREE.Quaternion ? rot : new THREE.Quaternion().setFromEuler(new THREE.Euler(...(rot ?? [0, 0, 0]), 'YXZ'));
@@ -73,7 +95,7 @@ function extrudeZY(pts: [number, number][], x0: number, x1: number, bevel = 0) {
   return g;
 }
 /** 2次ベジェを折れ線に */
-function quad(a: [number, number], c: [number, number], b: [number, number], n = 6): [number, number][] {
+export function quad(a: [number, number], c: [number, number], b: [number, number], n = 6): [number, number][] {
   const out: [number, number][] = [];
   for (let i = 1; i <= n; i++) {
     const t = i / n, u = 1 - t;
@@ -82,7 +104,7 @@ function quad(a: [number, number], c: [number, number], b: [number, number], n =
   return out;
 }
 
-function noiseTex(seed: number, base: number, amp: number, size = 256, pattern?: (ctx: CanvasRenderingContext2D, s: number) => void) {
+export function noiseTex(seed: number, base: number, amp: number, size = 256, pattern?: (ctx: CanvasRenderingContext2D, s: number) => void) {
   const { c, ctx } = makeCanvas(size, size);
   const img = ctx.createImageData(size, size), rnd = mulberry32(seed);
   for (let i = 0; i < size * size; i++) {
@@ -122,7 +144,7 @@ class Batcher {
 }
 
 /** グループの直下の (子を持たない) メッシュを 材質ごとに 1 つへまとめる。位置・向きは 焼き込む */
-function mergeChildren(g: THREE.Group) {
+export function mergeChildren(g: THREE.Group) {
   const by = new Map<THREE.Material, { geos: THREE.BufferGeometry[]; shadow: boolean; order: number }>();
   for (const o of [...g.children]) {
     const m = o as THREE.Mesh;
@@ -146,7 +168,7 @@ function mergeChildren(g: THREE.Group) {
 }
 
 /** 2関節 IK: 根元 S → 先端 T。pole の方向へ関節を曲げる */
-function solveIK(S: THREE.Vector3, T: THREE.Vector3, L1: number, L2: number, pole: THREE.Vector3, outJoint: THREE.Vector3, outEnd: THREE.Vector3) {
+export function solveIK(S: THREE.Vector3, T: THREE.Vector3, L1: number, L2: number, pole: THREE.Vector3, outJoint: THREE.Vector3, outEnd: THREE.Vector3) {
   const d = T.clone().sub(S);
   const dist = clamp(d.length(), Math.abs(L1 - L2) + 1e-3, (L1 + L2) * 0.999);
   const dir = d.normalize();
@@ -158,7 +180,7 @@ function solveIK(S: THREE.Vector3, T: THREE.Vector3, L1: number, L2: number, pol
 }
 
 /** 長さ 1 (y 方向、中心原点) の部品を A→B に合わせる */
-function placeSegment(o: THREE.Object3D, A: THREE.Vector3, B: THREE.Vector3) {
+export function placeSegment(o: THREE.Object3D, A: THREE.Vector3, B: THREE.Vector3) {
   const d = B.clone().sub(A);
   o.position.copy(A).addScaledVector(d, 0.5);
   o.quaternion.setFromUnitVectors(UP, d.clone().normalize());
@@ -220,8 +242,11 @@ interface Pose { p: THREE.Vector3; q: THREE.Quaternion }
 
 // ======================================================================
 
-export class Cockpit {
+export class Cockpit implements CockpitLike {
   readonly group = new THREE.Group();
+  readonly eye = EYE;
+  readonly mirrorW = MIRROR_W;
+  readonly mirrorH = MIRROR_H;
   readonly mirror: THREE.Mesh;
   /** ミラー本体 (ミラー描画中は隠す: 自分自身を映すとフィードバックループになる) */
   readonly mirrorAssembly = new THREE.Group();

@@ -8,7 +8,7 @@ const fs = require('fs');
 const OUT = process.argv[2] || 'carshots', CAR = process.argv[3] || 'r33', URL = process.argv[4] || process.env.SHOT_URL || 'http://localhost:4173/';
 const VIEWS = {
   front34: [3.4, 1.35, -4.4, 0, 0.5, 0], side: [5.8, 0.75, 0, 0, 0.55, 0], rear34: [3.4, 1.35, 4.2, 0, 0.55, 0], top: [0.01, 6.4, 0.5, 0, 0, 0],
-  front: [0, 0.6, -5.2, 0, 0.55, 0], rear: [0, 0.8, 5.2, 0, 0.6, 0], low: [2.6, 0.35, -3.0, 0, 0.45, -1.0], cabin: [-0.35, 1.0, -0.2, -0.35, 0.8, -2.5], archR: [2.0, 0.7, 1.9, 0.9, 0.45, 1.16], archF: [2.0, 0.7, -0.9, 0.9, 0.45, -1.54], intake: [2.2, 0.8, 0.5, 0.9, 0.5, 0.5], nose: [0, 0.45, -3.9, 0, 0.35, -2.5], nose34: [1.4, 0.6, -3.5, 0.2, 0.4, -2.3], nose34L: [-1.4, 0.6, -3.5, -0.2, 0.4, -2.3], nose34R: [1.4, 0.6, -3.5, 0.2, 0.4, -2.3],
+  front: [0, 0.6, -5.2, 0, 0.55, 0], rear: [0, 0.8, 5.2, 0, 0.6, 0], low: [2.6, 0.35, -3.0, 0, 0.45, -1.0], cabin: [-0.35, 1.0, -0.2, -0.35, 0.8, -2.5], archR: [2.0, 0.7, 1.9, 0.9, 0.45, 1.16], archF: [2.0, 0.7, -0.9, 0.9, 0.45, -1.54], intake: [2.2, 0.8, 0.5, 0.9, 0.5, 0.5], drive: null, pass: [0.45, 0.95, 0.4, -0.36, 0.72, -0.35], dashw: [0.0, 0.95, 0.3, 0.0, 0.7, -0.8], nose: [0, 0.45, -3.9, 0, 0.35, -2.5], nose34: [1.4, 0.6, -3.5, 0.2, 0.4, -2.3], nose34L: [-1.4, 0.6, -3.5, -0.2, 0.4, -2.3], nose34R: [1.4, 0.6, -3.5, 0.2, 0.4, -2.3],
 };
 (async () => {
   fs.mkdirSync(OUT, { recursive: true });
@@ -23,6 +23,7 @@ const VIEWS = {
   for (const [name, v] of Object.entries(VIEWS)) {
     if (process.argv[5] && !process.argv[5].split(',').includes(name)) continue;
     await p.evaluate((v) => {
+      if (!v) { window.__game.setDebugCam(null); return; }
       const g = window.__game, c = g.car, h = c.heading, fx = -Math.sin(h), fz = -Math.cos(h), rx = Math.cos(h), rz = -Math.sin(h);
       const w = (r, u, bk) => [c.x + rx * r - fx * bk, u, c.z + rz * r - fz * bk];
       const y0 = g.stage.terrain ? 0 : 0;

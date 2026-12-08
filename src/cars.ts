@@ -124,7 +124,7 @@ export const R33 = defineCar({
  * 変速: ストラダは ゆっくり (0.25 s)、スポーツは 速く、コルサは 最速 (0.07 s) で 高回転まで引っ張り、アシストも弱い
  */
 export const AVENTADOR = defineCar({
-  id: 'aventador', name: 'アヴェンタドール LP700-4 (緑)', blurb: 'V12 自然吸気・ミッドシップ4WD・7速ISR。(外装は専用モデル・内装は準備中)',
+  id: 'aventador', name: 'アヴェンタドール LP700-4 (緑)', blurb: 'V12 自然吸気・ミッドシップ4WD・7速ISR。左ハンドル・フルデジタルメーター・パドルシフト・ドライブモード切替。',
   MASS: 1625, CG_FRONT: 1.54, CG_REAR: 1.16, CG_HEIGHT: 0.45, IZ: 2400,
   WHEEL_R: 0.343, FINAL: 3.4, GEARS: [3.909, 2.438, 1.810, 1.458, 1.185, 0.967, 0.806], REVERSE_RATIO: 3.909, EFF: 0.9,
   IDLE: 900, REDLINE: 8500, SHIFT_UP: 8150, AERO: 0.47, C_RR: 0.014,

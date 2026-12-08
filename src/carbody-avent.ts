@@ -248,7 +248,7 @@ export class AventadorBody implements BodyLike {
       inner.setAttribute('position', all.getAttribute('position'));
       inner.setAttribute('normal', all.getAttribute('normal'));
       inner.setIndex(idx.paint);
-      const im = new THREE.Mesh(inner, new THREE.MeshStandardMaterial({ color: 0x1a1a1c, roughness: 0.95, side: THREE.BackSide, emissive: 0x1a1a1c, emissiveIntensity: 0.12 }));
+      const im = new THREE.Mesh(inner, new THREE.MeshStandardMaterial({ color: 0x2c2d30, roughness: 0.95, side: THREE.BackSide, emissive: 0x2c2d30, emissiveIntensity: 0.9 }));
       im.receiveShadow = true;
       this.group.add(im);
       const gg = new THREE.BufferGeometry();
