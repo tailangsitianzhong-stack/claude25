@@ -163,13 +163,13 @@ export const LFA = defineCar({
   T_RPM: [1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000, 8700, 9000, 9300, 9700],
   T_NM: [230, 300, 360, 400, 430, 460, 480, 470, 452, 420, 300, 100],
   TURBO: false, NA_FRAC: 1,
-  GRIP: 1.2, DOWNFORCE: 0.1, DF_FRONT: 0.45, FRONT_BASE: 0, FRONT_EXTRA: 0,
+  GRIP: 1.15, DOWNFORCE: 0.15, DF_FRONT: 0.45, FRONT_BASE: 0, FRONT_EXTRA: 0,
   MODES: [
     { id: 'normal', name: 'ノーマル', shiftUp: 0.2, shiftDown: 0.14, upBase: 3000, upSpan: 4600, assistScale: 1 },
     { id: 'sport', name: 'スポーツ', shiftUp: 0.1, shiftDown: 0.08, upBase: 4200, upSpan: 4500, assistScale: 0.65 },
     { id: 'wet', name: 'ウェット', shiftUp: 0.3, shiftDown: 0.2, upBase: 2400, upSpan: 3600, assistScale: 1.3 },
   ],
-  sound: { cyl: 10, anchors: [1000, 1700, 2600, 3800, 5200, 6900, 8700], pipeHz: 210, rough: 0.35, drive: 0.9, turbo: false },
+  sound: { cyl: 10, anchors: [1000, 1700, 2600, 3800, 5200, 6900, 8700], pipeHz: 210, rough: 0.3, drive: 0.8, turbo: false },
 });
 
 export const CARS: CarSpec[] = [R33, AVENTADOR, LFA];
