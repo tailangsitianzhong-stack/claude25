@@ -12,6 +12,8 @@ import { TownScene } from './stage/town/scene';
 import { Minimap } from './minimap';
 import { Cockpit, EYE, MIRROR_W, MIRROR_H } from './cockpit';
 import { CarBody } from './carbody';
+import { AventadorBody } from './carbody-avent';
+import type { BodyLike } from './body-kit';
 import { Input } from './input';
 import { EngineAudio } from './audio';
 import { QualityManager, type Tier } from './quality';
@@ -114,13 +116,16 @@ chassis.add(mirrorCam);
 
 const cockpit = new Cockpit(mirrorRT.texture);
 chassis.add(cockpit.group);
-const body = new CarBody();
+const carSpec = carById(settings.car);
+const body: BodyLike = carSpec.id === 'aventador' ? new AventadorBody() : new CarBody();
+// 内装は R33 のものだけ (アヴェンタドールは 内装づくり (D) まで 車外視点で始める)
+const hasCockpit = carSpec.id === 'r33';
 chassis.add(body.group);
 carRoot.add(body.wheels);
 
 // ---------- 視点 (車内 / 車外追従) ----------
 type View = 'cockpit' | 'chase';
-let view: View = 'cockpit';
+let view: View = hasCockpit ? 'cockpit' : 'chase';
 let chaseYaw = 0;
 function setView(v: View) {
   view = v;
@@ -131,7 +136,7 @@ function setView(v: View) {
   resize();
 }
 
-const car = new Car(carById(settings.car));
+const car = new Car(carSpec);
 // ドライブモード: 車に複数あるときだけ 選べる (メニューと M キー)
 const modeIdx = () => Math.max(0, car.spec.modes.findIndex((m) => m.id === settings.driveMode));
 car.driveMode = modeIdx();
@@ -556,7 +561,7 @@ function frame(now: number) {
 
   if (input.pauseRequested) { input.pauseRequested = false; openMenu(); }
   if (input.modeRequested) { input.modeRequested = false; cycleDriveMode(); }
-  if (input.viewRequested) { input.viewRequested = false; setView(view === 'cockpit' ? 'chase' : 'cockpit'); }
+  if (input.viewRequested) { input.viewRequested = false; if (hasCockpit) setView(view === 'cockpit' ? 'chase' : 'cockpit'); }
   if (input.resetRequested) {
     input.resetRequested = false;
     if (state !== 'menu') respawn();
@@ -717,6 +722,8 @@ car.driftAssist = DRIFT_ASSIST_VALUE[settings.assist];
 applyTod();
 cockpit.head.visible = false;
 body.setCockpitView(true);
+cockpit.group.visible = hasCockpit;
+if (!hasCockpit) setView('chase');
 const firstArrive = arriveAt;
 resetCar();
 if (firstArrive) { arriveAt = firstArrive; waitDeparture(); }   // resetCar で使った到着を 出発の時にもう一度

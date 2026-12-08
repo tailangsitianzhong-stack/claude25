@@ -1,0 +1,37 @@
+/**
+ * 車の外装を 決まった視点から撮る (造形の確認用)。使い方: node tools/carshot.cjs <出力先> [車 id] [url]
+ * 先に `npm run build && npx vite preview --port 4173`。視点は 車の向きに対する (右, 上, 後ろ) の位置。
+ */
+const { chromium } = require('playwright');
+const path = require('path');
+const fs = require('fs');
+const OUT = process.argv[2] || 'carshots', CAR = process.argv[3] || 'r33', URL = process.argv[4] || process.env.SHOT_URL || 'http://localhost:4173/';
+const VIEWS = {
+  front34: [3.4, 1.35, -4.4, 0, 0.5, 0], side: [5.8, 0.75, 0, 0, 0.55, 0], rear34: [3.4, 1.35, 4.2, 0, 0.55, 0], top: [0.01, 6.4, 0.5, 0, 0, 0],
+  front: [0, 0.6, -5.2, 0, 0.55, 0], rear: [0, 0.8, 5.2, 0, 0.6, 0], low: [2.6, 0.35, -3.0, 0, 0.45, -1.0], cabin: [-0.35, 1.0, -0.2, -0.35, 0.8, -2.5], archR: [2.0, 0.7, 1.9, 0.9, 0.45, 1.16], archF: [2.0, 0.7, -0.9, 0.9, 0.45, -1.54], intake: [2.2, 0.8, 0.5, 0.9, 0.5, 0.5], nose: [0, 0.45, -3.9, 0, 0.35, -2.5], nose34: [1.4, 0.6, -3.5, 0.2, 0.4, -2.3], nose34L: [-1.4, 0.6, -3.5, -0.2, 0.4, -2.3], nose34R: [1.4, 0.6, -3.5, 0.2, 0.4, -2.3],
+};
+(async () => {
+  fs.mkdirSync(OUT, { recursive: true });
+  const b = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
+  const p = await b.newPage({ viewport: { width: 1280, height: 720 } });
+  p.on('pageerror', (e) => console.log('PE ' + e.message));
+  await p.goto(URL);
+  await p.evaluate((car) => { sessionStorage.clear(); localStorage.setItem('cockpit-drive-settings-v1', JSON.stringify({ stage: 'circuit', quality: 'high', tod: 'day', car })); }, CAR);
+  await p.goto(URL);
+  await p.waitForFunction(() => document.getElementById('loading')?.style.display === 'none', null, { timeout: 180000 });
+  await p.click('#start'); await p.waitForTimeout(2500);
+  for (const [name, v] of Object.entries(VIEWS)) {
+    if (process.argv[5] && !process.argv[5].split(',').includes(name)) continue;
+    await p.evaluate((v) => {
+      const g = window.__game, c = g.car, h = c.heading, fx = -Math.sin(h), fz = -Math.cos(h), rx = Math.cos(h), rz = -Math.sin(h);
+      const w = (r, u, bk) => [c.x + rx * r - fx * bk, u, c.z + rz * r - fz * bk];
+      const y0 = g.stage.terrain ? 0 : 0;
+      const a = w(v[0], v[1], v[2]), t = w(v[3], v[4], v[5]);
+      g.setDebugCam([a[0], a[1] + y0, a[2], t[0], t[1] + y0, t[2]]);
+    }, v);
+    await p.waitForTimeout(1800);
+    await p.screenshot({ path: path.join(OUT, name + '.png') });
+    console.log(name);
+  }
+  await b.close();
+})();
