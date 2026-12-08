@@ -641,7 +641,9 @@ function frame(now: number) {
   } else {
     // 車外: 少し遅れて車の後ろへ回り込む。ドラッグで周囲を見回せる
     const want = car.heading + input.lookYaw;
-    chaseYaw += Math.atan2(Math.sin(want - chaseYaw), Math.cos(want - chaseYaw)) * Math.min(1, dt * 3.5);
+    // 追従の速さ: 向きのずれが大きいほど速く追う。離したあとも画面が回り続けて 勝手に曲がっているように見えるのを避ける
+    const dyaw = Math.atan2(Math.sin(want - chaseYaw), Math.cos(want - chaseYaw));
+    chaseYaw += dyaw * Math.min(1, dt * (4.5 + 5 * Math.min(1, Math.abs(dyaw) / 0.25)));
     const bx = Math.sin(chaseYaw), bz = Math.cos(chaseYaw), D = carSpec.VIEW.chaseDist;
     const cx = car.x + bx * D, cz = car.z + bz * D;
     // 坂の下から見上げても地面に潜らないように

@@ -25,6 +25,8 @@ export class Input {
   padActive = false;
   private padLooking = false;
   private wheelEl: HTMLElement;
+  private down = new Set<number>();
+  private holds = new Map<string, { el: HTMLElement; set: (v: boolean) => void; pid: number }>();
 
   constructor(canvas: HTMLElement) {
     addEventListener('keydown', (e) => {
@@ -36,7 +38,18 @@ export class Input {
       if (e.code === 'Escape' || e.code === 'KeyP') this.pauseRequested = true;
     });
     addEventListener('keyup', (e) => this.keys.delete(e.code));
-    addEventListener('blur', () => this.keys.clear());
+    addEventListener('blur', () => this.releaseAll(true));
+    // 離しの取りこぼし対策: 画面が隠れた・ページを離れた・長押しメニューが出た・システムジェスチャで中断したら、全部の入力を離す
+    document.addEventListener('visibilitychange', () => { if (document.hidden) this.releaseAll(true); });
+    addEventListener('pagehide', () => this.releaseAll(true));
+    addEventListener('contextmenu', () => this.releaseAll(false));
+    // いま画面に触れている指 (ポインタ) の台帳。ボタンを押している指がここから消えたら、押下は終わったものとして扱う
+    const down = this.down;
+    addEventListener('pointerdown', (e) => { down.add(e.pointerId); }, true);
+    const up = (e: PointerEvent) => { down.delete(e.pointerId); };
+    addEventListener('pointerup', up, true); addEventListener('pointercancel', up, true);
+    addEventListener('touchend', (e) => { if (e.touches.length === 0) { down.clear(); this.releaseAll(false); } }, true);
+    addEventListener('touchcancel', () => { down.clear(); this.releaseAll(false); }, true);
 
     // 見回し (キャンバスをドラッグ)
     canvas.addEventListener('pointerdown', (e) => {
@@ -75,8 +88,8 @@ export class Input {
 
     const hold = (id: string, set: (v: boolean) => void) => {
       const el = document.getElementById(id)!;
-      const on = (e: PointerEvent) => { set(true); el.classList.add('on'); el.setPointerCapture(e.pointerId); e.preventDefault(); };
-      const off = () => { set(false); el.classList.remove('on'); };
+      const on = (e: PointerEvent) => { set(true); el.classList.add('on'); this.holds.set(id, { el, set, pid: e.pointerId }); try { el.setPointerCapture(e.pointerId); } catch { /* 取れなくても 台帳で見張る */ } e.preventDefault(); };
+      const off = () => { set(false); el.classList.remove('on'); this.holds.delete(id); };
       el.addEventListener('pointerdown', on);
       el.addEventListener('pointerup', off); el.addEventListener('pointercancel', off); el.addEventListener('lostpointercapture', off);
     };
@@ -96,6 +109,10 @@ export class Input {
    * @param speed   車速 [km/h] (ハンドル操作を速度に合わせて変えるため)
    */
   update(dt: number, speed = 0) {
+    // 見張り: ボタンを押している指が もう画面になければ (離しのイベントが届かなかった) 押下を終える。要素が消えた/隠れた場合も同じ
+    for (const [id, h] of [...this.holds]) {
+      if (!this.down.has(h.pid) || !h.el.isConnected || h.el.offsetParent === null) { h.set(false); h.el.classList.remove('on'); this.holds.delete(id); }
+    }
     const k = (c: string) => this.keys.has(c);
     const pad = this.readPad();
     const spd = clamp(speed / 150, 0, 1);       // 0 (停止) .. 1 (150km/h以上)
@@ -144,6 +161,14 @@ export class Input {
       this.lookYaw = this.approach(this.lookYaw, 0, dt * 3);
       this.lookPitch = this.approach(this.lookPitch, 0, dt * 3);
     }
+  }
+
+  /** 全部の入力を離す (画面が隠れた・中断されたとき)。keys = キーボードの押下も消す */
+  releaseAll(keys: boolean) {
+    for (const h of this.holds.values()) { h.set(false); h.el.classList.remove('on'); }
+    this.holds.clear();
+    this.wheelActive = false; this.lookActive = false;
+    if (keys) this.keys.clear();
   }
 
   /** 標準マッピングのゲームパッド (左スティック=ハンドル、RT=アクセル、LT=ブレーキ、A=サイド、Y=視点、X=復帰、Start=メニュー) */
