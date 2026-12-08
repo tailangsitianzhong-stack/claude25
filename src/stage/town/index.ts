@@ -6,6 +6,7 @@ import { buildTerrain, Ground, type Terrain } from '../terrain';
 import type { TownLayout } from './layout';
 import { TOWN_DEF, type MapDef } from './mapdef';
 import { furnish, planLots, settleBuildings, type TownData } from './blocks';
+import { retainingCollision } from '../retaining';
 import { padAt, padGround, type Sites } from './sites';
 import { BoxIndex, emptyExtras, type Extras } from './extras';
 import { ChannelGround } from './water';
@@ -105,7 +106,7 @@ export class TownStage implements Stage {
     lap('forest');
     this.channels = new ChannelGround(this.layout, this.terrain);
     lap('channels');
-    this.net.buildWalls((x, z) => this.terrain.hf.sample(x, z), [...this.town.walls, ...this.roadside.walls, ...this.extras.walls, ...(this.railSide?.walls ?? []), ...this.farm.walls], (x, z) => padAt(this.sites, x, z) !== null);
+    this.net.buildWalls((x, z) => this.terrain.hf.sample(x, z), [...this.town.walls, ...this.roadside.walls, ...retainingCollision(this.terrain.walls), ...this.extras.walls, ...(this.railSide?.walls ?? []), ...this.farm.walls], (x, z) => padAt(this.sites, x, z) !== null);
     lap('net');
     const graph = new TrafficGraph(this.net, def.signalized, def.signalPlan);
     this.traffic = new TrafficSim(graph, (Date.now() & 0xffff) + 1);

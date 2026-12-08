@@ -685,5 +685,7 @@ export interface Land {
   natural(x: number, z: number): number;
   /** 海岸線: 海は z < coastZ(x) */
   coastZ(x: number): number;
+  /** 街なか: 道路の切土・盛土を 擁壁で受ける範囲 (なし = どこも 土の法面) */
+  walls?: Bounds;
 }
 export const TOWN_LAND: Land = { bounds: BOUNDS, natural: naturalHeight, coastZ };

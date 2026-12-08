@@ -14,6 +14,7 @@ import { ExtrasScene } from './extras-scene';
 import { BBuf, TownProps, addBuilding, addTower, buildingMaterial, towerMaterial, wireSegments } from './townscape';
 import { Buf } from './buf';
 import { RoadsideScene } from './roadside-scene';
+import { RetainingScene } from './retaining-scene';
 import { ForestScene } from './forest-scene';
 import { buildWaterScene } from './water-scene';
 import { buildFieldMap } from './fields';
@@ -194,6 +195,7 @@ export class TownScene implements Scenery {
     this.group.add(this.crossingScene.group);
     const railRoad = stage.net.roads.find((r) => r.type === 'railway');
     if (railRoad) { this.trainScene = new TrainScene(railRoad, this.railCross); this.group.add(this.trainScene.group); }
+    if (stage.terrain.walls.length) this.group.add(new RetainingScene(stage.terrain.walls, stage.terrain.hf).group);
     if (stage.railSide) { this.railSideScene = new RailSideScene(stage.railSide, (x, z) => stage.terrain.hf.sample(x, z)); this.group.add(this.railSideScene.group); }
     this.farmScene = new FarmScene(stage.farm, (x, z) => stage.terrain.hf.sample(x, z));
     this.group.add(this.farmScene.group);
@@ -258,8 +260,11 @@ export class TownScene implements Scenery {
       const ci2 = Math.min(hf.nx - 1, (xs[a] + xs[a + 1]) >> 1), cj2 = Math.min(hf.nz - 1, (zs[b] + zs[b + 1]) >> 1);
       return !!holes[cj2 * hf.nx + ci2];
     };
+    // 擁壁の線にかかる格子 (細かい格子だけ。壁と帯が ふさぐ)
+    const cellHole = this.stage.terrain.cellHole;
     for (let b = 0; b < H - 1; b++) for (let a = 0; a < W - 1; a++) {
       if (hole(a, b)) continue;
+      if (step === 1 && cellHole[zs[b] * hf.nx + xs[a]]) continue;
       const k = b * W + a;
       idx.push(k, k + W, k + 1, k + 1, k + W, k + W + 1);
     }

@@ -37,6 +37,7 @@ import { createCity } from '../src/stage/city/index';
 import { cityNatural, CITY_CONST } from '../src/stage/city/def';
 import { cityDistrict, CITY_DISTRICT } from '../src/stage/city/blocks';
 import { NearInstances } from '../src/stage/town/near-instances';
+import { RET } from '../src/stage/retaining';
 import { towerParts } from '../src/stage/town/tower';
 import { BBuf, addBuilding, addTower } from '../src/stage/town/townscape';
 import { BOLLARD, mallAtria } from '../src/stage/town/extras';
@@ -2018,7 +2019,10 @@ driveAll(city, '瑞都: ');
         for (const t of [0, 0.5]) {
           const cx = r.x[s] + (r.x[s + 1] - r.x[s]) * t, cz = r.z[s] + (r.z[s + 1] - r.z[s]) * t;
           for (let o = -(r.hw + side); o <= r.hw + side + 1e-6; o += 1) {
-            const d = triH(hfm, cx - r.tz[s] * o, cz + r.tx[s] * o) - r.surfaceH(s, t, o); n++;
+            const px = cx - r.tz[s] * o, pz = cz + r.tx[s] * o;
+            const ci = Math.floor((px - hfm.x0) / hfm.step), cj = Math.floor((pz - hfm.z0) / hfm.step);
+            if (S.terrain.cellHole[cj * hfm.nx + ci]) continue;             // 擁壁の線で 抜いた格子 (描かない)
+            const d = triH(hfm, px, pz) - r.surfaceH(s, t, o); n++;
             if (d > 0.1) over++;
             if (d > worst) { worst = d; at = `${r.id} (${(cx - r.tz[s] * o).toFixed(0)}, ${(cz + r.tx[s] * o).toFixed(0)}) 横 ${o.toFixed(1)} m`; }
           }
@@ -2051,6 +2055,65 @@ driveAll(city, '瑞都: ');
     lines.push(`${mk}: ${B.length} 棟、底の 地面からの すき間 最大 ${worst.toFixed(2)} m ${at}、基壇の見える建物 ${plinth} (最高 ${pmax.toFixed(1)} m)、床が 地面の範囲の外 ${floorBad}`);
   }
   check('建物の下が 空かない (超高層・モール・駅ビルも 外壁か基壇が 敷地の いちばん低い地面まで。描画の三角形で)', ok, lines.join(' / '));
+}
+
+// ---- 擁壁 (B): 瑞都の街なかの 掘割・盛土は 垂直の壁で受け、法面が 街区に入らない。車は 壁を越えない ----
+{
+  const C = city, T = C.terrain, hfm = T.hf, Wl = T.walls;
+  const holeAt = (x: number, z: number) => T.cellHole[Math.floor((z - hfm.z0) / hfm.step) * hfm.nx + Math.floor((x - hfm.x0) / hfm.step)] === 1;
+  let maxH = 0, outBad = 0, inBad = 0, nOut = 0, nIn = 0, outAt = '', inAt = '';
+  const av = Wl.filter((w) => w.road.id === 'avenue');
+  for (const w of Wl) {
+    const r = w.road;
+    w.pts.forEach((p, k) => {
+      const i = w.i0 + k, nx = (p.x - r.x[i]) / w.W, nz = (p.z - r.z[i]) / w.W;
+      maxH = Math.max(maxH, p.top - Math.min(p.yIn, p.yOut));
+      // 壁の外 (帯の先): 街の高さのまま (法面なし)。橋・道路が上を渡る所は除く
+      if (!p.over) for (const o of [RET.band + 1, RET.band + 4]) {
+        const qx = p.x + nx * o, qz = p.z + nz * o;
+        if (holeAt(qx, qz) || C.net.query(qx, qz, 0)) continue;
+        nOut++; const d = Math.abs(hfm.meshSample(qx, qz) - p.yOut);
+        if (d > 0.6) { outBad++; if (!outAt) outAt = ` 例 ${r.id} (${qx.toFixed(0)}, ${qz.toFixed(0)}) ${d.toFixed(1)} m`; }
+      }
+      // 壁の内 (歩道の下 〜 壁): 路面の高さ (壁の際の格子は 抜いてあるので 歩道の下で見る)
+      const qx = p.x - nx * (w.W - r.hw - 0.3), qz = p.z - nz * (w.W - r.hw - 0.3);
+      if (!holeAt(qx, qz)) { nIn++; const d = Math.abs(hfm.meshSample(qx, qz) - p.yIn); if (d > 0.4) { inBad++; if (!inAt) inAt = ` 例 ${r.id} (${qx.toFixed(0)}, ${qz.toFixed(0)}) ${d.toFixed(1)} m`; } }
+    });
+  }
+  // 壁の近くの建物: 敷地の中 (抜いた格子を除く) が 切土・盛土の前の地形 (街の高さ) から 0.6 m 以内 (法面が入らない)
+  let near = 0, slopeLot = 0, lotAt = '';
+  for (const b of C.town.buildings) {
+    const cx = (b.x0 + b.x1) / 2, cz = (b.z0 + b.z1) / 2;
+    if (!Wl.some((w) => w.pts.some((p) => Math.hypot(p.x - cx, p.z - cz) < 80))) continue;
+    near++; let dev = 0;
+    for (let x = b.x0; x <= b.x1 + 1e-6; x += 1) for (let z = b.z0; z <= b.z1 + 1e-6; z += 1) { if (holeAt(x, z)) continue; dev = Math.max(dev, Math.abs(hfm.meshSample(x, z) - T.shaped.sample(x, z))); }
+    if (dev > 0.6) { slopeLot++; if (!lotAt) lotAt = ` 例 (${cx.toFixed(0)}, ${cz.toFixed(0)}) ${dev.toFixed(1)} m`; }
+  }
+  // 車が 壁を越えない: 掘割の中から 壁へ / 街から 掘割へ (横 8 m/s)。北大通りの橋の上は 当たらない
+  let tries = 0, crossed = 0, crossAt = '';
+  const car = new Car();
+  for (const w of av) for (let k = 4; k < w.pts.length - 4; k += 6) {
+    const p = w.pts[k], r = w.road, i = w.i0 + k, nx = (p.x - r.x[i]) / w.W, nz = (p.z - r.z[i]) / w.W;
+    if (p.over || p.top - p.yIn < 2) continue;
+    for (const [o0, dir, y] of [[w.W - 2.5, 1, p.yIn], [w.W + 3, -1, p.yOut]] as const) {
+      tries++;
+      car.reset(r.x[i] + nx * o0, r.z[i] + nz * o0, Math.atan2(-r.tx[i], -r.tz[i]));
+      C.setLevel(y);
+      for (let n = 0; n < 150; n++) {
+        car.vx = nx * 8 * dir + r.tx[i] * 5; car.vz = nz * 8 * dir + r.tz[i] * 5;
+        car.x += car.vx * 0.01; car.z += car.vz * 0.01; C.collide(car);
+      }
+      const off = (car.x - r.x[i]) * nx + (car.z - r.z[i]) * nz;
+      if (dir > 0 ? off > w.W + 0.3 : off < w.W - 0.3) { crossed++; if (!crossAt) crossAt = ` 例 (${p.x.toFixed(0)}, ${p.z.toFixed(0)}) ${dir > 0 ? '中から' : '外から'}`; }
+    }
+  }
+  let bridgeHit = 0;
+  { const r = C.net.roads.find((q) => q.id === 'sz-360')!, lane = r.sec.median / 2 + r.sec.laneWidth * 1.5;
+    for (let x = -45; x <= 45; x += 0.5) { car.reset(x, -360 + lane, 0); C.setLevel(r.h[r.x.findIndex((q) => q >= x)]); if (C.collide(car) > 0) bridgeHit++; } }
+  C.setLevel(null);
+  check('擁壁 (B): 瑞都の 中央通りの アンダーパスは 両側が 垂直の擁壁 (北大通りの橋の下は 床版まで)。壁の外は 街の高さ・内は 路面の高さで 法面がなく、近くの敷地に 法面が入らない (壁の端の先の 0.4 m 未満の小さな法面だけ。0.6 m 以内)。車は 壁を越えず、橋の上の車は 当たらない',
+    av.length === 2 && maxH > 6 && outBad === 0 && inBad === 0 && slopeLot === 0 && crossed === 0 && tries >= 8 && bridgeHit === 0,
+    `壁 ${Wl.length} 本 (中央通り ${av.length})・最高 ${maxH.toFixed(1)} m、外が 街の高さでない ${outBad}/${nOut}${outAt}、内が 路面でない ${inBad}/${nIn}${inAt}、近くの建物 ${near} 棟のうち 敷地が 街の高さから 0.6 m 以上 ずれる ${slopeLot}${lotAt}、越えた車 ${crossed}/${tries}${crossAt}、橋の上で当たる ${bridgeHit}`);
 }
 
 // ---- C8: 夜に光る看板 ----

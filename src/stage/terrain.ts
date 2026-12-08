@@ -11,6 +11,7 @@ import { padH, polyEdgeDist, inPoly, type Sites } from './town/sites';
 import { RoadNetwork } from './roads';
 import { SCALE } from './scale';
 import { segProject, sstep } from './geom';
+import { planWalls, type RetWall } from './retaining';
 
 export const enum Ground { Grass = 0, Sand = 1, Lot = 2, River = 3, Verge = 4, Rock = 5, Sea = 6 }
 
@@ -52,6 +53,10 @@ export interface Terrain {
   shaped: Heightfield;
   /** 描画で穴を開ける頂点 (トンネルの坑口の奥 12 m。坑口の覆いで隠す) */
   holes: Uint8Array;
+  /** 抜く格子 (擁壁の線にかかる)。格子 (i,j) は 頂点 (i,j)〜(i+1,j+1) */
+  cellHole: Uint8Array;
+  /** 街なかの擁壁 */
+  walls: RetWall[];
   /** トンネルの上の土かぶり (描画の粗い格子でも低くしない所) */
   cover: Uint8Array;
   stats: { ms: number; maxCut: number; maxFill: number };
@@ -128,6 +133,9 @@ export function buildTerrain(layout: TownLayout, net: RoadNetwork, sites?: Sites
     for (let i = 0; i < r.n; i += every) {
       if (r.struct[i]) continue;       // トンネル・高架は周りの地形を動かさない
       const c = r.h[i] - natHF.sample(r.x[i], r.z[i]);
+      // 擁壁の範囲の 掘割・盛土は 周りの街の高さを 動かさない (壁で受ける)
+      const Z = land.walls;
+      if (Z && Math.abs(c) > 1 && r.x[i] > Z.x0 && r.x[i] < Z.x1 && r.z[i] > Z.z0 && r.z[i] < Z.z1) continue;
       const ci = (r.x[i] - x0) / SF, cj = (r.z[i] - z0) / SF, rr = RAD / SF;
       for (let j = Math.max(0, Math.ceil(cj - rr)); j <= Math.min(nfz - 1, Math.floor(cj + rr)); j++)
         for (let k = Math.max(0, Math.ceil(ci - rr)); k <= Math.min(nfx - 1, Math.floor(ci + rr)); k++) {
@@ -148,6 +156,14 @@ export function buildTerrain(layout: TownLayout, net: RoadNetwork, sites?: Sites
     const n = natHF.sample(x, z);
     // 海の中は整形しない (海岸線を保つ)
     base[j * nx + i] = n < 0 ? n : Math.max(n < 0.5 ? n : 0.5, n + fieldHF.sample(x, z));
+  }
+
+  // 擁壁 (街なか): 区間の左右ごとの 壁の線の位置 (0 = 壁なし)
+  const walls: RetWall[] = land.walls ? planWalls(net, new Heightfield(x0, z0, STEP, nx, nz, base), land.walls) : [];
+  const wallW = new Map<number, Float32Array>();
+  for (const w of walls) {
+    let a = wallW.get(w.road.index); if (!a) { a = new Float32Array(w.road.n * 2); wallW.set(w.road.index, a); }
+    for (let s = w.i0; s < w.i1; s++) a[s * 2 + (w.side > 0 ? 1 : 0)] = w.W;
   }
 
   // 3) 切土・盛土: 頂点ごとに「いちばん強く効く道路」を選ぶ
@@ -190,8 +206,11 @@ export function buildTerrain(layout: TownLayout, net: RoadNetwork, sites?: Sites
         }
         const off = pr.side * pr.d;
         const hr = r.surfaceH(s, pr.t, off);
+        const ww = wallW.get(r.index)?.[s * 2 + (off > 0 ? 1 : 0)] ?? 0;
+        if (ww > 0 && pr.d > ww) continue;                   // 擁壁の外: 法面を作らない (街の高さのまま)
         let w: number, tgt: number;
         if (pr.d <= r.hw) { w = -1e-3; tgt = hr - 0.3; }      // 舗装の下 (路面メッシュより少し下)。他の道路の路肩より優先
+        else if (ww > 0) { w = 0; tgt = hr; }                 // 擁壁の内: 路面の高さ
         else { w = sstep(0, L, pr.d - inner); tgt = hr; }
         const k = j * nx + i;
         // 最も強く効く道路 (同じ強さなら順位の高い道路、さらに同じなら近い区間)
@@ -269,6 +288,25 @@ export function buildTerrain(layout: TownLayout, net: RoadNetwork, sites?: Sites
         const dx = x0 + ii * STEP - cx, dz = z0 + j * STEP - cz, f = dx * fx + dz * fz, o = dx * nxr + dz * nzr;
         if (f >= 0 && f <= 12 && Math.abs(o) <= W) holes[j * nx + ii] = 1;
       }
+  }
+
+  // 3e) 擁壁の線にかかる格子を抜く (壁と 両側の帯が ふさぐ)。格子 (i,j) = 頂点 (i,j)〜(i+1,j+1)
+  const cellHole = new Uint8Array(nx * nz);
+  for (const w of walls) for (let k = 0; k + 1 < w.pts.length; k++) {
+    const a = w.pts[k], b = w.pts[k + 1], dx = b.x - a.x, dz = b.z - a.z, l = Math.hypot(dx, dz) || 1;
+    const ux = dx / l, uz = dz / l, nxw = -uz, nzw = ux;
+    const i0 = Math.max(0, Math.floor((Math.min(a.x, b.x) - x0) / STEP) - 1), i1 = Math.min(nx - 2, Math.ceil((Math.max(a.x, b.x) - x0) / STEP));
+    const j0 = Math.max(0, Math.floor((Math.min(a.z, b.z) - z0) / STEP) - 1), j1 = Math.min(nz - 2, Math.ceil((Math.max(a.z, b.z) - z0) / STEP));
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const cx = x0 + (i + 0.5) * STEP - a.x, cz = z0 + (j + 0.5) * STEP - a.z, u = cx * ux + cz * uz;
+      if (u < (k === 0 ? 0 : -2.9) || u > l + (k + 2 === w.pts.length ? 0 : 2.9)) continue;
+      let mn = Infinity, mx = -Infinity;
+      for (const [di, dj] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
+        const d = (x0 + (i + di) * STEP - a.x) * nxw + (z0 + (j + dj) * STEP - a.z) * nzw;
+        mn = Math.min(mn, d); mx = Math.max(mx, d);
+      }
+      if (mn <= 0.01 && mx >= -0.01) cellHole[j * nx + i] = 1;
+    }
   }
 
   // 4) 川・用水路: 水面は下流ほど低く、水路は道路の盛土がない所だけ掘る (川は橋の下も掘る)
@@ -407,7 +445,7 @@ export function buildTerrain(layout: TownLayout, net: RoadNetwork, sites?: Sites
   }
 
   const t1 = typeof performance !== 'undefined' ? performance.now() : Date.now();
-  return { hf: new Heightfield(x0, z0, STEP, nx, nz, h), shaped: new Heightfield(x0, z0, STEP, nx, nz, base), holes, cover, kind, riverLevel, water, pondLevel, stats: { ms: t1 - t0, maxCut, maxFill } };
+  return { hf: new Heightfield(x0, z0, STEP, nx, nz, h), shaped: new Heightfield(x0, z0, STEP, nx, nz, base), holes, cellHole, walls, cover, kind, riverLevel, water, pondLevel, stats: { ms: t1 - t0, maxCut, maxFill } };
 }
 
 /** 溜池の楕円の中での 正規化した半径 (1 = 水際) */

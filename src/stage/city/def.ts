@@ -280,6 +280,8 @@ export const CITY_DEF: MapDef = {
   key: 'city',
   name: '瑞都',
   bounds: { x0: -2500, x1: 2500, z0: -2000, z1: 2000 },
+  // 擁壁: 格子の街の中 (郊外の IC は 土の盛土のまま)
+  walls: { x0: -1500, x1: 1500, z0: -1100, z1: 1100 },
   natural: cityNatural,
   coastZ: cityCoastZ,
   layout: buildCityLayout,
