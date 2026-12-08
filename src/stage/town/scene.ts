@@ -55,6 +55,7 @@ interface Chunk {
   lod: number;
 }
 
+const MOUTH_DEPTH = 9;     // 坑口から この距離までは 覆いの下でも 地形に穴を あける [m]
 export class TownScene implements Scenery {
   readonly group = new THREE.Group();
   private chunks: Chunk[] = [];
@@ -261,7 +262,17 @@ export class TownScene implements Scenery {
     const idx: number[] = [];
     // トンネルの坑口の穴 (覆いと坑門で隠す)。細かい格子は角が1つでも穴なら、粗い格子は中心が穴なら抜く
     // 覆いが 山に埋まる所 (cover) は 地形が そのまま 覆いを隠すので 穴を あけない (天板が 平らな板に 見えない)
-    const holes = this.stage.terrain.holes.map((v, k) => (v && !this.stage.terrain.cover[k] ? 1 : 0));
+    // ただし 坑口の すぐ内側 (口の開きの部分) は 穴を あける (あけないと 口の奥に 山の斜面が 蓋のように 見える)
+    const hoods = this.stage.terrain.hoodTops;
+    const nearMouth = (k: number) => {
+      const px = hf.x0 + (k % hf.nx) * hf.step, pz = hf.z0 + Math.floor(k / hf.nx) * hf.step;
+      for (const hp of hoods) {
+        const inw = -((px - hp.x) * hp.fx + (pz - hp.z) * hp.fz), lat = Math.abs((px - hp.x) * -hp.fz + (pz - hp.z) * hp.fx);
+        if (inw > -3 && inw < MOUTH_DEPTH && lat < hp.w + 2) return true;
+      }
+      return false;
+    };
+    const holes = this.stage.terrain.holes.map((v, k) => (v && (!this.stage.terrain.cover[k] || nearMouth(k)) ? 1 : 0));
     let any = false;
     for (let j = j0; j <= j1 && !any; j++) for (let i = i0; i <= i1; i++) if (holes[j * hf.nx + i]) { any = true; break; }
     const hole = (a: number, b: number) => {
