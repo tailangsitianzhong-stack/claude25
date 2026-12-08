@@ -43,7 +43,7 @@ import { RET } from '../src/stage/retaining';
 import { towerParts } from '../src/stage/town/tower';
 import { BBuf, addBuilding, addTower } from '../src/stage/town/townscape';
 import { BOLLARD, mallAtria } from '../src/stage/town/extras';
-import { Site, siteNames } from '../src/stage/town/site-map';
+import { Site, siteNames, PLACE } from '../src/stage/town/site-map';
 import { PROBE_DEF } from './probe-def';
 import { CSTATION, PIER, SHIOMI_WEST_END, deckHalf, outerLat } from '../src/stage/city/rail';
 import { inGate } from '../src/travel';
@@ -2256,6 +2256,66 @@ driveAll(city, '瑞都: ');
     lines.push(`${mk}: 柵の柱 ${fence} (決まりの外 ${fenceBad}${fenceAt})、塗り ${paint} (車道の外 ${paintOff}${paintAt})、信号 ${sig} (来る道路がない ${noArm}${sigAt})、木 ${trees} (1/4) 決まりの外 ${treeBad}、農家の部品 ${farmPts.length} 外 ${farmBad}、ボラード ${bol.length} 外 ${bolBad}、問い合わせ ${site.queries} 回`);
   }
   check('地面の分類 (E1): 柵・信号・横断歩道・木・農家・ボラードは 地面の分類 (site-map) の決まりの所だけ。川の中の柵・道路のない腕の信号や横断歩道がない', ok, lines.join(' / '));
+}
+
+// ---- 置物の台帳 (E2): 置物の種類ごとに「置いてよい地面」を宣言する。全部の置物の位置を 地面の分類 (E1) で引いて 宣言と合わなければ失敗。
+//      台帳にない置物 (位置を持つ配列) は それだけで失敗 = 黙って部品を足せない ----
+{
+  const BESIDE = Site.Road | Site.Sidewalk | Site.Shoulder;
+  type Ent = { kind: keyof typeof PLACE; y?: (o: any) => number | undefined; ignore?: number } | { exempt: string };
+  // 宣言: 'owner.key' → 置いてよい地面の決まり (PLACE) か、検査しない理由 (exempt)
+  const REG: Record<string, Ent> = {
+    // 街灯は PA・駐車場の平らな場所と モールの屋上にも立つ (その置き方が 別にある)、高速の標識は PA の縁にも、トンネルの名前板は 坑門にも立つ
+    // 道ばたの物は 自分の道路 (どの道路か 持っていない) の車道・歩道・路肩には かかってよい。ほかの地面 (川・線路・建物…) は 決まりどおり
+    'town.lamps': { kind: 'lamp', y: (o) => o.base, ignore: BESIDE | Site.Pad | Site.Building }, 'town.poles': { kind: 'pole', y: (o) => o.base, ignore: BESIDE }, 'town.signals': { kind: 'signal', y: (o) => o.y },
+    'roadside.delineators': { kind: 'roadside', y: (o) => o.y, ignore: BESIDE }, 'roadside.mirrors': { kind: 'roadside', y: (o) => o.y, ignore: BESIDE }, 'roadside.boards': { kind: 'roadside', y: (o) => o.y, ignore: BESIDE | Site.Pad | Site.Portal },
+    'farm.steads': { kind: 'farm' }, 'farm.greenhouses': { kind: 'farm' }, 'farm.scarecrows': { kind: 'farm' }, 'farm.pumps': { kind: 'farm' },
+    'extras.bollards': { kind: 'bollard' }, 'extras.benches': { kind: 'bollard' }, 'extras.planters': { kind: 'bollard' },
+    // E1 の検査で別に見るもの
+    'town.paint': { exempt: '塗りは E1 の検査 (車道の上)' }, 'railSide.fence': { exempt: '柵の柱は E1 の検査' }, 'extras.paving': { exempt: '歩行者天国の舗装 (E1 のボラードが 範囲を決める)' },
+    // 道路・線路・建物から 決まる部品 (自分の位置を持たない・構造物)
+    'town.buildings': { exempt: '建物は 敷地から (街の検査)' }, 'town.wires': { exempt: '電線は 電柱の間' }, 'town.crossings': { exempt: '踏切の警報機は 踏切から (踏切の検査)' },
+    'town.levels': { exempt: '踏切 (線路と道路の交点)' }, 'town.plates': { exempt: '踏切の板' }, 'town.bridges': { exempt: '橋 (道路と川の交点)' },
+    'town.walls': { exempt: '当たり判定 (置物の影)' }, 'roadside.walls': { exempt: '当たり判定' }, 'farm.walls': { exempt: '当たり判定' }, 'railSide.walls': { exempt: '当たり判定' }, 'extras.walls': { exempt: '当たり判定' },
+    'roadside.posts': { exempt: 'ガードレールの支柱・門型標識の柱 (道路沿いに 道路から決まる)' }, 'roadside.beams': { exempt: '門型標識の梁' }, 'roadside.corners': { exempt: 'カーブの区間 (道路の点)' }, 'roadside.tunnels': { exempt: 'トンネル (道路の点。入口は E5 の検査)' },
+    'roadside.containers': { exempt: '港のヤード (平らな場所の上に 区画から)' }, 'roadside.cranes': { exempt: '港のヤード' }, 'roadside.boats': { exempt: '漁港の水の上' }, 'roadside.tetrapods': { exempt: '防波堤の消波ブロック (海辺)' }, 'roadside.harborLights': { exempt: '防波堤の灯台' },
+    'farm.clears': { exempt: '農家が 木を避ける範囲 (置物でない)' },
+    'railSide.platforms': { exempt: 'ホーム (駅から)' }, 'railSide.poles': { exempt: '架線柱 (線路から)' }, 'railSide.zones': { exempt: '柵の切れ目' }, 'railSide.piers': { exempt: '高架の橋脚 (線路から)' },
+    'extras.arcades': { exempt: 'アーケード (歩行者天国の区画)' }, 'extras.gates': { exempt: '歩行者天国の入口 (ボラードと同じ区画)' }, 'extras.hedges': { exempt: '生垣 (区画の縁)' }, 'extras.cars': { exempt: 'モールの駐車場の車 (平らな場所の枠)' },
+    'extras.signs': { exempt: 'モールの看板' }, 'extras.neon': { exempt: '建物の看板の灯' }, 'extras.pylons': { exempt: 'モールの看板塔' }, 'extras.boxes': { exempt: 'モール・駐車場の建物の箱' },
+  };
+  const posOf = (o: any): [number, number] | null => {
+    if (o && typeof o === 'object') {
+      if (typeof o.x === 'number' && typeof o.z === 'number') return [o.x, o.z];
+      if (typeof o.ax === 'number') return [(o.ax + o.bx) / 2, (o.az + o.bz) / 2];
+      if (typeof o.x0 === 'number') return [(o.x0 + o.x1) / 2, (o.z0 + o.z1) / 2];
+      if (Array.isArray(o) && Array.isArray(o[0])) return [o.reduce((a: number, p: number[]) => a + p[0], 0) / o.length, o.reduce((a: number, p: number[]) => a + p[2], 0) / o.length];
+    }
+    return null;
+  };
+  const lines: string[] = []; let ok = true;
+  for (const [mk, S] of [['潮見', st], ['瑞都', city]] as const) {
+    const site = S.site; let n = 0, bad = 0, firstBad = ''; const undeclared: string[] = [], rows: string[] = [];
+    for (const owner of ['town', 'roadside', 'extras', 'farm', 'railSide']) {
+      const v: any = (S as any)[owner]; if (!v) continue;
+      for (const [key, arr] of Object.entries(v)) {
+        if (!Array.isArray(arr) || !arr.length || posOf(arr[0]) === null) continue;
+        const name = owner + '.' + key, ent = REG[name];
+        if (!ent) { undeclared.push(name); continue; }
+        if ('exempt' in ent) continue;
+        let nb = 0;
+        for (const o of arr) {
+          const p = posOf(o)!; n++;
+          const y = ent.y?.(o), b = site.bad(ent.kind, p[0], p[1], y === undefined ? {} : { y }) & ~(ent.ignore ?? 0);
+          if (b) { nb++; bad++; if (!firstBad) firstBad = ` (${name} ${p[0].toFixed(0)},${p[1].toFixed(0)} ${siteNames(b)})`; }
+        }
+        rows.push(`${key} ${arr.length}${nb ? ` 外 ${nb}` : ''}`);
+      }
+    }
+    if (bad || undeclared.length) ok = false;
+    lines.push(`${mk}: 宣言のある置物 ${n} 個のうち 決まりの外 ${bad}${firstBad}、台帳にない置物 ${undeclared.length}${undeclared.length ? ' (' + undeclared.join(', ') + ')' : ''} [${rows.join('・')}]`);
+  }
+  check('置物の台帳 (E2): 置物は 種類ごとに 置いてよい地面を宣言し、全部の位置が その地面の上。台帳にない置物 (位置を持つ配列) は 失敗', ok, lines.join(' / '));
 }
 
 // ---- トンネルの坑口 (E5): 坑口の覆い (幅 hoodHalf × 2・奥行き HOOD_DEPTH・天板 路面 + 10.5 m) が 山に埋まる。
