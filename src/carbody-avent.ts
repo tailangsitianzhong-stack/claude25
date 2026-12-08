@@ -443,7 +443,8 @@ export class AventadorBody implements BodyLike {
     for (const [x, y] of [[-0.09, 0.42], [0.09, 0.42], [-0.27, 0.42], [0.27, 0.42]] as V2[]) {
       B.add(new THREE.CylinderGeometry(0.052, 0.052, 0.16, 22, 1, true).rotateX(Math.PI / 2), chrome, mat4([x, y, Z_REAR + 0.02]));
       B.add(new THREE.TorusGeometry(0.052, 0.007, 8, 22), steel, mat4([x, y, Z_REAR + 0.1]));
-      B.add(new THREE.CircleGeometry(0.048, 18), black, mat4([x, y, Z_REAR - 0.02]));
+      B.add(new THREE.CylinderGeometry(0.047, 0.047, 0.17, 22, 1, true).rotateX(Math.PI / 2), black, mat4([x, y, Z_REAR + 0.015]), false);   // 管の内側 (暗い)
+      B.add(new THREE.CircleGeometry(0.048, 18), black, mat4([x, y, Z_REAR + 0.045]));
     }
     // リアウイング (車速で立ち上がる。低速は エンジンカバーの後ろに寝ている)
     {

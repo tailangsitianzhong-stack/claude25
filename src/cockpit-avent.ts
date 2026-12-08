@@ -16,7 +16,7 @@ import { type V2, Batcher, extrudeZY, mat4, rbox } from './body-kit';
 import { type CockpitLike, type CockpitState, noiseTex, mergeChildren, solveIK, placeSegment, clamp, v3, UP } from './cockpit';
 
 const DX = -0.36;                                    // 運転席の中心 x (左ハンドル)
-export const EYE_AV = new THREE.Vector3(DX, 0.975, 0.3);
+export const EYE_AV = new THREE.Vector3(DX, 0.925, 0.3);
 const MIRROR_W = 0.2, MIRROR_H = 0.052;
 const SHOULDER_L = v3(DX - 0.2, 0.74, 0.36), SHOULDER_R = v3(DX + 0.2, 0.74, 0.36);
 const HIP_L = v3(DX - 0.09, 0.28, 0.2), HIP_R = v3(DX + 0.09, 0.28, 0.2);
@@ -260,7 +260,7 @@ export class AventadorCockpit implements CockpitLike {
       const back = mat4([x, 0.26, 0.34], [0.4, 0, 0]);
       solid(rbox(0.38, 0.6, 0.09, 0.035), insert, back.clone().multiply(mat4([0, 0.32, 0.045])));
       for (const s of [-1, 1]) solid(rbox(0.11, 0.58, 0.17, 0.045), seatM, back.clone().multiply(mat4([s * 0.215, 0.31, 0.0], [0, -s * 0.16, 0])));
-      solid(rbox(0.3, 0.24, 0.1, 0.045), seatM, back.clone().multiply(mat4([0, 0.8, 0.05])));            // 一体のヘッドレスト
+      solid(rbox(0.3, 0.2, 0.1, 0.045), seatM, back.clone().multiply(mat4([0, 0.7, 0.05])));            // 一体のヘッドレスト
       B.add(new THREE.BoxGeometry(0.4, 0.04, 0.44), trimDark, mat4([x, 0.17, 0.1]));                       // シートレール
     };
     seat(DX); seat(-DX);
@@ -369,7 +369,7 @@ export class AventadorCockpit implements CockpitLike {
       const shades = new THREE.Mesh(rbox(0.15, 0.032, 0.02, 0.008), M({ color: 0x050506, roughness: 0.1, metalness: 0.5 }));
       shades.position.copy(EYE_AV).add(v3(0, 0.004, -0.028)); this.head.add(shades);
       const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.058, 0.16, 14), skin);
-      neck.scale.y = 0.7; neck.position.set(DX, 0.88, 0.365); neck.rotation.x = 0.15; neck.castShadow = true; this.head.add(neck);
+      neck.scale.y = 0.6; neck.position.set(DX, 0.85, 0.365); neck.rotation.x = 0.15; neck.castShadow = true; this.head.add(neck);
       this.group.add(this.head);
     }
 
