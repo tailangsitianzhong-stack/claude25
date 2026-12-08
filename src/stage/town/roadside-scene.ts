@@ -23,7 +23,7 @@ const col = (hex: number) => new THREE.Color(hex);
 const C = {
   conc: col(0xb7b4ab), concDark: col(0x8f8c84), concOld: col(0xa29f96), deck: col(0x9d9a92), pier: col(0xaeaba2),
   band: col(0x3b3d40), wall: col(0xc4c0b4), arch: col(0x6a6862), archTop: col(0x4e4d49), black: col(0x050505),
-  lamp: new THREE.Color(2.2, 2.05, 1.8), grass: col(0x5d7a43), earth: col(0x66834a), earthSide: col(0x56703f), islandGrass: col(0x7fae52), curbW: col(0xe4e2da), curb: col(0xbab7ae), padConc: col(0xa5a29a),
+  lamp: new THREE.Color(2.2, 2.05, 1.8), grass: col(0x5d7a43), earth: col(0x66834a), earthSide: col(0x56703f), hoodTop: col(0x44602f), islandGrass: col(0x7fae52), curbW: col(0xe4e2da), curb: col(0xbab7ae), padConc: col(0xa5a29a),
 };
 
 /** トンネルの断面 (片側の管): 壁 4.6 m、楕円のアーチで天井 8.0 m */
@@ -182,8 +182,8 @@ export class RoadsideScene {
       buf.quad(W3(-W - 0.3, T + 0.6, 0.6), W3(W + 0.3, T + 0.6, 0.6), W3(W + 0.3, T + 0.6, -1.2), W3(-W - 0.3, T + 0.6, -1.2), C.conc);
       buf.quad(W3(-W - 0.3, T + 0.3, 0.6), W3(W + 0.3, T + 0.3, 0.6), W3(W + 0.3, T + 0.6, 0.6), W3(-W - 0.3, T + 0.6, 0.6), C.conc);
       // 天板は 山の地面 (路面 + 10.45 m、terrain の PORTAL_HILL) の 少し下: 地面に隠れ、地形の穴の所だけ 見えて ふさぐ。側壁も 天板まで
-      const TP = T - 0.15;
-      buf.quad(W3(-W, TP, -1.2), W3(W, TP, -1.2), W3(W, TP, D), W3(-W, TP, D), C.earth);
+      const TP = T - 0.45;
+      buf.quad(W3(-W, TP, -1.2), W3(W, TP, -1.2), W3(W, TP, D), W3(-W, TP, D), C.hoodTop);
       for (const s of [-1, 1]) buf.quad(W3(s * W, -2.5, 0), W3(s * W, -2.5, D), W3(s * W, TP, D), W3(s * W, TP, 0), C.earthSide);
       // 管の外側と覆いの側壁の間の床 (下からのぞく穴をふさぐ)
       for (const [L, R] of tubes) for (const [a, b] of [[-W, L], [R, W]]) if (b - a > 0.5) buf.quad(W3(a, -0.4, 0), W3(b, -0.4, 0), W3(b, -0.4, D), W3(a, -0.4, D), C.concDark);

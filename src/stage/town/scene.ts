@@ -251,7 +251,8 @@ export class TownScene implements Scenery {
     for (let b = 0; b < H; b++) for (let a = 0; a < W; a++) put(xs[a], zs[b], hAt(xs[a], zs[b]));
     const idx: number[] = [];
     // トンネルの坑口の穴 (覆いと坑門で隠す)。細かい格子は角が1つでも穴なら、粗い格子は中心が穴なら抜く
-    const holes = this.stage.terrain.holes;
+    // 覆いが 山に埋まる所 (cover) は 地形が そのまま 覆いを隠すので 穴を あけない (天板が 平らな板に 見えない)
+    const holes = this.stage.terrain.holes.map((v, k) => (v && !this.stage.terrain.cover[k] ? 1 : 0));
     let any = false;
     for (let j = j0; j <= j1 && !any; j++) for (let i = i0; i <= i1; i++) if (holes[j * hf.nx + i]) { any = true; break; }
     const hole = (a: number, b: number) => {
