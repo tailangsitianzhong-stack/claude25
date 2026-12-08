@@ -52,6 +52,8 @@ export interface CarRaw {
   I_WHEELS: number;      // 後輪+ドライブシャフト周りの慣性 [kg·m²]
   HALF_WIDTH: number;    // 当たり判定 (半幅・半長) [m]
   HALF_LENGTH: number;
+  /** 視点 (車ごとに ちょうどいい位置へ)。追従: 後方距離 [m]・カメラ高さ [m]・注視点の高さ [m]・注視点の前寄せ [m]・水平視野角 [度]、車内の水平視野角 [度] */
+  VIEW: { chaseDist: number; chaseHeight: number; lookHeight: number; lookAhead: number; chaseFov: number; cockpitFov: number };
   /** トルク曲線 (全開): 回転数 [rpm] と トルク [Nm] */
   T_RPM: number[];
   T_NM: number[];
@@ -111,6 +113,7 @@ export const R33 = defineCar({
   IDLE: 800, REDLINE: 8000, SHIFT_UP: 7300, AERO: 0.45, C_RR: 0.015,
   TIRE_B_FRONT: 12, TIRE_B_REAR: 15, I_ENGINE: 0.22, I_WHEELS: 2.6,
   HALF_WIDTH: 0.9, HALF_LENGTH: 2.2,
+  VIEW: { chaseDist: 5.8, chaseHeight: 1.7, lookHeight: 0.8, lookAhead: 1.2, chaseFov: 74, cockpitFov: 86 },
   T_RPM: [800, 1500, 2000, 2500, 3000, 3500, 4400, 5000, 5500, 6000, 6800, 7500, 8000, 8400],
   T_NM: [80, 100, 130, 210, 290, 345, 368, 355, 340, 320, 289, 245, 200, 100],
   TURBO: true, NA_FRAC: 0.45,
@@ -130,6 +133,7 @@ export const AVENTADOR = defineCar({
   IDLE: 900, REDLINE: 8500, SHIFT_UP: 8150, AERO: 0.47, C_RR: 0.014,
   TIRE_B_FRONT: 12, TIRE_B_REAR: 14, I_ENGINE: 0.3, I_WHEELS: 3.2,
   HALF_WIDTH: 1.0, HALF_LENGTH: 2.4,
+  VIEW: { chaseDist: 5.6, chaseHeight: 1.35, lookHeight: 0.6, lookAhead: 1.0, chaseFov: 72, cockpitFov: 90 },
   T_RPM: [900, 1500, 2000, 3000, 4000, 5000, 5500, 6500, 7500, 8250, 8500, 8800, 9000],
   T_NM: [250, 320, 390, 480, 580, 665, 690, 680, 640, 596, 560, 300, 100],
   TURBO: false, NA_FRAC: 1,

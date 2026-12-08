@@ -433,14 +433,14 @@ export class AventadorBody implements BodyLike {
       rear(hex(0.07), black, x, 0.77, 0.006, true);
       rear(hex(0.055), this.tailLamp, x, 0.77, 0.008, true);
     }
-    rear(roundRect(0.34, 0.07, 0.02), black, 0, 0.72);
-    rear(roundRect(0.46, 0.12, 0.02), black, 0, 0.5);
-    rear(roundRect(0.36, 0.09, 0.01), plate, 0, 0.5, 0.005);
+    rear(roundRect(0.3, 0.05, 0.02), black, 0, 0.77);
+    rear(roundRect(0.46, 0.12, 0.02), black, 0, 0.64);
+    rear(roundRect(0.36, 0.09, 0.01), plate, 0, 0.64, 0.005);
     // ディフューザー: 黒いパネル + フィン
     B.add(rbox(1.5, 0.14, 0.14, 0.012), carbon, mat4([0, 0.3, Z_REAR - 0.06]));
     for (const x of [-0.42, -0.21, 0, 0.21, 0.42]) B.add(new THREE.BoxGeometry(0.008, 0.12, 0.22), black, mat4([x, 0.27, Z_REAR - 0.08]));
-    // 排気管: 中央に 2 + 2 本、六角形のフレームの中
-    for (const [x, y] of [[-0.12, 0.47], [0.12, 0.47], [-0.27, 0.4], [0.27, 0.4]] as V2[]) {
+    // 排気管: ナンバーの下、ディフューザーの上に 横一列 4 本
+    for (const [x, y] of [[-0.09, 0.42], [0.09, 0.42], [-0.27, 0.42], [0.27, 0.42]] as V2[]) {
       B.add(new THREE.CylinderGeometry(0.052, 0.052, 0.16, 22, 1, true).rotateX(Math.PI / 2), chrome, mat4([x, y, Z_REAR + 0.02]));
       B.add(new THREE.TorusGeometry(0.052, 0.007, 8, 22), steel, mat4([x, y, Z_REAR + 0.1]));
       B.add(new THREE.CircleGeometry(0.048, 18), black, mat4([x, y, Z_REAR - 0.02]));

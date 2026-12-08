@@ -316,7 +316,8 @@ export class AventadorCockpit implements CockpitLike {
     addGlass([v3(-0.78, 0.84, -1.1), v3(0.78, 0.84, -1.1), v3(0.56, 1.1, -0.36), v3(-0.56, 1.1, -0.36)]);
 
     // ---------------- ドライバー ----------------
-    B.add(rbox(0.38, 0.5, 0.21, 0.08, 3), jacket, mat4([DX, 0.53, 0.3], [0.4, 0, 0]));
+    B.add(rbox(0.4, 0.58, 0.22, 0.08, 3), jacket, mat4([DX, 0.55, 0.3], [0.4, 0, 0]));
+    B.add(rbox(0.38, 0.09, 0.17, 0.04, 3), jacket, mat4([DX, 0.81, 0.35], [0.3, 0, 0]));          // 肩から首の付け根
     B.add(rbox(0.34, 0.14, 0.2, 0.06, 3), jeans, mat4([DX, 0.32, 0.17], [0.1, 0, 0]));
     {
       const a = v3(DX - 0.17, 0.78, 0.34), b = v3(DX + 0.14, 0.36, 0.12);        // 肩 (ドア側) → 腰 (トンネル側)
@@ -368,7 +369,7 @@ export class AventadorCockpit implements CockpitLike {
       const shades = new THREE.Mesh(rbox(0.15, 0.032, 0.02, 0.008), M({ color: 0x050506, roughness: 0.1, metalness: 0.5 }));
       shades.position.copy(EYE_AV).add(v3(0, 0.004, -0.028)); this.head.add(shades);
       const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.058, 0.16, 14), skin);
-      neck.position.set(DX, 0.84, 0.37); neck.rotation.x = 0.2; neck.castShadow = true; this.head.add(neck);
+      neck.scale.y = 0.7; neck.position.set(DX, 0.88, 0.365); neck.rotation.x = 0.15; neck.castShadow = true; this.head.add(neck);
       this.group.add(this.head);
     }
 

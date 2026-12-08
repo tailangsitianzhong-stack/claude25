@@ -189,7 +189,7 @@ function applyTod() {
 function resize() {
   updatePixelRatio();
   camera.aspect = innerWidth / innerHeight;
-  const hfov = ((view === 'chase' ? 74 : 86) * Math.PI) / 180;
+  const hfov = ((view === 'chase' ? carSpec.VIEW.chaseFov : carSpec.VIEW.cockpitFov) * Math.PI) / 180;
   camera.fov = THREE.MathUtils.clamp((2 * Math.atan(Math.tan(hfov / 2) / camera.aspect) * 180) / Math.PI, 52, 88);
   camera.updateProjectionMatrix();
 }
@@ -640,12 +640,12 @@ function frame(now: number) {
     // 車外: 少し遅れて車の後ろへ回り込む。ドラッグで周囲を見回せる
     const want = car.heading + input.lookYaw;
     chaseYaw += Math.atan2(Math.sin(want - chaseYaw), Math.cos(want - chaseYaw)) * Math.min(1, dt * 3.5);
-    const bx = Math.sin(chaseYaw), bz = Math.cos(chaseYaw), D = 5.8;
+    const bx = Math.sin(chaseYaw), bz = Math.cos(chaseYaw), D = carSpec.VIEW.chaseDist;
     const cx = car.x + bx * D, cz = car.z + bz * D;
     // 坂の下から見上げても地面に潜らないように
     const floor = stage.ground(cx, cz, gndCam).y + 0.5;
-    camera.position.set(cx, Math.max(floor, carY + THREE.MathUtils.clamp(1.7 - input.lookPitch * 3, 0.5, 4.5)), cz);
-    camera.lookAt(car.x - bx * 1.2, carY + 0.8, car.z - bz * 1.2);
+    camera.position.set(cx, Math.max(floor, carY + THREE.MathUtils.clamp(carSpec.VIEW.chaseHeight - input.lookPitch * 3, 0.5, 4.5)), cz);
+    camera.lookAt(car.x - bx * carSpec.VIEW.lookAhead, carY + carSpec.VIEW.lookHeight, car.z - bz * carSpec.VIEW.lookAhead);
   }
   if (debugCam) {      // 検証用の自由なカメラ (window.__game.setDebugCam)
     if (camera.parent !== world.scene) world.scene.add(camera);
