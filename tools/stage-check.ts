@@ -2031,6 +2031,28 @@ driveAll(city, '瑞都: ');
   check('地形が 車道・歩道の上に出ない (描画の三角形で 0.5 m 以内。橋の下を通る道路・ランプの高架の下の街路も)', ok, lines.join(' / '));
 }
 
+// ---- 建物の下が 空かない (外壁・基壇が 敷地の いちばん低い地面まで。描画の三角形で 外周 0.5 m おき) ----
+{
+  const lines: string[] = []; let ok = true;
+  for (const [mk, S] of [['潮見', st], ['瑞都', city]] as const) {
+    const hfm = S.terrain.hf, B = S.town.buildings; let worst = -9, at = '', plinth = 0, pmax = 0, floorBad = 0;
+    for (const b of B) {
+      let lo = Infinity, hi = -Infinity;
+      const see = (x: number, z: number) => { const g = hfm.meshSample(x, z); lo = Math.min(lo, g); hi = Math.max(hi, g); };
+      for (let x = b.x0; x <= b.x1 + 1e-6; x += 0.5) { see(x, b.z0); see(x, b.z1); }
+      for (let z = b.z0; z <= b.z1 + 1e-6; z += 0.5) { see(b.x0, z); see(b.x1, z); }
+      const bottom = b.tower ? Math.min(b.y0, towerParts(b.tower, b)[0].y0) : b.y0, gap = bottom - lo;
+      if (gap > worst) { worst = gap; at = `(${((b.x0 + b.x1) / 2).toFixed(0)}, ${((b.z0 + b.z1) / 2).toFixed(0)})${b.tower ? ' 超高層' : ''}`; }
+      const fl = b.floor ?? b.y0 + 0.3;
+      if (fl - lo > 1.3) { plinth++; pmax = Math.max(pmax, fl - lo); }
+      if (fl < lo - 0.05 || fl > hi + 0.5 || (b.tower && Math.abs((b.tower.ground ?? fl) - fl) > 0.01)) floorBad++;     // 1 階の床は 敷地の地面の高さの範囲 (段の上の 0.5 m まで)
+    }
+    if (worst > 0.05 || floorBad > 0) ok = false;
+    lines.push(`${mk}: ${B.length} 棟、底の 地面からの すき間 最大 ${worst.toFixed(2)} m ${at}、基壇の見える建物 ${plinth} (最高 ${pmax.toFixed(1)} m)、床が 地面の範囲の外 ${floorBad}`);
+  }
+  check('建物の下が 空かない (超高層・モール・駅ビルも 外壁か基壇が 敷地の いちばん低い地面まで。描画の三角形で)', ok, lines.join(' / '));
+}
+
 // ---- C8: 夜に光る看板 ----
 {
   const C = city, ex = C.extras, B = C.town.buildings.filter((b) => !b.tower && !b.mall), hf = C.terrain.hf, P = C.layout.promenades ?? [];

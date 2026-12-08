@@ -5,7 +5,7 @@ import { RoadNetwork } from '../roads';
 import { buildTerrain, Ground, type Terrain } from '../terrain';
 import type { TownLayout } from './layout';
 import { TOWN_DEF, type MapDef } from './mapdef';
-import { furnish, planLots, type TownData } from './blocks';
+import { furnish, planLots, settleBuildings, type TownData } from './blocks';
 import { padAt, padGround, type Sites } from './sites';
 import { BoxIndex, emptyExtras, type Extras } from './extras';
 import { ChannelGround } from './water';
@@ -94,6 +94,7 @@ export class TownStage implements Stage {
     lap('roadside');
     this.extras = def.extras?.(this) ?? emptyExtras();
     this.boxes = new BoxIndex(this.extras.boxes);
+    settleBuildings(this.town.buildings, this.terrain.hf);      // 建物の外壁を 敷地の いちばん低い地面まで
     lap('extras');
     const stn = this.layout.pois.find((p) => p.kind === 'station') ?? { x: 180, z: 300 };
     this.railSide = def.railSide ? def.railSide(this) : planRailSide(this.net, this.town.levels, stn, (x, z) => this.terrain.hf.sample(x, z));

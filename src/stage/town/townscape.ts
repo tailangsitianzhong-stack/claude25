@@ -251,7 +251,9 @@ class BBuf {
   }
 }
 
-const tmpC = new THREE.Color(), tmpR = new THREE.Color();
+const tmpC = new THREE.Color(), tmpR = new THREE.Color(), tmpP = new THREE.Color();
+/** 基壇 (建物の床より下の 見えている基礎) の色: コンクリート */
+const PLINTH = 0x9c9a94;
 /** 建物1棟をバッファへ */
 export function addBuilding(buf: BBuf, b: Building) {
   if (b.mall) { addMall(buf, b); return; }
@@ -260,19 +262,21 @@ export function addBuilding(buf: BBuf, b: Building) {
   const bay = SCALE.building.bay;
   const tile = b.kind === 'office' ? R_OFFICE : b.kind === 'old' ? R_OLD : R_HOUSE;
   const rows = b.kind === 'old' ? 4 : 8;
-  // 階の帯: 地面の低い側から上へ。1階が店舗ならそこだけ店舗の区画
-  const top = b.y1, groundTop = b.y0 + 0.3 + b.fh;
+  // 階の帯: 1 階の床から上へ。1階が店舗ならそこだけ店舗の区画。床より 1 m 以上 低い地面がある建物は 下に基壇 (コンクリート)
+  const top = b.y1, floor = b.floor ?? b.y0 + 0.3, groundTop = floor + b.fh;
+  const plinth = floor - b.y0 > 1.3, y0 = plinth ? floor : b.y0, base = tmpP.set(PLINTH);
   const off = (b.seed % 8) / 8, voff = (Math.floor(b.seed / 8) % rows) / rows;
   for (let k = 0; k < 4; k++) {
     const [ax, az] = C[k], [bx, bz] = C[(k + 1) % 4];
     const len = Math.hypot(bx - ax, bz - az), n = Math.max(1, Math.round(len / bay)) / 8;
+    if (plinth) buf.quad([ax, b.y0, az], [bx, b.y0, bz], [bx, floor, bz], [ax, floor, az], base, [0, 0, 1, 1], R_PLAIN);
     if (b.shop) {
-      buf.quad([ax, b.y0, az], [bx, b.y0, bz], [bx, groundTop, bz], [ax, groundTop, az], wall, [off, 0, off + n, (groundTop - b.y0) / b.fh * 0.92], R_SHOP);
+      buf.quad([ax, y0, az], [bx, y0, bz], [bx, groundTop, bz], [ax, groundTop, az], wall, [off, 0, off + n, (groundTop - y0) / b.fh * 0.92], R_SHOP);
       buf.quad([ax, groundTop, az], [bx, groundTop, bz], [bx, top, bz], [ax, top, az], wall, [off, voff, off + n, voff + (top - groundTop) / b.fh / rows], tile);
     } else {
-      // 地面より下に埋まった部分は窓の割り付けに入れない (下端が地面)
-      const v0 = voff - 0.3 / b.fh / rows;
-      buf.quad([ax, b.y0, az], [bx, b.y0, bz], [bx, top, bz], [ax, top, az], wall, [off, v0, off + n, voff + (top - b.y0 - 0.3) / b.fh / rows], tile);
+      // 床より下の部分は窓の割り付けに入れない (窓の帯は 床から)
+      const v0 = voff - (floor - y0) / b.fh / rows;
+      buf.quad([ax, y0, az], [bx, y0, bz], [bx, top, bz], [ax, top, az], wall, [off, v0, off + n, voff + (top - floor) / b.fh / rows], tile);
     }
   }
   if (b.roof === 'flat') {
@@ -340,18 +344,24 @@ export function addTower(buf: BBuf, b: Building) {
         buf.quadUV([ax, y0, az], [bx, y0, bz], [tb[0], y1b, tb[1]], [ta[0], y1a, ta[1]], c,
           plainUv ? [0, 0, 1, 0, 1, 1, 0, 1] : [u, v0, u + du, v0, u + du, v1b, u, v1a], SKIN_RECT[skin]);
       };
+      // 基壇: 最下段の部品が 床より 1 m 以上 下まで 下りている所 (敷地の低い側)
+      const py0 = p.base - p.y0 > 1.3 ? p.base : p.y0;
+      if (py0 > p.y0) {
+        buf.curCell = [0, 0];
+        buf.quadUV([ax, p.y0, az], [bx, p.y0, bz], [bx, py0, bz], [ax, py0, az], tmpP.set(PLINTH), [0, 0, 1, 0, 1, 1, 0, 1], R_PLAIN);
+      }
       if (p.walls === 'shop') {
         const g1 = p.base + PODIUM_FH;
         // 1 階 (店舗) は 縦に まっすぐ
         buf.curCell = [0, 0];
-        buf.quadUV([ax, p.y0, az], [bx, p.y0, bz], [bx, g1, bz], [ax, g1, az], wall, [u, 0, u + du, 0, u + du, (g1 - p.y0) / PODIUM_FH * 0.92, u, (g1 - p.y0) / PODIUM_FH * 0.92], R_SHOP);
+        buf.quadUV([ax, py0, az], [bx, py0, bz], [bx, g1, bz], [ax, g1, az], wall, [u, 0, u + du, 0, u + du, (g1 - py0) / PODIUM_FH * 0.92, u, (g1 - py0) / PODIUM_FH * 0.92], R_SHOP);
         if (p.y1 > g1 + 0.1) {
           const fhU = upper === 'glass' ? PODIUM_FH : SCALE.floor.shop;
           const rows = SKIN_ROWS[upper];
           buf.curCell = SKIN_CELL[upper];
           buf.quadUV([ax, g1, az], [bx, g1, bz], [bx, p.y1, bz], [ax, p.y1, az], wall, [u, 0, u + du, 0, u + du, (p.y1 - g1) / fhU / rows, u, (p.y1 - g1) / fhU / rows], SKIN_RECT[upper]);
         }
-      } else band(p.walls, p.y0, ya, yb, p.base, p.fh, [tax, taz], [tbx, tbz]);
+      } else band(p.walls, py0, ya, yb, p.base, p.fh, [tax, taz], [tbx, tbz]);
       u += du;
     }
     // 上面
@@ -380,6 +390,7 @@ export function addTower(buf: BBuf, b: Building) {
 function addMall(buf: BBuf, b: Building) {
   const m = b.mall!, c = new THREE.Color(), H = b.floors * b.fh, roofY = b.y1 - 1.1, g = roofY - H, top = b.y1;
   const wall = new THREE.Color(b.wall), band = new THREE.Color(0x8c8f94), dark = new THREE.Color(0x4a4e54);
+  const ym = g - b.y0 > 1.3 ? g : b.y0;     // 床より 1 m 以上 低い地面の所は 基壇
   const C = [[b.x0, b.z0], [b.x0, b.z1], [b.x1, b.z1], [b.x1, b.z0]];
   // 辺 k (C の k → k+1) が 向いている方位: 0 = 西, 1 = 南, 2 = 東, 3 = 北
   const atria = mallAtria(b);
@@ -404,9 +415,10 @@ function addMall(buf: BBuf, b: Building) {
       if (t1 - t0 < 0.05) return;
       const n = (t1 - t0) / SCALE.building.bay / 8, u0 = t0 / SCALE.building.bay / 8;
       const yb = hole ? atH : g + b.fh;
+      if (ym > b.y0) buf.quad(P(t0, b.y0), P(t1, b.y0), P(t1, ym), P(t0, ym), tmpP.set(PLINTH), [0, 0, 1, 1], R_PLAIN);
       if (!hole) {
-        if (front) buf.quad(P(t0, b.y0), P(t1, b.y0), P(t1, g + b.fh), P(t0, g + b.fh), wall, [u0, 0, u0 + n, b.fh / b.fh * 0.92], R_SHOP);
-        else buf.quad(P(t0, b.y0), P(t1, b.y0), P(t1, g + b.fh), P(t0, g + b.fh), wall, [0, 0, 1, 1], R_PLAIN);
+        if (front) buf.quad(P(t0, ym), P(t1, ym), P(t1, g + b.fh), P(t0, g + b.fh), wall, [u0, 0, u0 + n, b.fh / b.fh * 0.92], R_SHOP);
+        else buf.quad(P(t0, ym), P(t1, ym), P(t1, g + b.fh), P(t0, g + b.fh), wall, [0, 0, 1, 1], R_PLAIN);
       }
       buf.quad(P(t0, yb), P(t1, yb), P(t1, top), P(t0, top), wall, [0, 0, 1, 1], R_PLAIN);
       // 階ごとの 帯 (少し外へ)
@@ -436,7 +448,7 @@ function addMall(buf: BBuf, b: Building) {
     const R = [[x0, z0], [x0, z1], [x1, z1], [x1, z0]], yt = g + ATRIUM.floors * b.fh + 1.0;
     for (let k = 0; k < 4; k++) {
       const [ax, az] = R[k], [bx, bz] = R[(k + 1) % 4], l = Math.hypot(bx - ax, bz - az) / 4 / 8;
-      buf.quad([ax, b.y0, az], [bx, b.y0, bz], [bx, yt, bz], [ax, yt, az], c.set(0xe8eef2), [0, 0, l, (yt - g) / b.fh / 4], R_GLASS);
+      buf.quad([ax, ym, az], [bx, ym, bz], [bx, yt, bz], [ax, yt, az], c.set(0xe8eef2), [0, 0, l, (yt - g) / b.fh / 4], R_GLASS);
     }
     buf.quad([x0, yt, z0], [x0, yt, z1], [x1, yt, z1], [x1, yt, z0], c.set(0xd0d0cc), [0, 0, 1, 1], R_PLAIN);
     // 庇 (入口の前へ 3 m)

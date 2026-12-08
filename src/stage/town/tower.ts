@@ -34,8 +34,10 @@ export interface TowerSpec {
   fh: number;
   /** 地区の名前 (検査・地図用) */
   district?: string;
-  /** 地面 (敷地の最も高い角)。furnish が入れる */
+  /** 1 階の床の高さ (敷地の地面の中央値)。furnish が入れる */
   ground?: number;
+  /** 敷地の中で いちばん低い地面 (外壁と基壇は ここまで下りる)。furnish が入れる */
+  foot?: number;
 }
 
 /** 台座の階高 (1 階は店舗) */
@@ -57,11 +59,11 @@ export interface TPart {
 
 /** 段・冠・アンテナを 立体の部品へ */
 export function towerParts(t: TowerSpec, lot: { x0: number; z0: number; x1: number; z1: number }): TPart[] {
-  const g = t.ground ?? 0, out: TPart[] = [];
+  const g = t.ground ?? 0, f = Math.min(g, t.foot ?? g), out: TPart[] = [];
   let y = g;
   if (t.podium > 0) {
     const yt = g + t.podium * PODIUM_FH;
-    out.push({ ...lot, y0: g - 0.3, y1: yt, walls: 'shop', cap: 'roof', chamfer: 0, taper: 0, base: g, fh: PODIUM_FH });
+    out.push({ ...lot, y0: f - 0.3, y1: yt, walls: 'shop', cap: 'roof', chamfer: 0, taper: 0, base: g, fh: PODIUM_FH });
     y = yt;
   }
   let [x0, z0, x1, z1] = t.body;
@@ -70,7 +72,7 @@ export function towerParts(t: TowerSpec, lot: { x0: number; z0: number; x1: numb
     x0 += inset; z0 += inset; x1 -= inset; z1 -= inset;
     const top = k === t.tiers.length - 1, y1 = y + floors * t.fh;
     const ch = Math.min(t.chamfer, (Math.min(x1 - x0, z1 - z0)) * 0.3);
-    out.push({ x0, z0, x1, z1, y0: k === 0 && t.podium === 0 ? g - 0.3 : y, y1, walls: t.skin, cap: 'roof', chamfer: ch, taper: top ? t.taper : 0, base, fh: t.fh });
+    out.push({ x0, z0, x1, z1, y0: k === 0 && t.podium === 0 ? f - 0.3 : y, y1, walls: t.skin, cap: 'roof', chamfer: ch, taper: top ? t.taper : 0, base, fh: t.fh });
     y = y1;
   });
   // 冠: 最上段の上端の形 (先細りの後)

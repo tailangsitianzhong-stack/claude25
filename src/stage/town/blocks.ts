@@ -8,7 +8,7 @@
 import { SCALE } from '../scale';
 import { distToLine, mulberry32, segProject, type P2 } from '../geom';
 import { LEVEL_SEP, type Road, type RoadNetwork, type Wall } from '../roads';
-import type { Terrain } from '../terrain';
+import type { Heightfield, Terrain } from '../terrain';
 import { WATER_SPEC, isChannel } from '../terrain';
 import type { Lot, TownLayout, Zone } from './layout';
 import type { MapDef } from './mapdef';
@@ -19,8 +19,10 @@ export type BuildingKind = 'office' | 'house' | 'apartment' | 'old' | 'tower';
 
 export interface Building {
   x0: number; z0: number; x1: number; z1: number;
-  /** 地面 (最も低い角) と屋上の高さ */
+  /** 外壁の下端 (敷地の中で いちばん低い地面 − 0.3) と 屋上の高さ */
   y0: number; y1: number;
+  /** 1 階の床の高さ (なし = y0 + 0.3)。床より 1 m 以上 低い地面の所は 基壇 (コンクリート) を見せる */
+  floor?: number;
   floors: number; fh: number;
   kind: BuildingKind;
   /** 1階が店舗 */
@@ -281,6 +283,34 @@ function lotFilter(layout: TownLayout, net: RoadNetwork, def: MapDef) {
   };
 }
 
+/**
+ * 建物の足もと: 敷地の中の 地面の 最低・最高・中央値。描画の三角形の高さで、外周 1 m おきと 内側の 格子点 (4 m) を見る
+ * (角だけを見ると 道路の法面が 敷地の縁に入り込んだ所を 見落とす)
+ */
+export function footing(hf: Heightfield, x0: number, z0: number, x1: number, z1: number) {
+  const hs: number[] = [];
+  const nx = Math.max(1, Math.ceil((x1 - x0) / 1)), nz = Math.max(1, Math.ceil((z1 - z0) / 1));
+  for (let i = 0; i <= nx; i++) { const x = x0 + (x1 - x0) * i / nx; hs.push(hf.meshSample(x, z0), hf.meshSample(x, z1)); }
+  for (let j = 1; j < nz; j++) { const z = z0 + (z1 - z0) * j / nz; hs.push(hf.meshSample(x0, z), hf.meshSample(x1, z)); }
+  const st = hf.step;
+  for (let x = Math.ceil((x0 - hf.x0) / st) * st + hf.x0; x < x1; x += st) for (let z = Math.ceil((z0 - hf.z0) / st) * st + hf.z0; z < z1; z += st) hs.push(hf.meshSample(x, z));
+  hs.sort((a, b) => a - b);
+  return { lo: hs[0], hi: hs[hs.length - 1], mid: hs[hs.length >> 1] };
+}
+
+/**
+ * 全部の建物 (街区・沿道・モール・駅ビル) の 外壁を 敷地の いちばん低い地面まで 下ろす (建物の下が 空かない)。
+ * 1 階の床は そのまま (決まっていなければ 今の y0 + 0.3)。ステージの組み立ての最後に呼ぶ
+ */
+export function settleBuildings(buildings: Building[], hf: Heightfield) {
+  for (const b of buildings) {
+    b.floor ??= b.y0 + 0.3;
+    const { lo } = footing(hf, b.x0, b.z0, b.x1, b.z1);
+    if (b.y0 > lo - 0.3) b.y0 = lo - 0.3;
+    if (b.tower) b.tower.foot = Math.min(b.tower.foot ?? Infinity, b.y0 + 0.3);
+  }
+}
+
 /** 地形ができた後: 建物の高さ、街の部品、当たり判定 */
 export function furnish(layout: TownLayout, net: RoadNetwork, terrain: Terrain, def: MapDef): TownData {
   const hf = terrain.hf, rnd = mulberry32(77), T = layout.town;
@@ -295,13 +325,13 @@ export function furnish(layout: TownLayout, net: RoadNetwork, terrain: Terrain, 
   for (const l of layout.lots) {
     if (l.use) continue;                       // 路地・駐車場・校庭: 地面だけ
     const x0 = l.x, z0 = l.z, x1 = l.x + l.w, z1 = l.z + l.d;
-    const hs = [hf.sample(x0, z0), hf.sample(x1, z0), hf.sample(x0, z1), hf.sample(x1, z1), hf.sample((x0 + x1) / 2, (z0 + z1) / 2)];
-    const lo = Math.min(...hs), hi = Math.max(...hs);
+    // 1 階の床 = 敷地の地面の中央値 (縁に入り込んだ 道路の法面に 引きずられない)。外壁は いちばん低い地面まで
+    const { lo, hi, mid } = footing(hf, x0, z0, x1, z1), floor = mid;
     if (l.tower) {                             // 超高層 (C4)
-      const tw: TowerSpec = { ...l.tower, ground: hi };
+      const tw: TowerSpec = { ...l.tower, ground: floor, foot: lo };
       const floors = tw.podium + tw.tiers.reduce((s, t) => s + t[0], 0);
       buildings.push({
-        x0, z0, x1, z1, y0: lo - 0.3, y1: towerTop(towerParts(tw, { x0, z0, x1, z1 })), floors, fh: tw.fh, kind: 'tower', shop: tw.podium > 0, roof: 'flat', ridgeX: l.w >= l.d,
+        x0, z0, x1, z1, y0: lo - 0.3, floor, y1: towerTop(towerParts(tw, { x0, z0, x1, z1 })), floors, fh: tw.fh, kind: 'tower', shop: tw.podium > 0, roof: 'flat', ridgeX: l.w >= l.d,
         wall: TOWER_WALLS[tw.skin][Math.floor(rnd() * TOWER_WALLS[tw.skin].length)], roofColor: 0x8c8c88, seed: Math.floor(rnd() * 64), tower: tw,
       });
       walls.push({ ax: x0, az: z0, bx: x1, bz: z0 }, { ax: x1, az: z0, bx: x1, bz: z1 }, { ax: x1, az: z1, bx: x0, bz: z1 }, { ax: x0, az: z1, bx: x0, bz: z0 });
@@ -320,7 +350,7 @@ export function furnish(layout: TownLayout, net: RoadNetwork, terrain: Terrain, 
     const gable = kind === 'house' || kind === 'old';
     const pal = kind === 'office' ? WALLS.office : kind === 'old' ? WALLS.old : WALLS.house;
     buildings.push({
-      x0, z0, x1, z1, y0: lo - 0.3, y1: hi + floors * fh + (kind === 'office' ? 0.6 : 0.3), floors, fh, kind,
+      x0, z0, x1, z1, y0: lo - 0.3, floor, y1: Math.max(floor + floors * fh, hi + fh) + (kind === 'office' ? 0.6 : 0.3), floors, fh, kind,
       shop: l.shop ?? (kind === 'office' && (l.zone === 'cbd' || rnd() < 0.7)), roof: gable ? 'gable' : 'flat', ridgeX: l.w >= l.d,
       wall: pal[Math.floor(rnd() * pal.length)], roofColor: ROOFS[Math.floor(rnd() * ROOFS.length)], seed: Math.floor(rnd() * 64),
     });

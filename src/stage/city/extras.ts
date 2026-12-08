@@ -122,7 +122,7 @@ export function buildCityExtras(st: TownStage): Extras {
     const lo = Math.min(ph(bx0, bz0), ph(bx1, bz0), ph(bx0, bz1), ph(bx1, bz1)), hi = Math.max(ph(bx0, bz0), ph(bx1, bz0), ph(bx0, bz1), ph(bx1, bz1));
     const roofY = hi + H;
     const mall: Building = {
-      x0: bx0, z0: bz0, x1: bx1, z1: bz1, y0: lo - 0.3, y1: roofY + 1.1, floors: MALL.floors, fh: MALL.fh, kind: 'office', shop: true, roof: 'flat', ridgeX: true,
+      x0: bx0, z0: bz0, x1: bx1, z1: bz1, y0: lo - 0.3, floor: hi, y1: roofY + 1.1, floors: MALL.floors, fh: MALL.fh, kind: 'office', shop: true, roof: 'flat', ridgeX: true,
       wall: 0xe6e1d6, roofColor: 0x6c6f74, seed: 3,
       mall: { name: MALL.name, ramp: MALL.ramp, entrances: [{ side: 0, at: 0.5 }, { side: 0, at: 0.18 }, { side: 0, at: 0.82 }, { side: 3, at: 0.5 }], skylight: MALL.skylight },
     };
@@ -229,7 +229,7 @@ function addNeon(st: TownStage, ex: Extras) {
       const street = !prom && cityDistrict(cx, cz) === 'shop' && net.query(px, pz, 4) !== null;
       if ((!prom && !street) || f.len < 7) continue;
       const ax = -f.nz, az = f.nx;                                  // 面に沿う向き
-      const g = hf.sample(f.mx, f.mz), top = b.y0 + 0.3 + b.fh;    // 店の階の上
+      const g = hf.sample(f.mx, f.mz), top = (b.floor ?? b.y0 + 0.3) + b.fh;    // 店の階の上
       const fy = Math.max(g + 3.2, top + 0.15);
       // 店先の帯
       if (prom || rnd() < 0.6) {

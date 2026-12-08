@@ -21,6 +21,13 @@ export class Heightfield {
     const i = Math.floor(fx), j = Math.floor(fz), u = fx - i, v = fz - j, k = j * this.nx + i, h = this.h;
     return (h[k] * (1 - u) + h[k + 1] * u) * (1 - v) + (h[k + this.nx] * (1 - u) + h[k + this.nx + 1] * u) * v;
   }
+  /** 描画の三角形 ((i,j)-(i,j+1)-(i+1,j) と (i+1,j)-(i,j+1)-(i+1,j+1)) で補間した高さ。見た目の地面と 一致する */
+  meshSample(x: number, z: number) {
+    const fx = Math.min(Math.max((x - this.x0) / this.step, 0), this.nx - 1.001), fz = Math.min(Math.max((z - this.z0) / this.step, 0), this.nz - 1.001);
+    const i = Math.floor(fx), j = Math.floor(fz), u = fx - i, v = fz - j, k = j * this.nx + i, h = this.h;
+    const h00 = h[k], h10 = h[k + 1], h01 = h[k + this.nx], h11 = h[k + this.nx + 1];
+    return u + v <= 1 ? h00 + u * (h10 - h00) + v * (h01 - h00) : h11 + (1 - u) * (h01 - h11) + (1 - v) * (h10 - h11);
+  }
   /** 勾配 (dh/dx, dh/dz) */
   gradient(x: number, z: number, out: { gx: number; gz: number }) {
     const fx = Math.min(Math.max((x - this.x0) / this.step, 0), this.nx - 1.001), fz = Math.min(Math.max((z - this.z0) / this.step, 0), this.nz - 1.001);
