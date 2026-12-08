@@ -7,7 +7,7 @@ const path = require('path');
 const fs = require('fs');
 const OUT = process.argv[2] || 'carshots', CAR = process.argv[3] || 'r33', URL = process.argv[4] || process.env.SHOT_URL || 'http://localhost:4173/';
 const VIEWS = {
-  front34: [3.4, 1.35, -4.4, 0, 0.5, 0], side: [5.8, 0.75, 0, 0, 0.55, 0], rear34: [3.4, 1.35, 4.2, 0, 0.55, 0], top: [0.01, 6.4, 0.5, 0, 0, 0],
+  front34: [3.4, 1.35, -4.4, 0, 0.5, 0], hi34: [3.0, 2.2, -2.6, 0, 0.8, 0], roof: [1.6, 1.9, 0.3, 0, 1.0, 0], side: [5.8, 0.75, 0, 0, 0.55, 0], rear34: [3.4, 1.35, 4.2, 0, 0.55, 0], top: [0.01, 6.4, 0.5, 0, 0, 0],
   front: [0, 0.6, -5.2, 0, 0.55, 0], rear: [0, 0.8, 5.2, 0, 0.6, 0], low: [2.6, 0.35, -3.0, 0, 0.45, -1.0], cabin: [-0.35, 1.0, -0.2, -0.35, 0.8, -2.5], archR: [2.0, 0.7, 1.9, 0.9, 0.45, 1.16], archF: [2.0, 0.7, -0.9, 0.9, 0.45, -1.54], intake: [2.2, 0.8, 0.5, 0.9, 0.5, 0.5], drive: null, exh: [0.4, 0.55, 3.4, 0, 0.42, 2.3], chase: [0, 1.0, 5.6, 0, 0.5, 0], rear45: [2.2, 0.8, 4.2, 0, 0.5, 2.2], head: [1.6, 1.0, 0.8, -0.36, 0.95, 0.3], seatP: [-0.02, 0.95, -0.35, 0.36, 0.5, 0.3], pass: [0.45, 0.95, 0.4, -0.36, 0.72, -0.35], dashw: [0.0, 0.95, 0.3, 0.0, 0.7, -0.8], nose: [0, 0.45, -3.9, 0, 0.35, -2.5], nose34: [1.4, 0.6, -3.5, 0.2, 0.4, -2.3], nose34L: [-1.4, 0.6, -3.5, -0.2, 0.4, -2.3], nose34R: [1.4, 0.6, -3.5, 0.2, 0.4, -2.3],
 };
 (async () => {
@@ -22,14 +22,15 @@ const VIEWS = {
   await p.click('#start'); await p.waitForTimeout(2500);
   for (const [name, v] of Object.entries(VIEWS)) {
     if (process.argv[5] && !process.argv[5].split(',').includes(name)) continue;
-    await p.evaluate((v) => {
+    await p.evaluate(([v, interior]) => {
       if (!v) { window.__game.setDebugCam(null); return; }
       const g = window.__game, c = g.car, h = c.heading, fx = -Math.sin(h), fz = -Math.cos(h), rx = Math.cos(h), rz = -Math.sin(h);
       const w = (r, u, bk) => [c.x + rx * r - fx * bk, u, c.z + rz * r - fz * bk];
       const y0 = g.stage.terrain ? 0 : 0;
       const a = w(v[0], v[1], v[2]), t = w(v[3], v[4], v[5]);
       g.setDebugCam([a[0], a[1] + y0, a[2], t[0], t[1] + y0, t[2]]);
-    }, v);
+      g.cockpit.group.visible = interior;   // 外観の確認では 室内を隠す (実際の追従視点と同じ)
+    }, [v, ['cabin', 'head', 'seatP', 'pass', 'dashw', 'drive'].includes(name)]);
     await p.waitForTimeout(1800);
     await p.screenshot({ path: path.join(OUT, name + '.png') });
     console.log(name);
