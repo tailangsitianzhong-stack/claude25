@@ -230,32 +230,73 @@ export class EngineAudio {
 
     this.startTime = ctx.currentTime;
     this.started = false;
-    this.buildLoops(sr);
+    this.ensureLoops(this.snd, () => { this.attachLoops(); this.startTime = ctx.currentTime; });
   }
 
-  /** ループ波形を 1 本ずつ (フレームをまたいで) 作る */
-  private buildLoops(sr: number) {
-    const ctx = this.ctx!;
+  // ---------- エンジンのループ波形 (車ごと) ----------
+  /** 作り終えたループ波形 (車の音の設定ごと)。車を差し替えるとき 作り直さずに つなぎ替える */
+  private loopCache = new Map<SoundSpec, AudioBuffer[]>();
+  private loopWaiters = new Map<SoundSpec, (() => void)[]>();
+
+  /** ループ波形を 1 本ずつ (フレームをまたいで) 作る。作り終えたら done を呼ぶ。すでにあれば すぐ呼ぶ */
+  private ensureLoops(snd: SoundSpec, done?: () => void) {
+    if (this.loopCache.has(snd)) { done?.(); return; }
+    const waiters = this.loopWaiters.get(snd);
+    if (waiters) { if (done) waiters.push(done); return; }     // 作っている最中
+    const ctx = this.ctx;
+    if (!ctx) return;
+    this.loopWaiters.set(snd, done ? [done] : []);
+    const sr = ctx.sampleRate;
     const jobs: { rpm: number; load: number }[] = [];
-    for (const rpm of this.snd.anchors) for (const load of [1, 0]) jobs.push({ rpm, load });
+    for (const rpm of snd.anchors) for (const load of [1, 0]) jobs.push({ rpm, load });
+    const bufs: AudioBuffer[] = [];
     let i = 0;
     const step = () => {
-      if (!this.ctx) return;
       const j = jobs[i];
-      const data = synthLoop(sr, j.rpm, j.load, 1000 + i * 17, this.snd);
+      const data = synthLoop(sr, j.rpm, j.load, 1000 + i * 17, snd);
       const buf = ctx.createBuffer(1, data.length, sr);
       buf.copyToChannel(data, 0);
+      bufs.push(buf);
+      i++;
+      if (i < jobs.length) setTimeout(step, 0);
+      else { this.loopCache.set(snd, bufs); const w = this.loopWaiters.get(snd) ?? []; this.loopWaiters.delete(snd); w.forEach((f) => f()); }
+    };
+    setTimeout(step, 0);
+  }
+
+  /** いまの車のループを 鳴らし始める (出力 = エンジンバス) */
+  private attachLoops() {
+    const ctx = this.ctx, bufs = this.loopCache.get(this.snd);
+    if (!ctx || !bufs) return;
+    for (const o of this.sources) { try { o.src.stop(); o.src.disconnect(); o.gain.disconnect(); } catch { /* 止まっている */ } }
+    this.sources = bufs.map((buf) => {
       const src = ctx.createBufferSource(); src.buffer = buf; src.loop = true;
       const gain = ctx.createGain(); gain.gain.value = 0;
       src.connect(gain).connect(this.engineBus);
       src.start();
-      this.sources.push({ src, gain });
-      i++;
-      if (i < jobs.length) setTimeout(step, 0);
-      else { this.ready = true; this.startTime = ctx.currentTime; }
-    };
-    setTimeout(step, 0);
+      return { src, gain };
+    });
+    this.ready = true;
   }
+
+  /**
+   * 車の差し替え: 音の設定とレッドラインを替える。ループがあれば すぐ、なければ 作り終えるまで (ごく短く) エンジン音だけ止める。
+   * すでに かかっているので 始動はやり直さない。AudioContext がまだなければ (最初の再生前) 設定を覚えるだけ
+   */
+  setSpec(snd: SoundSpec, redline: number) {
+    if (snd === this.snd) return;
+    this.snd = snd; this.redline = redline;
+    if (!this.ctx) return;
+    this.ready = false;
+    for (const o of this.sources) { try { o.src.stop(); o.src.disconnect(); o.gain.disconnect(); } catch { /* 止まっている */ } }
+    this.sources = [];
+    this.ensureLoops(snd, () => { if (this.snd === snd) this.attachLoops(); });
+  }
+
+  /** (メニューを開いている間に) 他の車のループを 先に作っておく */
+  prewarm(snd: SoundSpec) { this.ensureLoops(snd); }
+  /** この車のループを もう作ってあるか (AudioContext がなければ 作れないので true 扱い = 待たない) */
+  hasLoops(snd: SoundSpec) { return !this.ctx || this.loopCache.has(snd); }
 
   suspend() { void this.ctx?.suspend(); }
   resume() { void this.ctx?.resume(); }

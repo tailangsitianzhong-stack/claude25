@@ -50,9 +50,26 @@ const { chromium } = require('playwright');
     ok(`走行中 ${cur}→${to}`, sw === true && s.id === to && Math.abs(s.h - a.h) < 0.05 && Math.abs(s.v - a.v) < 6 && s.gear >= 1 && Math.hypot(s.x - a.x, s.z - a.z) < 9, `速度 ${a.v.toFixed(0)}→${s.v.toFixed(0)}km/h gear ${s.gear} (${dt})`);
     cur = to;
   }
+  // C. 実際の操作: メニューを開いて 車のボタンを押す (読み込み直しなし・エンジン音も その車のものに替わる・音の準備が間に合う)
+  const au = () => p.evaluate(() => { const a = window.__game.audio; return { ctx: !!a.ctx, ready: a.ready, n: a.sources.length, anchors: a.snd.anchors.length, red: a.redline, id: window.__game.car.spec.id, setCar: window.__game.settings.car, st: window.__game.state }; });
+  const menuPick = async (id) => {
+    await p.keyboard.press('Escape'); await p.waitForTimeout(400);
+    const st = (await au()).st;
+    const btn = p.locator(`.seg[data-key="car"] button[data-v="${id}"]`); await btn.scrollIntoViewIfNeeded(); await btn.tap();
+    await p.waitForTimeout(300);
+    const t0 = Date.now(); let a = await au();
+    while (!a.ready && Date.now() - t0 < 6000) { await p.waitForTimeout(100); a = await au(); }
+    return { st, a, wait: Date.now() - t0 };
+  };
+  for (const to of ['lfa', 'aventador', 'r33', 'lfa']) {
+    const { st, a, wait } = await menuPick(to);
+    ok(`メニューで ${to}`, st === 'menu' && a.ctx && a.id === to && a.setCar === to && a.ready && a.n === a.anchors * 2 && (await snap()).marker === 1,
+      `音 ready=${a.ready} ループ ${a.n} 本 レッド ${a.red} (準備待ち ${wait}ms)`);
+    const sb = p.locator('#start'); await sb.scrollIntoViewIfNeeded(); await sb.tap(); await p.waitForTimeout(500);
+  }
   console.log('資源 (geometries/textures):', rounds.map((r) => `${r.geo}/${r.tex}`).join('  '));
   ok('資源が増え続けない', rounds[3].geo <= rounds[1].geo + 2 && rounds[3].tex <= rounds[1].tex + 2);
-  ok('同じ車への差し替えは何もしない', (await p.evaluate(() => window.__game.applyCar('r33'))) === false);
+  ok('同じ車への差し替えは何もしない', (await p.evaluate(() => window.__game.applyCar(window.__game.car.spec.id))) === false);
   ok('エラーなし', errs.length === 0, errs.slice(0, 3).join(' | '));
   await b.close();
   console.log(fails ? `FAIL ${fails}` : 'すべてOK');

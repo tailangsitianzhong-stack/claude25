@@ -353,10 +353,12 @@ let prewarmTimer = 0;
 /** メニューを開いている間 (ゲームが止まっている間) に、まだ作っていない車を 1 台ずつ作って シェーダーを用意する */
 function prewarmCars() {
   clearTimeout(prewarmTimer);
-  const next = CARS.find((c) => !carParts.has(c.id));
+  const next = CARS.find((c) => !carParts.has(c.id) || !audio.hasLoops(c.sound));
   if (!next || state !== 'menu') return;
   prewarmTimer = window.setTimeout(() => {
     if (state !== 'menu') return;       // 走り出したら やめる (次にメニューを開いたとき 続ける)
+    audio.prewarm(next.sound);          // エンジン音のループも (音声が始まっていれば)
+    if (carParts.has(next.id)) { prewarmCars(); return; }
     const p = partsOf(next.id);
     try {   // 環境マップ・光を つけて シェーダーだけ先にコンパイル (初めて映す瞬間に 引っかからないように)
       p.cockpit.setLight({ day: 0.22, sunset: 0.15, night: 0.06 }[settings.tod]);
@@ -387,6 +389,7 @@ function applyCar(id: string): boolean {
   nc.vx = old.vx; nc.vz = old.vz; nc.omega = old.omega;
   nc.assist = ASSIST_VALUE[settings.assist]; nc.driftAssist = DRIFT_ASSIST_VALUE[settings.assist];
   car = nc;
+  audio.setSpec(spec.sound, spec.REDLINE);
   car.driveMode = modeIdx();
   buildDriveRow();
   // 見た目: 環境・明るさ・視点・ミラー・視野角
@@ -419,10 +422,20 @@ document.querySelectorAll<HTMLElement>('.seg').forEach((seg) => {
     if (key === 'mode') startMode = null;
     if (key === 'traffic' && town) town.traffic.maxAgents = trafficCount();
     if (key === 'trains' && town) town.trains.freq = settings.trains;
-    if (key === 'stage' || key === 'car') {
+    if (key === 'stage') {
       // ステージは作り直しが重いので、読み込み直す
       $('loading').style.display = 'flex';
       setTimeout(() => location.reload(), 50);
+      return;
+    }
+    if (key === 'car') {
+      // 車は 読み込み直さずに差し替える (走っていた位置・向き・速度は そのまま)
+      if (applyCar(settings.car)) {
+        // 記録を競うモード (タイムアタック・峠・ドリフト) は 車が変わると 比べられないので やり直す
+        if (mode() !== 'free') needsReset = true;
+        toast(`${carSpec.name} に変更`);
+      }
+      syncSeg();
       return;
     }
     if (key === 'driveMode') { car.driveMode = modeIdx(); toast(`ドライブモード: ${car.spec.modes[car.driveMode].name}`); }
