@@ -303,6 +303,25 @@ for (const spec of CARS) {
   check('LSD: どの車も LSD ありがオープンより悪くならない (90km/h 旋回出口)', bad.length === 0, bad.length ? bad.map((x) => x.id).join(',') : '全車 OK');
 }
 
+// ---- 舵を触らずアクセルだけ: 勝手に向きが変わらない ----
+{
+  // 全開発進 6 秒・舵なし。路面にわずかな横傾斜 (かまぼこ・カント 0〜5%) があっても、アシストなし/ドリフトアシストでも 向きが数度しか変わらない
+  // (空転したままだと後輪の横グリップがなく、わずかな横傾斜で 数十度まわっていった)
+  const worst: string[] = []; let maxH = 0, maxSpin = 0;
+  for (const spec of CARS) for (const [assist, drift] of [[1, 0], [0.45, 0], [0, 0], [0, 1]] as const) for (const gx of [0, 0.01, 0.03, 0.05]) {
+    const c = new Car(spec); c.assist = assist; c.driftAssist = drift; c.reset(0, 0, 0);
+    let spin = 0;
+    for (let t = 0; t < 6; t += DT) { c.update(DT, { ...none, throttle: 1 }, { mu: 1.1, rolling: 0, gx, gz: 0 }); spin = Math.max(spin, c.wheelspin); }
+    const h = Math.abs(c.heading) * 57.3; maxH = Math.max(maxH, h); maxSpin = Math.max(maxSpin, spin);
+    if (h > 3 || !finite(c)) worst.push(`${spec.id} a${assist}${drift ? 'd' : ''} 横傾斜${gx}: ${h.toFixed(0)}°`);
+  }
+  check('舵なし全開発進: 横傾斜 0〜5% でも勝手に向きが変わらない (全車・全アシスト)', worst.length === 0, `最大 ${maxH.toFixed(1)}° 空転 ${maxSpin.toFixed(2)}${worst.length ? ' / ' + worst.slice(0, 4).join(', ') : ''}`);
+  // 舵を切る・キックを使う ときは これまでどおり空転できる (ドリフトの きっかけ)
+  const c = new Car(CARS[1]); c.assist = 0; c.driftAssist = 1; c.reset(0, 0, 0); c.vz = -15;
+  let spin = 0; for (let t = 0; t < 1.5; t += DT) { c.update(DT, { ...none, throttle: 1, steer: 0.5, kick: t < 0.3 ? 1 : 0 }, ROAD); spin = Math.max(spin, c.wheelspin); }
+  check('舵+キック (アシストなし) では空転できる', spin > 0.5, `空転最大 ${spin.toFixed(2)}`);
+}
+
 // ---- コースを自動操縦で2周 ----
 for (const [carSpec, assist] of [[CARS[0], 1], [CARS[0], 0.45], [CARS[0], 0], [CARS[1], 1], [CARS[1], 0.45], [CARS[2], 1], [CARS[2], 0.45]] as const) {
   const tr = new Track(); const c = new Car(carSpec); c.assist = assist;

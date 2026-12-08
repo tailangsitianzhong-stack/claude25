@@ -365,6 +365,15 @@ export class Car {
       }
     }
     if (relK > 0 && kickK === 0) Fdrive = Math.sign(Fdrive) * Math.min(Math.abs(Fdrive), Dr0 * (1 - 0.5 * relK));   // 離したら駆動を絞って後輪を食い付かせる
+    // 舵が中立でほぼ直進のとき (= まっすぐ走りたい) は、後輪が空転しない範囲に駆動を留める (アシストの有無にかかわらず)。
+    // 空転したままだと後輪の横グリップがなくなり、路面のわずかな横傾斜 (カント・かまぼこ) でも 勝手に向きが変わっていく。
+    // 舵を入れる・キック・サイドブレーキ・すでに滑っている (ドリフト) ときは効かせない
+    const straightK = clamp(this.relT / 0.05, 0, 1) * (1 - clamp((aB - 0.05) / 0.08, 0, 1)) * (1 - clamp((Math.abs(omega) - 0.08) / 0.1, 0, 1))
+      * (reverse || kickK > 0 || hb > 0.05 ? 0 : 1);
+    if (straightK > 0 && Fdrive > 0) {
+      Fdrive = Math.min(Fdrive, Dr0 * (1 - 0.06 * straightK));
+      Fdrive *= 1 - 0.95 * straightK * clamp((Math.abs(kapR) - 0.08) / 0.1, 0, 1);   // 空転し始めたら 一気に絞って 食い付かせる
+    }
     if (kickK > 0 && !reverse) Fdrive = Math.max(Fdrive, Dr0 * (0.6 + 0.25 * kickK));   // キック直後はつながったクラッチで押し続ける
 
     // ---------- 後輪: 空転/ロックを含む複合スリップ ----------
