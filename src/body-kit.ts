@@ -13,6 +13,8 @@ export const v3 = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z
 export interface BodyLike {
   readonly group: THREE.Group;
   readonly wheels: THREE.Group;
+  /** ボンネット後端 (= フロントガラス下端) の z。室内から ボンネットが見えるかの検査が使う */
+  readonly cowlZ?: number;
   setEnvMap(tex: THREE.Texture | null): void;
   setCockpitView(v: boolean): void;
   setLights(head: boolean, brake: number): void;

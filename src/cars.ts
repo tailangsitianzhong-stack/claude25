@@ -2,7 +2,7 @@
  * 車ごとの諸元 (CarSpec)。物理 (car.ts) が これを読む。車を足すときは `defineCar` で 1 台ぶん作って CARS に並べる。
  * 名前の大文字は 物理の式と 同じ記号 (式を そのまま読めるように)。エンブレム・ロゴ類は 入れない。
  */
-export type CarId = 'r33' | 'aventador' | 'lfa' | 'challenger';
+export type CarId = 'r33' | 'aventador' | 'lfa' | 'challenger' | 'roadster';
 
 /** ドライブモード: 変速の速さ・変速点・走行アシスト (トラクション/スタビリティ制御) の強さ */
 export interface DriveMode {
@@ -216,5 +216,32 @@ export const CHALLENGER = defineCar({
   sound: { cyl: 8, anchors: [700, 1100, 1700, 2500, 3500, 4600, 6200], pipeHz: 105, rough: 0.9, drive: 1.15, turbo: false, howl: 0.55 },
 });
 
-export const CARS: CarSpec[] = [R33, AVENTADOR, LFA, CHALLENGER];
+/**
+ * マツダ ロードスター 初代 (NA・赤)。1.6L 直列 4 気筒 NA (120PS/6500rpm・14.0kgm=137Nm/5500rpm)、5MT (自動で変速)、後輪駆動。
+ * 車重 約 940 kg・前後 50:50・ホイールベース 2.265 m。右ハンドル。リトラクタブルヘッドライト (「目」ボタンで開閉)・幌を畳んだオープン。
+ * 数値の出どころ: ギア比 3.136/1.888/1.330/1.000/0.814・最終 4.100 (NA6 1.6 の 5MT)、タイヤ 185/60R14 (半径 0.289 m)。トルク曲線は
+ * 最大値 (137Nm@5500・120PS@6500 → 約 130Nm) を通る推定。重心高・慣性・トレッドは推定。LSD は ほぼオープン (内側が浮くと 駆動が逃げる)
+ * 変速: ノーマル / スポーツ (R33 と同じ作り。MT らしく 速めに変速)
+ */
+export const ROADSTER = defineCar({
+  id: 'roadster', name: 'マツダ ロードスター (初代・赤)', blurb: '1.6L 自然吸気・後輪駆動・5速。軽くて素直。右ハンドル。リトラクタブルヘッドライト (「目」ボタンで開閉)。',
+  MASS: 940, CG_FRONT: 1.13, CG_REAR: 1.135, CG_HEIGHT: 0.42, IZ: 1150,
+  WHEEL_R: 0.289, FINAL: 4.1, GEARS: [3.136, 1.888, 1.330, 1.0, 0.814], REVERSE_RATIO: 3.758, EFF: 0.84,
+  IDLE: 850, REDLINE: 7000, SHIFT_UP: 6500, AERO: 0.39, C_RR: 0.014,
+  TIRE_B_FRONT: 12, TIRE_B_REAR: 14, I_ENGINE: 0.14, I_WHEELS: 1.6,
+  HALF_WIDTH: 0.84, HALF_LENGTH: 1.99,
+  VIEW: { chaseDist: 5.0, chaseHeight: 1.45, lookHeight: 0.6, lookAhead: 1.0, chaseFov: 74, cockpitFov: 90 },
+  T_RPM: [850, 1500, 2000, 3000, 4000, 4500, 5500, 6500, 6900, 7200, 7500],
+  T_NM: [85, 100, 108, 122, 131, 134, 137, 130, 120, 95, 40],
+  TURBO: false, NA_FRAC: 1,
+  GRIP: 0.92, DOWNFORCE: 0, DF_FRONT: 0.5, FRONT_BASE: 0, FRONT_EXTRA: 0,
+  TRACK: 1.41, LSD: 1.4, ROLL_FRONT: 0.56,
+  MODES: [
+    { id: 'normal', name: 'ノーマル', shiftUp: 0.22, shiftDown: 0.15, upBase: 3000, upSpan: 3200, assistScale: 1 },
+    { id: 'sport', name: 'スポーツ', shiftUp: 0.12, shiftDown: 0.09, upBase: 4200, upSpan: 2400, assistScale: 0.65 },
+  ],
+  sound: { cyl: 4, anchors: [850, 1300, 2000, 3000, 4200, 5400, 6900], pipeHz: 150, rough: 0.6, drive: 0.8, turbo: false },
+});
+
+export const CARS: CarSpec[] = [R33, AVENTADOR, LFA, CHALLENGER, ROADSTER];
 export const carById = (id: string): CarSpec => CARS.find((c) => c.id === id) ?? R33;

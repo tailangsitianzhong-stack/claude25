@@ -76,6 +76,7 @@ const EXTRACT = roundPoly([[0.24, -1.20], [0.52, -1.20], [0.55, -0.98], [0.27, -
 const closed = (poly: V2[]) => [...poly, poly[0]];
 
 export class ChallengerBody implements BodyLike {
+  readonly cowlZ = Z_COWL;
   readonly group = new THREE.Group();
   readonly wheels = new THREE.Group();
 

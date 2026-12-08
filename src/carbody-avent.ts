@@ -69,6 +69,7 @@ const BUMPER_HOLES = [INTAKE, DUCT_R, DUCT_L];
 const closed = (poly: V2[]) => [...poly, poly[0]];
 
 export class AventadorBody implements BodyLike {
+  readonly cowlZ = Z_COWL;
   readonly group = new THREE.Group();
   readonly wheels = new THREE.Group();
 

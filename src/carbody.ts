@@ -84,6 +84,7 @@ const BUMPER_HOLES = [INTAKE, DUCT_R, DUCT_L];
 // ======================================================================
 
 export class CarBody implements BodyLike {
+  readonly cowlZ = Z_COWL;
   /** 車体 (ロール・ピッチする側に入れる) */
   readonly group = new THREE.Group();
   /** ホイール (車体の傾きとは独立。carRoot に入れる) */

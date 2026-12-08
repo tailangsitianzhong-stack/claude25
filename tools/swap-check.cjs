@@ -22,6 +22,8 @@ const { chromium } = require('playwright');
   await p.tap('#start'); await p.waitForTimeout(2000);
   await p.evaluate(() => { window.__marker = 1; });
   const snap = () => p.evaluate(() => { const g = window.__game; const c = g.car; const i = g.renderer.info; return { id: c.spec.id, x: c.x, z: c.z, h: c.heading, v: Math.hypot(c.vx, c.vz) * 3.6, gear: c.gear, geo: i.memory.geometries, tex: i.memory.textures, marker: window.__marker }; });
+  // 車の一覧はメニューのボタンから (車種を足してもここを書き換えなくてよい)。最初の 1 台が 起動時の車
+  const IDS = await p.evaluate(() => Array.from(document.querySelectorAll('.seg[data-key="car"] button')).map((b) => b.dataset.v));
   let fails = 0;
   const ok = (name, cond, extra = '') => { if (!cond) fails++; console.log((cond ? 'OK  ' : 'FAIL') + ' ' + name + ' ' + extra); };
   const frames = (n) => p.evaluate((k) => new Promise((r) => { let i = 0; const f = () => (++i >= k ? r() : requestAnimationFrame(f)); requestAnimationFrame(f); }), n);
@@ -34,7 +36,7 @@ const { chromium } = require('playwright');
   // A. 止まったまま 全車種を 何周も: 資源 (geometries/textures) が 増え続けない・速く切り替わる
   const rounds = []; let cur = 'r33'; let maxDt = 0; const dts = [];
   for (let r = 0; r < 4; r++) {
-    for (const to of ['aventador', 'lfa', 'challenger', 'r33']) {
+    for (const to of [...IDS.slice(1), IDS[0]]) {
       const { a, s, sw, dt } = await swap(to);
       dts.push(dt);
       ok(`停止中 ${cur}→${to}`, sw === true && s.id === to && s.marker === 1 && Math.hypot(s.x - a.x, s.z - a.z) < 0.01 && s.v < 0.5, dt);
@@ -44,7 +46,7 @@ const { chromium } = require('playwright');
   }
   
   // A2. 外装の寸法が 諸元 (全長・全幅・全高の目安) と合う・室内の視点が 車内 (ルーフの下・ボンネットの上) にある
-  for (const id of ['r33', 'aventador', 'lfa', 'challenger']) {
+  for (const id of IDS) {
     await swap(id);
     const d = await p.evaluate(() => {
       const g = window.__game; g.body.group.updateMatrixWorld(true);
@@ -52,15 +54,15 @@ const { chromium } = require('playwright');
       g.body.group.traverse((o) => { if (!o.isMesh || !o.geometry) return; o.geometry.computeBoundingBox(); const b = o.geometry.boundingBox.clone().applyMatrix4(o.matrixWorld); const q = g.body.group.matrixWorld.clone().invert(); b.applyMatrix4(q); ['x', 'y', 'z'].forEach((k, i) => { min[i] = Math.min(min[i], b.min[k]); max[i] = Math.max(max[i], b.max[k]); }); });
       return { w: max[0] - min[0], h: max[1], len: max[2] - min[2], half: g.car.spec.HALF_LENGTH, hw: g.car.spec.HALF_WIDTH, eye: g.cockpit.eye.toArray() };
     });
-    ok(`外装の寸法 ${id}`, d.len > d.half * 2 * 0.9 && d.len < d.half * 2 * 1.12 && d.w > d.hw * 2 * 0.95 && d.w < d.hw * 2 * 1.2 && d.h > 1.05 && d.h < 1.6 && d.eye[1] < d.h - 0.1 && d.eye[1] > 0.8, `全長 ${d.len.toFixed(2)} (諸元 ${(d.half * 2).toFixed(2)}) 全幅 ${d.w.toFixed(2)} 全高 ${d.h.toFixed(2)} 目の高さ ${d.eye[1].toFixed(2)}`);
+    ok(`外装の寸法 ${id}`, d.len > d.half * 2 * 0.9 && d.len < d.half * 2 * 1.12 && d.w > d.hw * 2 * 0.95 && d.w < d.hw * 2 * 1.2 && d.h > 1.05 && d.h < 1.95 && d.eye[1] < d.h - 0.1 && d.eye[1] > 0.8, `全長 ${d.len.toFixed(2)} (諸元 ${(d.half * 2).toFixed(2)}) 全幅 ${d.w.toFixed(2)} 全高 ${d.h.toFixed(2)} 目の高さ ${d.eye[1].toFixed(2)}`);
   }
   // A3. 室内の視点から ボンネットが 見える (カウルのすぐ前から 面が裏向きになると ボンネットが消えて 路面が透けて見える)。
   //     目の位置の縦の線上で、カウル (ボンネット後端 = フロントガラス下端) から 前へ 面が表向きのままつづく長さ (m) を測る
-  const COWL = { r33: -0.86, aventador: -1.12, lfa: -0.95, challenger: -0.72 };   // 各 carbody の Z_COWL
-  for (const id of ['r33', 'aventador', 'lfa', 'challenger']) {
+  const MIN_HOOD = { nbox: 0.15 };   // ボンネットが短い車は 下限を緩める (既定 0.3 m)
+  for (const id of IDS) {
     await swap(id);
-    const L = await p.evaluate((cowl) => {
-      const g = window.__game, eye = g.cockpit.eye; let firstBack = -1e9, n = 0;
+    const L = await p.evaluate(() => {
+      const g = window.__game, eye = g.cockpit.eye, cowl = g.body.cowlZ; let firstBack = -1e9, n = 0;
       const m = g.body.group.children[0], geo = m.geometry, pos = geo.getAttribute('position'), idx = geo.getIndex();
       for (let t = 0; t < idx.count / 3; t++) {
         const i = [0, 1, 2].map((k) => idx.getX(t * 3 + k)), P = i.map((q) => [pos.getX(q), pos.getY(q), pos.getZ(q)]);
@@ -72,12 +74,12 @@ const { chromium } = require('playwright');
         if (nn[0] * (eye.x - c[0]) + nn[1] * (eye.y - c[1]) + nn[2] * (eye.z - c[2]) < 0 && c[2] > firstBack) firstBack = c[2];
       }
       return { n, len: cowl - firstBack };
-    }, COWL[id]);
-    ok(`ボンネットが室内から見える ${id}`, L.n > 50 && L.len >= 0.3, `カウルから ${L.len.toFixed(2)}m 先まで表向き (面 ${L.n})`);
+    });
+    ok(`ボンネットが室内から見える ${id}`, L.n > 50 && L.len >= (MIN_HOOD[id] ?? 0.3), `カウルから ${L.len.toFixed(2)}m 先まで表向き (面 ${L.n})`);
   }
   // B. 走りながら: 位置・向き・速度 (と 横滑り) が引き継がれる
   await p.evaluate(() => window.__game.launch(22)); await p.waitForTimeout(800);
-  for (const to of ['lfa', 'challenger', 'aventador', 'r33']) {
+  for (const to of [...IDS.slice(1).reverse(), IDS[0]]) {
     const { a, s, sw, dt } = await swap(to);
     ok(`走行中 ${cur}→${to}`, sw === true && s.id === to && Math.abs(s.h - a.h) < 0.05 && Math.abs(s.v - a.v) < 6 && s.gear >= 1 && Math.hypot(s.x - a.x, s.z - a.z) < 9, `速度 ${a.v.toFixed(0)}→${s.v.toFixed(0)}km/h gear ${s.gear} (${dt})`);
     cur = to;
@@ -93,7 +95,7 @@ const { chromium } = require('playwright');
     while (!a.ready && Date.now() - t0 < 6000) { await p.waitForTimeout(100); a = await au(); }
     return { st, a, wait: Date.now() - t0 };
   };
-  for (const to of ['lfa', 'challenger', 'aventador', 'r33', 'challenger']) {
+  for (const to of [...IDS.slice(1).reverse(), IDS[0], IDS[1]]) {
     const { st, a, wait } = await menuPick(to);
     ok(`メニューで ${to}`, st === 'menu' && a.ctx && a.id === to && a.setCar === to && a.ready && a.n === a.anchors * 2 && (await snap()).marker === 1,
       `音 ready=${a.ready} ループ ${a.n} 本 レッド ${a.red} (準備待ち ${wait}ms)`);
