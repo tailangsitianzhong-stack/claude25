@@ -59,6 +59,8 @@ export interface Terrain {
   walls: RetWall[];
   /** トンネルの上の土かぶり (描画の粗い格子でも低くしない所) */
   cover: Uint8Array;
+  /** 坑口の覆いの天板の 露出しやすい 帯 (坑門の面〜奥 12 m。格子の段で 地形が 天板より低く なる所) を 地形の面で 覆う (y = 天板の高さ) */
+  hoodTops: { x: number; z: number; fx: number; fz: number; y: number; w: number }[];
   stats: { ms: number; maxCut: number; maxFill: number };
 }
 
@@ -553,7 +555,7 @@ export function buildTerrain(layout: TownLayout, net: RoadNetwork, sites?: Sites
   }
 
   const t1 = typeof performance !== 'undefined' ? performance.now() : Date.now();
-  return { hf: new Heightfield(x0, z0, STEP, nx, nz, h), shaped: new Heightfield(x0, z0, STEP, nx, nz, base), holes, cellHole, walls, cover, kind, riverLevel, water, pondLevel, stats: { ms: t1 - t0, maxCut, maxFill } };
+  return { hf: new Heightfield(x0, z0, STEP, nx, nz, h), shaped: new Heightfield(x0, z0, STEP, nx, nz, base), holes, cellHole, walls, cover, hoodTops: portals.map((p) => ({ x: p.x, z: p.z, fx: p.fx, fz: p.fz, y: p.y + PORTAL_HILL.top - 0.02, w: hoodHalf(p.r) })), kind, riverLevel, water, pondLevel, stats: { ms: t1 - t0, maxCut, maxFill } };
 }
 
 /** 溜池の楕円の中での 正規化した半径 (1 = 水際) */

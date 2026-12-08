@@ -182,7 +182,7 @@ export class RoadsideScene {
       buf.quad(W3(-W - 0.3, T + 0.6, 0.6), W3(W + 0.3, T + 0.6, 0.6), W3(W + 0.3, T + 0.6, -1.2), W3(-W - 0.3, T + 0.6, -1.2), C.conc);
       buf.quad(W3(-W - 0.3, T + 0.3, 0.6), W3(W + 0.3, T + 0.3, 0.6), W3(W + 0.3, T + 0.6, 0.6), W3(-W - 0.3, T + 0.6, 0.6), C.conc);
       // 天板は 山の地面 (路面 + 10.45 m、terrain の PORTAL_HILL) の 少し下: 地面に隠れ、地形の穴の所だけ 見えて ふさぐ。側壁も 天板まで
-      const TP = T - 0.45;
+      const TP = T - 0.1;
       buf.quad(W3(-W, TP, -1.2), W3(W, TP, -1.2), W3(W, TP, D), W3(-W, TP, D), C.hoodTop);
       for (const s of [-1, 1]) buf.quad(W3(s * W, -2.5, 0), W3(s * W, -2.5, D), W3(s * W, TP, D), W3(s * W, TP, 0), C.earthSide);
       // 管の外側と覆いの側壁の間の床 (下からのぞく穴をふさぐ)

@@ -220,7 +220,16 @@ export class TownScene implements Scenery {
     for (let i = i0; i < i1; i += step) xs.push(i); xs.push(i1);
     for (let j = j0; j < j1; j += step) zs.push(j); zs.push(j1);
     const W = xs.length, H = zs.length;
-    const pos = new Float32Array((W * H + 2 * (W + H)) * 3), nor = new Float32Array(pos.length), colr = new Float32Array(pos.length), forest = new Float32Array(W * H + 2 * (W + H)), uv = new Float32Array((pos.length / 3) * 2);
+    // 坑口の覆いの帯 (細かい格子の所だけ): 2 m の升目で 地形の面を 天板の高さに 張る
+    const patch: { x: number; z: number; fx: number; fz: number; y: number; w: number; nxp: number; nzp: number }[] = [];
+    let patchV = 0;
+    if (step === 1) for (const hp of this.stage.terrain.hoodTops) {
+      const mx = hf.x0 + (i0 + i1) / 2 * hf.step, mz = hf.z0 + (j0 + j1) / 2 * hf.step, half = (i1 - i0) / 2 * hf.step + 40;
+      if (Math.abs(hp.x - mx) > half || Math.abs(hp.z - mz) > half) continue;
+      patch.push({ ...hp, nxp: -hp.fz, nzp: hp.fx });
+      patchV += (Math.ceil(2 * hp.w / 2) + 1) * (7 + 1);
+    }
+    const pos = new Float32Array((W * H + 2 * (W + H) + patchV) * 3), nor = new Float32Array(pos.length), colr = new Float32Array(pos.length), forest = new Float32Array(pos.length / 3), uv = new Float32Array((pos.length / 3) * 2);
     const hAt = (i: number, j: number) => {
       if (step === 1) return hf.h[j * hf.nx + i];
       if (step === LOD1 && i % LOD1 === 0 && j % LOD1 === 0) return this.lodMin[(j / LOD1) * this.nlx + i / LOD1];
@@ -268,6 +277,24 @@ export class TownScene implements Scenery {
       if (step === 1 && cellHole[zs[b] * hf.nx + xs[a]]) continue;
       const k = b * W + a;
       idx.push(k, k + W, k + 1, k + 1, k + W, k + W + 1);
+    }
+    // 坑門の面 (f = -6) から奥 8 m、横は 覆いの幅いっぱい
+    for (const hp of patch) {
+      const nu = Math.ceil(2 * hp.w / 2), nf = 7, f0 = -6, base = v;
+      for (let a = 0; a <= nf; a++) for (let u = 0; u <= nu; u++) {
+        const f = f0 + (a * 14) / nf, o = -hp.w + (u * 2 * hp.w) / nu;
+        const x = hp.x + hp.fx * f + hp.nxp * o, z = hp.z + hp.fz * f + hp.nzp * o;
+        pos[v * 3] = x; pos[v * 3 + 1] = hp.y; pos[v * 3 + 2] = z;
+        nor[v * 3] = 0; nor[v * 3 + 1] = 1; nor[v * 3 + 2] = 0;
+        forest[v] = this.groundColor(Ground.Grass, hp.y, 0, x, z, c);
+        colr[v * 3] = c.r; colr[v * 3 + 1] = c.g; colr[v * 3 + 2] = c.b;
+        uv[v * 2] = x / 7; uv[v * 2 + 1] = z / 7;
+        v++;
+      }
+      for (let a = 0; a < nf; a++) for (let u = 0; u < nu; u++) {
+        const k = base + a * (nu + 1) + u;
+        idx.push(k, k + nu + 1, k + 1, k + 1, k + nu + 1, k + nu + 2, k, k + 1, k + nu + 1, k + 1, k + nu + 2, k + nu + 1);
+      }
     }
     // スカート
     const skirt = step === 1 ? 4 : 10;
