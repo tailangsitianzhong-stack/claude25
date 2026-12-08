@@ -359,7 +359,7 @@ export class Car {
       // TCS (アシスト): いまの旋回に必要な横力を残す範囲まで後輪の駆動を絞り、空転し始めたらさらに絞る
       if (assistE > 0 && kickK === 0 && drive > 0.02) {
         const tcCap = Math.max(0.15 * Dr0, Math.sqrt(Math.max(0, (0.95 * Dr0) ** 2 - Fyr0 * Fyr0)));
-        const cap = (Dr0 + (tcCap - Dr0) * assistE) * lsdCap;
+        const cap = (Dr0 + (tcCap - Dr0) * assistE) * lsdCap * this.spec.TRACTION;
         if (Math.abs(Fdrive) > cap) Fdrive = Math.sign(Fdrive) * cap;
         Fdrive *= 1 - assistE * clamp((Math.abs(kapR) - 0.05) / 0.08, 0, 1);
       }
@@ -371,7 +371,7 @@ export class Car {
     const straightK = clamp(this.relT / 0.05, 0, 1) * (1 - clamp((aB - 0.05) / 0.08, 0, 1)) * (1 - clamp((Math.abs(omega) - 0.08) / 0.1, 0, 1))
       * (reverse || kickK > 0 || hb > 0.05 ? 0 : 1);
     if (straightK > 0 && Fdrive > 0) {
-      Fdrive = Math.min(Fdrive, Dr0 * (1 - 0.06 * straightK));
+      Fdrive = Math.min(Fdrive, Dr0 * this.spec.TRACTION * (1 - 0.06 * straightK));
       Fdrive *= 1 - 0.95 * straightK * clamp((Math.abs(kapR) - 0.08) / 0.1, 0, 1);   // 空転し始めたら 一気に絞って 食い付かせる
     }
     if (kickK > 0 && !reverse) Fdrive = Math.max(Fdrive, Dr0 * (0.6 + 0.25 * kickK));   // キック直後はつながったクラッチで押し続ける
@@ -382,7 +382,8 @@ export class Car {
     const hbMax = hb * Nr * mu * 1.3;                        // サイドブレーキはロックさせられる強さ
     // 駆動側 (+) は LSD の上限 (lsdCap) まで: 内側のタイヤが先に限界へ来て 空転する (全開で旋回の出口)
     const fxCap = Dr0 * lsdCap;
-    const fxR = (s: number) => { const f = combined(alphaR, s / vref, TIRE_B_REAR, Dr0)[0]; return f > fxCap ? fxCap : f; };
+    const TR = this.spec.TRACTION;   // 発進時の駆動グリップの上乗せ (縦方向は横より 食いつく)
+    const fxR = (s: number) => { const f = combined(alphaR, s / vref, TIRE_B_REAR, Dr0)[0]; return f > fxCap ? fxCap * TR : f > 0 ? f * TR : f; };
     {
       const vw = vf + this.rearSlip;                         // 後輪の周速
       const f0 = fxR(this.rearSlip);
@@ -397,7 +398,7 @@ export class Car {
       }
     }
     const [FxR0, FyR0] = combined(alphaR, this.rearSlip / vref, TIRE_B_REAR, Dr0);
-    const FxR = FxR0 > fxCap ? fxCap : FxR0;
+    const FxR = FxR0 > fxCap ? fxCap * TR : FxR0 > 0 ? FxR0 * TR : FxR0;
     const spinK = clamp((this.rearSlip / vref - 0.1) / 0.3, 0, 1) * (Math.abs(vf) > 1 ? 1 : 0);
     this.wheelspin += (spinK - this.wheelspin) * Math.min(1, dt * 8);
 

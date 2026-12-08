@@ -34,7 +34,7 @@ const { chromium } = require('playwright');
   // A. 止まったまま 全車種を 何周も: 資源 (geometries/textures) が 増え続けない・速く切り替わる
   const rounds = []; let cur = 'r33'; let maxDt = 0; const dts = [];
   for (let r = 0; r < 4; r++) {
-    for (const to of ['aventador', 'lfa', 'r33']) {
+    for (const to of ['aventador', 'lfa', 'challenger', 'r33']) {
       const { a, s, sw, dt } = await swap(to);
       dts.push(dt);
       ok(`停止中 ${cur}→${to}`, sw === true && s.id === to && s.marker === 1 && Math.hypot(s.x - a.x, s.z - a.z) < 0.01 && s.v < 0.5, dt);
@@ -45,7 +45,7 @@ const { chromium } = require('playwright');
   
   // B. 走りながら: 位置・向き・速度 (と 横滑り) が引き継がれる
   await p.evaluate(() => window.__game.launch(22)); await p.waitForTimeout(800);
-  for (const to of ['lfa', 'aventador', 'r33']) {
+  for (const to of ['lfa', 'challenger', 'aventador', 'r33']) {
     const { a, s, sw, dt } = await swap(to);
     ok(`走行中 ${cur}→${to}`, sw === true && s.id === to && Math.abs(s.h - a.h) < 0.05 && Math.abs(s.v - a.v) < 6 && s.gear >= 1 && Math.hypot(s.x - a.x, s.z - a.z) < 9, `速度 ${a.v.toFixed(0)}→${s.v.toFixed(0)}km/h gear ${s.gear} (${dt})`);
     cur = to;
@@ -61,7 +61,7 @@ const { chromium } = require('playwright');
     while (!a.ready && Date.now() - t0 < 6000) { await p.waitForTimeout(100); a = await au(); }
     return { st, a, wait: Date.now() - t0 };
   };
-  for (const to of ['lfa', 'aventador', 'r33', 'lfa']) {
+  for (const to of ['lfa', 'challenger', 'aventador', 'r33', 'challenger']) {
     const { st, a, wait } = await menuPick(to);
     ok(`メニューで ${to}`, st === 'menu' && a.ctx && a.id === to && a.setCar === to && a.ready && a.n === a.anchors * 2 && (await snap()).marker === 1,
       `音 ready=${a.ready} ループ ${a.n} 本 レッド ${a.red} (準備待ち ${wait}ms)`);

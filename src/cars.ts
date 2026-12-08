@@ -2,7 +2,7 @@
  * 車ごとの諸元 (CarSpec)。物理 (car.ts) が これを読む。車を足すときは `defineCar` で 1 台ぶん作って CARS に並べる。
  * 名前の大文字は 物理の式と 同じ記号 (式を そのまま読めるように)。エンブレム・ロゴ類は 入れない。
  */
-export type CarId = 'r33' | 'aventador' | 'lfa';
+export type CarId = 'r33' | 'aventador' | 'lfa' | 'challenger';
 
 /** ドライブモード: 変速の速さ・変速点・走行アシスト (トラクション/スタビリティ制御) の強さ */
 export interface DriveMode {
@@ -71,6 +71,7 @@ export interface CarRaw {
   MODES?: DriveMode[];   // ドライブモード (なければ 1 つだけ)
   TRACK?: number;        // トレッド (左右のタイヤの間隔) [m]。省略 = 1.55
   LSD?: number;          // 後輪の LSD (トルクバイアス比)。1 = オープン (内側の空転で駆動を失う) / 大きいほど 内側が浮いても 外側へ駆動を伝える。省略 = 2.5
+  TRACTION?: number;     // 発進・加速時の駆動グリップの上乗せ (縦方向は横より 食いつく)。省略 = 1
   ROLL_FRONT?: number;   // 左右の荷重移動を前軸が受け持つ割合 (大きいほど アンダー寄り)。省略 = 0.58
   sound: SoundSpec;
 }
@@ -79,6 +80,7 @@ export interface CarSpec extends CarRaw {
   TRACK: number;
   LSD: number;
   ROLL_FRONT: number;
+  TRACTION: number;
   WHEELBASE: number;
   FRONT_PEAK: number;
   LOCK_SLIP: number;
@@ -105,6 +107,7 @@ export function defineCar(r: CarRaw): CarSpec {
     TRACK: r.TRACK ?? 1.55,
     LSD: r.LSD ?? 2.5,
     ROLL_FRONT: r.ROLL_FRONT ?? 0.58,
+    TRACTION: r.TRACTION ?? 1,
     WHEELBASE: r.CG_FRONT + r.CG_REAR,
     FRONT_PEAK,
     // フルロックで前輪に許す「ニュートラルステアに必要な舵角」からの上乗せ (スリップ角分)。小さくして、舵の量と横Gをほぼ比例させる
@@ -185,5 +188,33 @@ export const LFA = defineCar({
   sound: { cyl: 10, anchors: [1000, 1700, 2600, 3800, 5200, 6900, 8700], pipeHz: 260, rough: 0.3, drive: 0.7, turbo: false, howl: 0.4 },
 });
 
-export const CARS: CarSpec[] = [R33, AVENTADOR, LFA];
+/**
+ * ダッジ チャレンジャー SRT ヘルキャット (黒)。6.2L スーパーチャージャー付き V8 (707PS/6000rpm・881Nm/4800rpm・レブ 6200rpm)、8速AT (トルクフライト)、
+ * 後輪駆動。車重 約 2.0t (4,430 lb)・前後 約 57:43 (前が重い)・ホイールベース 2.946 m。左ハンドル。
+ * 数値の出どころ: 車重・ホイールベース・出力は TrueCar / auto123 / Fox Business 等のスペック表、8速の変速比 4.71/3.14/2.10/1.67/1.29/1.00/0.84/0.67 (Stellantis 発表)、
+ * 最終減速比 2.62 (標準)。トルク曲線は 最大値 (881Nm@4800・707PS@6000 → 約 840Nm) を通る形にした推定。トレッド・重心高・慣性・タイヤ (275/40R20 → 半径 0.363) は推定
+ * 変速: ATなので 速い。ノーマル/スポーツ/トラック
+ */
+export const CHALLENGER = defineCar({
+  id: 'challenger', name: 'ダッジ チャレンジャー (黒)', blurb: 'スーパーチャージャー V8・後輪駆動・8速AT。(外装・内装は準備中で R33 のまま)',
+  MASS: 2008, CG_FRONT: 1.267, CG_REAR: 1.679, CG_HEIGHT: 0.55, IZ: 3900,
+  WHEEL_R: 0.363, FINAL: 2.62, GEARS: [4.71, 3.14, 2.10, 1.67, 1.29, 1.00, 0.84, 0.67], REVERSE_RATIO: 3.30, EFF: 0.88,
+  IDLE: 700, REDLINE: 6200, SHIFT_UP: 6000, AERO: 0.52, C_RR: 0.015,
+  TIRE_B_FRONT: 11, TIRE_B_REAR: 13, I_ENGINE: 0.35, I_WHEELS: 3.2,
+  HALF_WIDTH: 0.96, HALF_LENGTH: 2.5,
+  VIEW: { chaseDist: 6.4, chaseHeight: 1.7, lookHeight: 0.75, lookAhead: 1.2, chaseFov: 72, cockpitFov: 86 },
+  T_RPM: [700, 1000, 1500, 2000, 3000, 4000, 4800, 5500, 6000, 6200, 6400, 6700],
+  T_NM: [300, 400, 500, 570, 720, 840, 881, 860, 839, 820, 600, 150],
+  TURBO: false, NA_FRAC: 1,
+  GRIP: 1.0, DOWNFORCE: 0, DF_FRONT: 0.5, FRONT_BASE: 0, FRONT_EXTRA: 0,
+  TRACK: 1.6, LSD: 2.5, ROLL_FRONT: 0.6, TRACTION: 1.5,   // 機械式 LSD。広い後輪タイヤ+荷重移動で 発進は 横グリップより食いつく
+  MODES: [
+    { id: 'normal', name: 'ノーマル', shiftUp: 0.18, shiftDown: 0.12, upBase: 2600, upSpan: 3400, assistScale: 1 },
+    { id: 'sport', name: 'スポーツ', shiftUp: 0.1, shiftDown: 0.08, upBase: 3400, upSpan: 2600, assistScale: 0.65 },
+    { id: 'track', name: 'トラック', shiftUp: 0.07, shiftDown: 0.06, upBase: 4200, upSpan: 1800, assistScale: 0.35 },
+  ],
+  sound: { cyl: 8, anchors: [700, 1100, 1700, 2500, 3500, 4600, 6200], pipeHz: 105, rough: 0.9, drive: 1.15, turbo: false, howl: 0.55 },
+});
+
+export const CARS: CarSpec[] = [R33, AVENTADOR, LFA, CHALLENGER];
 export const carById = (id: string): CarSpec => CARS.find((c) => c.id === id) ?? R33;
