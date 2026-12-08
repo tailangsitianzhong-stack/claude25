@@ -222,13 +222,24 @@ export function planLots(layout: TownLayout, net: RoadNetwork, def: MapDef): Lot
   const roadZ = (z: number) => byId.get(`sz${z}`);
   const B = SCALE.building, rnd = mulberry32(2024), lots: Lot[] = [];
   const keep = lotFilter(layout, net, def);
+  const frontage = net.roads.filter((r) => r.type === 'frontage');
 
   for (let a = 0; a < xs.length - 1; a++) for (let b = 0; b < zs.length - 1; b++) {
     const xa = xs[a], xb = xs[a + 1], za = zs[b], zb = zs[b + 1];
     const zone = def.zoneAt(layout, (xa + xb) / 2, (za + zb) / 2);
     const back = zone === 'cbd' || zone === 'mixed' ? B.setbackCbd : B.setbackRes;
     const clr = (r: Road | undefined) => (r ? r.hw + r.sec.sidewalk : 4) + back;
-    const zm = (za + zb) / 2, X0 = xa + clr(roadX(xa, zm)), X1 = xb - clr(roadX(xb, zm)), Z0 = za + clr(roadZ(za)), Z1 = zb - clr(roadZ(zb));
+    const zm = (za + zb) / 2;
+    let X0 = xa + clr(roadX(xa, zm)), X1 = xb - clr(roadX(xb, zm)), Z0 = za + clr(roadZ(za)), Z1 = zb - clr(roadZ(zb));
+    // 側道 (C): 街区の中を 縁に沿って通るなら、その外側 (歩道 + 後退) から
+    for (const f of frontage) {
+      const e = f.hw + f.sec.sidewalk + back, vert = Math.abs(f.x[0] - f.x[f.n - 1]) < 1;
+      const c = vert ? f.x[0] : f.z[0], s0 = vert ? Math.min(f.z[0], f.z[f.n - 1]) : Math.min(f.x[0], f.x[f.n - 1]), s1 = vert ? Math.max(f.z[0], f.z[f.n - 1]) : Math.max(f.x[0], f.x[f.n - 1]);
+      const [lo, hi, p0, p1] = vert ? [xa, xb, za, zb] : [za, zb, xa, xb];
+      if (c <= lo || c >= hi || s1 <= p0 || s0 >= p1) continue;
+      if (vert) { if (c < (xa + xb) / 2) X0 = Math.max(X0, c + e); else X1 = Math.min(X1, c - e); }
+      else if (c < (za + zb) / 2) Z0 = Math.max(Z0, c + e); else Z1 = Math.min(Z1, c - e);
+    }
     if (X1 - X0 < 20 || Z1 - Z0 < 20) continue;
     if (def.planBlock?.({ layout, net, zone, a, b, x0: X0, z0: Z0, x1: X1, z1: Z1, lots, clear: (x0, z0, x1, z1) => keep({ x: x0, z: z0, w: x1 - x0, d: z1 - z0, floors: 0, zone }) })) continue;
     // 奥行き・間口・すき間 (区域ごと)
@@ -374,7 +385,7 @@ export function furnish(layout: TownLayout, net: RoadNetwork, terrain: Terrain, 
   };
   for (const r of net.roads) {
     const sw = r.sec.sidewalk;
-    if (r.type === 'boulevard' || r.type === 'avenue' || r.type === 'arterial' || r.type === 'collector') {
+    if (r.type === 'boulevard' || r.type === 'avenue' || r.type === 'arterial' || r.type === 'collector' || r.type === 'frontage') {
       const sp = SCALE.lamp.spacing;
       for (const side of [-1, 1]) for (let s = side > 0 ? 8 : 8 + sp / 2; s < r.length - 8; s += sp) {
         const p = place(r, s, side * (r.hw + sw - 0.6), SCALE.curb);
@@ -471,11 +482,14 @@ export function furnish(layout: TownLayout, net: RoadNetwork, terrain: Terrain, 
         if (!hit) continue;
         const [X, Z] = hit;
         if (Math.abs(levelAt(d, X, Z) - levelAt(o, X, Z)) > LEVEL_SEP) continue;
+        // 側道の端 (本線の交差点と 一つにまとめた交差点): 側道から来る向きの 信号・横断歩道・停止線だけ (交わる道路の分は 格子の交差点のもの)
+        const endHit = d.type === 'frontage' && (Math.hypot(X - d.x[0], Z - d.z[0]) < 3 || Math.hypot(X - d.x[d.n - 1], Z - d.z[d.n - 1]) < 3);
         const tan = (r: Road) => { let k = 0, b = Infinity; for (let q = 0; q < r.n - 1; q++) { const e = (r.x[q] - X) ** 2 + (r.z[q] - Z) ** 2; if (e < b) { b = e; k = q; } } return { k, tx: r.tx[k], tz: r.tz[k] }; };
         const sOn = (r: Road) => { let b = Infinity, sv = 0; for (let q = 0; q < r.n; q++) { const e = (r.x[q] - X) ** 2 + (r.z[q] - Z) ** 2; if (e < b) { b = e; sv = r.s[q]; } } return sv; };
         const plan = def.signalPlan?.(X, Z) ?? 0;
         paintY = levelAt(d, X, Z);
         for (const [own, cross] of [[d, o], [o, d]] as const) {
+          if (endHit && own !== d) continue;
           const t = tan(own), c = tan(cross), sin = Math.max(0.3, Math.abs(t.tx * c.tz - t.tz * c.tx)), cos = Math.abs(t.tx * c.tx + t.tz * c.tz);
           // 信号の向き: 東西に近い方が 0 (交通の signalAxis と同じ決め方)
           const axis: 0 | 1 = Math.abs(t.tx) > Math.abs(c.tx) ? 0 : Math.abs(t.tx) < Math.abs(c.tx) ? 1 : (Math.abs(t.tx) > 0.7 ? 0 : 1);
@@ -485,7 +499,8 @@ export function furnish(layout: TownLayout, net: RoadNetwork, terrain: Terrain, 
             const tx = t.tx * dir, tz = t.tz * dir, lx = tz, lz = -tx;
             // 交わる道路の 歩道の外の線まで (斜めなら 自分の幅のぶん さらに先まで)
             const dc = (cross.hw + cross.sec.sidewalk) / sin + own.hw * cos / sin;
-            if (so + dir * (dc + 2) >= 0 && so + dir * (dc + 2) <= own.length) {
+            // 側道の端は 道路が続かないが、交わる道路の 向こう側の歩道に立てる
+            if (endHit || (so + dir * (dc + 2) >= 0 && so + dir * (dc + 2) <= own.length)) {
               const side = own.hw + Math.max(0.8, own.sec.sidewalk - 0.8);
               const px = X + tx * (dc - 1.2) + lx * side, pz = Z + tz * (dc - 1.2) + lz * side;
               const rh = net.query(px - lx * (side - own.hw + 1), pz - lz * (side - own.hw + 1), 0.5, levelAt(own, X, Z));      // 高架の下でも 自分の道路の高さ

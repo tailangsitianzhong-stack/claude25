@@ -1649,6 +1649,42 @@ const cityMs = Date.now() - tCity;
     `${T.agents.length} 台、${need.map((k) => `${k} ${onType.get(k) ?? 0}`).join('・')}、交差点に入った ${T.stats.entered} 回、赤信号の無視 ${T.stats.redRun}`);
 }
 
+// ---- 側道 (C): アンダーパス・跨道橋の両側の 地上の道路。本線の交差点と 一つの信号交差点、途中で交わる大通りも 信号。建物は 側道に面し、車が走る ----
+{
+  const C = city, FR = C.net.roads.filter((r) => r.type === 'frontage'), hfm = C.terrain.hf;
+  let widthOk = true, grade = 0, lift = 0;
+  for (const r of FR) {
+    if (Math.abs(2 * (r.hw + r.sec.sidewalk) - 12) > 0.01 || r.struct.some((v) => v !== 0)) widthOk = false;
+    for (let i = 0; i < r.n; i++) lift = Math.max(lift, Math.abs(r.h[i] - C.terrain.shaped.sample(r.x[i], r.z[i])));
+    for (let i = 1; i < r.n; i++) grade = Math.max(grade, Math.abs(r.h[i] - r.h[i - 1]) / Math.max(0.1, r.s[i] - r.s[i - 1]) * 100);
+  }
+  const nodes = C.traffic.g.nodes.filter((n) => n.approaches.some((a) => a.road.type === 'frontage'));
+  const merged = nodes.filter((n) => n.approaches.some((a) => a.road.type !== 'frontage' && Math.abs(Math.hypot(n.x, n.z)) >= 0) && new Set(n.approaches.map((a) => a.road.id)).size >= 4).length;
+  const unsig = nodes.filter((n) => !n.signal).length;
+  // 沿道の建物が 側道に面する: 側道ごとに 外の歩道の縁から 10 m 以内に 建物がある (側道の横に 並ぶ)
+  let facing = 0;
+  for (const r of FR) {
+    const vert = Math.abs(r.x[0] - r.x[r.n - 1]) < 1, c = vert ? r.x[0] : r.z[0], e = r.hw + r.sec.sidewalk;
+    const s0 = vert ? Math.min(r.z[0], r.z[r.n - 1]) : Math.min(r.x[0], r.x[r.n - 1]), s1 = vert ? Math.max(r.z[0], r.z[r.n - 1]) : Math.max(r.x[0], r.x[r.n - 1]);
+    const near = C.town.buildings.some((b) => {
+      const [a0, a1, p0, p1] = vert ? [b.x0, b.x1, b.z0, b.z1] : [b.z0, b.z1, b.x0, b.x1];
+      if (p1 < s0 || p0 > s1) return false;
+      const gap = a0 > c ? a0 - c - e : c - a1 - e;
+      return gap > 0 && gap < 10;
+    });
+    if (near) facing++;
+  }
+  // 交通: アンダーパスの近くで 1 分。側道を 車が走り、赤信号の無視なし
+  const T = C.traffic, red0 = T.stats.redRun; T.maxAgents = 160;
+  const pl = { x: 0, z: -360, y: 100, vx: 0, vz: 0, heading: 0 };
+  let onFr = 0;
+  for (let k = 0; k < 1200; k++) { T.update(0.05, 5000 + k * 0.05, pl, () => false); if (k % 100 === 99) onFr += T.agents.filter((a) => a.road.type === 'frontage').length; }
+  void hfm;
+  check('側道 (C): 中央通りの アンダーパスと 南大通りの 跨道橋の 両側に 地上の側道 (全幅 12 m)。端は 本線の交差点と 一つの信号交差点、途中で交わる大通りも 信号。沿道の建物は 側道に面し、車が走り、赤信号を無視しない',
+    FR.length === 4 && widthOk && lift < 0.5 && grade < 3 && nodes.length === 8 && merged === 4 && unsig === 0 && facing === 4 && onFr > 0 && T.stats.redRun === red0,
+    `側道 ${FR.length} 本 (幅 ${widthOk ? '12 m' : '違う'}・地形からの高さ 最大 ${lift.toFixed(2)} m・勾配 最大 ${grade.toFixed(1)} %)、交差点 ${nodes.length} (本線とまとめた ${merged}・信号なし ${unsig})、建物が面する側道 ${facing}/4、側道を走った車 (延べ) ${onFr}、赤信号の無視 ${T.stats.redRun - red0}`);
+}
+
 driveAll(city, '瑞都: ');
 
 // ---- C4: 瑞都の超高層と街区 ----

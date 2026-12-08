@@ -77,7 +77,7 @@ export const ENABLED_KINDS = CAR_SPECS.map((_, i) => i);
 function mixClass(t: string): keyof CarSpec['mix'] {
   if (t === 'expressway' || t === 'link' || t === 'ramp') return 'exp';
   if (t === 'farm' || t === 'rural') return 'farm';
-  if (t === 'boulevard' || t === 'avenue' || t === 'arterial' || t === 'collector') return 'town';
+  if (t === 'boulevard' || t === 'avenue' || t === 'arterial' || t === 'collector' || t === 'frontage') return 'town';
   if (t === 'local') return 'local';
   return 'rural';
 }
@@ -128,7 +128,7 @@ export function agentBoxes(a: Agent, cb: (x: number, z: number, heading: number,
 export interface PlayerState { x: number; z: number; y: number; vx: number; vz: number; heading: number }
 
 const ROAD_V: Record<string, number> = { expressway: 92, boulevard: 55, avenue: 50, arterial: 45, collector: 40, local: 30, coast: 55, touge: 40, 'touge-wide': 50, link: 55, ramp: 50, rural: 42, farm: 25 };
-const ROAD_W: Record<string, number> = { expressway: 2, boulevard: 4, avenue: 3, arterial: 2.6, collector: 2, local: 1.1, coast: 1.2, touge: 0.25, 'touge-wide': 0.4, link: 0.8, ramp: 0.4, rural: 0.5, farm: 0.15 };
+const ROAD_W: Record<string, number> = { expressway: 2, boulevard: 4, avenue: 3, arterial: 2.6, collector: 2, frontage: 1.4, local: 1.1, coast: 1.2, touge: 0.25, 'touge-wide': 0.4, link: 0.8, ramp: 0.4, rural: 0.5, farm: 0.15 };
 
 const LAT_G = 0.25 * 9.81;        // カーブで許す横加速度
 const LOOK_FAN = 35;
@@ -231,15 +231,16 @@ export class TrafficGraph {
         pts.push({ x: ax + ux * t, z: az + uz * t, y: hr, touches: [{ road: r, s: sOf(r, i, t) }, { road: o, s: sOf(o, k, u) }] });
       });
     }
-    // 3) 15 m 以内をまとめる
+    // 3) 15 m 以内をまとめる。側道 (C) が 関わる点は 36 m まで (本線の交差点と 一つの大きな交差点にする)
     const used = new Uint8Array(pts.length);
+    const fr = pts.map((p) => p.touches.some((t) => t.road.type === 'frontage'));
     for (let a = 0; a < pts.length; a++) {
       if (used[a]) continue;
       const group = [a]; used[a] = 1;
       for (let q = 0; q < group.length; q++) for (let b = 0; b < pts.length; b++) {
         if (used[b]) continue;
         const P = pts[group[q]], Q = pts[b];
-        if (Math.hypot(P.x - Q.x, P.z - Q.z) < 15 && Math.abs(P.y - Q.y) < LEVEL_SEP) { used[b] = 1; group.push(b); }
+        if (Math.hypot(P.x - Q.x, P.z - Q.z) < (fr[group[q]] || fr[b] ? 36 : 15) && Math.abs(P.y - Q.y) < LEVEL_SEP) { used[b] = 1; group.push(b); }
       }
       const touch = new Map<Road, number[]>();
       let x = 0, z = 0, y = 0;
@@ -326,8 +327,8 @@ export class TrafficGraph {
       if ((ax[0] > 0.7) === (ax[1] > 0.7)) for (const a of node.approaches) a.axis = Math.abs(pointAt(a.road, a.s, 0).tx) === Math.max(...ax) ? 0 : 1;
     }
     node.parallel = [...node.moves.values()].every((l) => l.every((m) => m.through || m.kind !== 'normal'));
-    // 交わる道路がある交差点では、道路の続きも普通の直進 (信号・一時停止に従う)
-    if (!node.parallel) for (const l of node.moves.values()) for (const m of l) if (m.kind === 'cont') m.kind = 'normal';
+    // 交わる道路がある交差点では、道路の続きも普通の直進 (信号・一時停止に従う)。信号の交差点では 平行な側道へ分かれる動きも 信号に従う
+    if (!node.parallel) for (const l of node.moves.values()) for (const m of l) if (m.kind === 'cont' || (node.signal && m.kind === 'diverge')) m.kind = 'normal';
     if (node.approaches.length) this.nodes.push(node);
   }
 }
@@ -464,17 +465,18 @@ export class TrafficSim {
     if (Math.abs(q.y - p.y) < 30 && visible(q.x, q.y + 1, q.z) && d < 380) return;
     // 交差点の中や近くの車のそばには置かない
     for (const n of this.g.nodes) if (Math.hypot(n.x - q.x, n.z - q.z) < n.r + 8 && Math.abs(n.y - q.y) < LEVEL_SEP) return;
-    for (const ap of this.g.approachesAhead(r, dir)) if ((s - ap.stopS) * dir > -10 && (s - ap.s) * dir < 10) return;
+    // 停止線の手前は 止まれる距離 (出る速さから 3 m/s² で) + 10 m より近くに置かない (赤で止まれず 進入しないように)
+    const vf = spec.vf * (0.93 + this.rnd() * 0.14), v0 = roadV(r) * vf, vS = Math.min(v0, this.g.vmax.get(r)![q.i]) * 0.85;
+    for (const ap of this.g.approachesAhead(r, dir)) if ((s - ap.stopS) * dir > -(10 + vS * vS / 6) && (s - ap.s) * dir < 10) return;
     for (const g of this.crossByRoad.get(r) ?? []) if (Math.abs(s - g.lc.roadS) < 40) return;
     for (const o of this.agents) {
       if (Math.abs(o.y - q.y) > LEVEL_SEP) continue;
       if (Math.hypot(o.x - q.x, o.z - q.z) < 30 + (spec.trailer ? 14 : 0) || (o.art && Math.hypot(o.art.x - q.x, o.art.z - q.z) < 26)) return;
     }
-    const vf = spec.vf * (0.93 + this.rnd() * 0.14), v0 = roadV(r) * vf;
     const color = pickW(spec.paints, (p) => p[1], this.rnd())[0];
     const a: Agent = {
       id: this.nextId++, kind, color, odo: 0,
-      road: r, dir, lane, s, v: Math.min(v0, this.g.vmax.get(r)![q.i]) * 0.85, off, i: q.i,
+      road: r, dir, lane, s, v: vS, off, i: q.i,
       turn: null, through: null, next: null, stopped: false, v0, vf, accel: 0, brake: 0, crashT: 0, stuckT: 0, laneT: this.rnd() * 4,
       x: q.x, y: q.y, z: q.z, heading: 0, pitch: 0, roll: 0, dead: false, slip: 0, curb: null, art: null,
     };

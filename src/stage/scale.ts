@@ -33,7 +33,7 @@ export const SCALE = {
   bridge: { deck: 1.0, parapet: 1.0 },
 } as const;
 
-export type RoadType = 'ramp' | 'expressway' | 'boulevard' | 'avenue' | 'arterial' | 'collector' | 'local' | 'coast' | 'touge' | 'touge-wide' | 'link' | 'railway' | 'rural' | 'farm';
+export type RoadType = 'ramp' | 'expressway' | 'boulevard' | 'avenue' | 'arterial' | 'collector' | 'frontage' | 'local' | 'coast' | 'touge' | 'touge-wide' | 'link' | 'railway' | 'rural' | 'farm';
 
 /** 道路の断面と設計の限度 */
 export interface Section {
@@ -81,6 +81,8 @@ export const SECTIONS: Record<RoadType, Section> = {
   link: { name: '連絡道', lanesPerSide: 1, laneWidth: 3.25, median: 0, innerShoulder: 0, outerShoulder: 1.25, sidewalk: 0, centerLine: 'white', laneLine: 'none', edgeLine: true, rails: 'dropoff', designSpeed: 60, minRadius: 60, maxGrade: 8, maxBank: 0.05, rank: 5 },
   arterial: { name: '幹線街路', lanesPerSide: 2, laneWidth: 3.25, median: 0, innerShoulder: 0, outerShoulder: 3.5, sidewalk: 3.5, centerLine: 'yellow', laneLine: 'general', edgeLine: true, rails: 'none', designSpeed: 50, minRadius: 0, maxGrade: 8, maxBank: 0, rank: 4 },
   collector: { name: '補助幹線', lanesPerSide: 1, laneWidth: 3.25, median: 0, innerShoulder: 0, outerShoulder: 2.75, sidewalk: 2.5, centerLine: 'white', laneLine: 'none', edgeLine: true, rails: 'none', designSpeed: 40, minRadius: 0, maxGrade: 10, maxBank: 0, rank: 3 },
+  /** 側道 (立体交差の両側の 地上の道路): 片側 1 車線 3.0 m + 路肩 0.5 m、歩道 2.5 m。全幅 12 m。沿道の建物は ここに面する */
+  frontage: { name: '側道', lanesPerSide: 1, laneWidth: 3.0, median: 0, innerShoulder: 0, outerShoulder: 0.5, sidewalk: 2.5, centerLine: 'white', laneLine: 'none', edgeLine: true, rails: 'none', designSpeed: 40, minRadius: 0, maxGrade: 10, maxBank: 0, rank: 3 },
   local: { name: '街の道路', lanesPerSide: 1, laneWidth: 3.0, median: 0, innerShoulder: 0, outerShoulder: 0.5, sidewalk: 0, centerLine: 'none', laneLine: 'none', edgeLine: true, rails: 'none', designSpeed: 30, minRadius: 0, maxGrade: 10, maxBank: 0, rank: 2 },
   /** 田舎道 (F2): 6 m (車線 2.75 m × 2 + 路肩 0.25 m)、白の破線の中央線、歩道なし */
   rural: { name: '田舎道', lanesPerSide: 1, laneWidth: 2.75, median: 0, innerShoulder: 0, outerShoulder: 0.25, sidewalk: 0, centerLine: 'white', laneLine: 'none', edgeLine: true, rails: 'dropoff', designSpeed: 40, minRadius: 30, maxGrade: 8, maxBank: 0.03, rank: 3 },

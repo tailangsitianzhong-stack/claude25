@@ -38,11 +38,11 @@ export class RetainingScene {
           if (a.over || b.over) {
             // 上を 橋・街の道路が渡る所: 帯は 平らに (床版・舗装の下に隠れる高さ)。抜いた格子を ふさぐ
             const ya = Math.min(a.top, a.yOut) - 0.05, yb = Math.min(b.top, b.yOut) - 0.05;
-            quad(at(k, RET.thick, ya), at(k + 1, RET.thick, yb), at(k + 1, RET.band, yb), at(k, RET.band, ya), C_BAND);
+            quad(at(k, RET.thick, ya), at(k + 1, RET.thick, yb), at(k + 1, b.band, yb), at(k, a.band, ya), C_BAND);
           } else {
             quad(at(k, RET.thick, a.top + 0.02), at(k + 1, RET.thick, b.top + 0.02),
-              at(k + 1, RET.band, hf.meshSample(at(k + 1, RET.band, 0)[0], at(k + 1, RET.band, 0)[2]) + 0.06),
-              at(k, RET.band, hf.meshSample(at(k, RET.band, 0)[0], at(k, RET.band, 0)[2]) + 0.06), C_BAND);
+              at(k + 1, b.band, hf.meshSample(at(k + 1, b.band, 0)[0], at(k + 1, b.band, 0)[2]) + 0.06),
+              at(k, a.band, hf.meshSample(at(k, a.band, 0)[0], at(k, a.band, 0)[2]) + 0.06), C_BAND);
             // 転落防止柵: 横の桟 2 本 (両面)
             const o = RET.thick * 0.5;
             for (const [y0, y1] of [[0.5, 0.58], [RET.rail - 0.08, RET.rail]]) quad(at(k, o, a.top + y0), at(k + 1, o, b.top + y0), at(k + 1, o, b.top + y1), at(k, o, a.top + y1), C_RAIL);
@@ -62,8 +62,8 @@ export class RetainingScene {
           quad(at(k, -RET.thick, a.yIn - 0.1), at(k + 1, -RET.thick, b.yIn - 0.1), at(k + 1, -RET.thick, hB), at(k, -RET.thick, hA), C_FACE);
           quad(at(k, -RET.thick, hA), at(k + 1, -RET.thick, hB), at(k + 1, 0, hB), at(k, 0, hA), C_CAP);
           quad(at(k, 0, a.yOut + 0.06), at(k + 1, 0, b.yOut + 0.06),
-            at(k + 1, RET.band, hf.meshSample(at(k + 1, RET.band, 0)[0], at(k + 1, RET.band, 0)[2]) + 0.06),
-            at(k, RET.band, hf.meshSample(at(k, RET.band, 0)[0], at(k, RET.band, 0)[2]) + 0.06), C_BAND);
+            at(k + 1, b.band, hf.meshSample(at(k + 1, b.band, 0)[0], at(k + 1, b.band, 0)[2]) + 0.06),
+            at(k, a.band, hf.meshSample(at(k, a.band, 0)[0], at(k, a.band, 0)[2]) + 0.06), C_BAND);
         }
         // 道路側の帯 (側溝。歩道の下から 壁まで)
         const gIn = cut ? 0 : -RET.thick;

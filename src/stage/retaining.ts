@@ -40,6 +40,8 @@ export interface RetPoint {
   top: number;
   /** 上を 橋か 街の道路が渡る (柵・天端の帯を置かない) */
   over: boolean;
+  /** 外の帯の幅 (壁に沿う側道があれば その歩道の下まで) */
+  band: number;
 }
 export interface RetWall {
   road: Road;
@@ -72,7 +74,7 @@ export function planWalls(net: RoadNetwork, base: Heightfield, zone: { x0: numbe
         for (let k = Math.max(0, i - 3); k <= Math.min(r.n - 1, i + 3); k++) if (r.struct[k]) near = true;
         if (near || x < zone.x0 || x > zone.x1 || z < zone.z0 || z > zone.z1) { pts.push(null); continue; }
         const yIn = r.surfaceH(s, t, side * r.hw);
-        let yOut = base.sample(x + nx * RET.band, z + nz * RET.band), top = Infinity, open = false, over = false;
+        let yOut = base.sample(x + nx * RET.band, z + nz * RET.band), top = Infinity, open = false, over = false, band: number = RET.band;
         if (Math.abs(yOut - yIn) < RET.minDiff) { pts.push(null); continue; }     // 先に 高さの差だけで ふるう (速さ)
         // 他の道路: 同じ高さで接する → 開口、橋が上 → 床版の下まで、街の道路が上を通る → その高さ
         for (const [qx, qz] of [[x, z], [x + nx * 2, z + nz * 2]]) {
@@ -82,12 +84,17 @@ export function planWalls(net: RoadNetwork, base: Heightfield, zone: { x0: numbe
             if (o.struct[k] === 1 && o.struct[Math.min(k + 1, o.n - 1)] === 1) return;
             if (o.struct[k] === 2 && o.struct[Math.min(k + 1, o.n - 1)] === 2) { top = Math.min(top, oh - RET.deck); over = true; return; }
             if (o.type === 'railway') { over = true; yOut = Math.max(yOut, oh); return; }
+            // 壁に沿って並ぶ道路 (側道): 外の高さは その路面。柵は残し、帯は その歩道の下まで
+            if (Math.abs(o.tx[k] * r.tx[i] + o.tz[k] * r.tz[i]) > 0.9 && Math.abs(oh - yIn) >= 1.5) {
+              const dP = qx === x ? d : d + 2;          // 壁の線から その中心線まで
+              yOut = oh; band = Math.min(band, Math.max(RET.thick + 0.3, dP - o.hw - 0.3)); return;
+            }
             if (Math.abs(oh - yIn) < 1.5) open = true;
             else { over = true; yOut = oh; }
           });
         }
         if (open || Math.abs(yOut - yIn) < RET.minDiff) { pts.push(null); continue; }
-        pts.push({ x, z, yIn, yOut, top: Math.min(top, Math.max(yIn, yOut)), over });
+        pts.push({ x, z, yIn, yOut, top: Math.min(top, Math.max(yIn, yOut)), over, band });
       }
       // 2 点以下の 切れ目は つなぐ (開口は つながない)、3 点未満の 壁は 置かない
       for (let i = 1; i < r.n - 1; i++) if (!pts[i] && pts[i - 1] && (pts[i + 1] || (i + 2 < r.n && pts[i + 2]))) {
@@ -99,7 +106,7 @@ export function planWalls(net: RoadNetwork, base: Heightfield, zone: { x0: numbe
         if (paved) continue;
         const yIn = r.surfaceH(Math.min(i, r.n - 2), 0, side * r.hw), f = 0.5;
         const yOut = a.yOut + (b.yOut - a.yOut) * f;
-        pts[i] = { x, z, yIn, yOut, top: Math.min(a.top, b.top, Math.max(yIn, yOut)), over: a.over || b.over };
+        pts[i] = { x, z, yIn, yOut, top: Math.min(a.top, b.top, Math.max(yIn, yOut)), over: a.over || b.over, band: Math.min(a.band, b.band) };
       }
       let i = 0;
       while (i < r.n) {

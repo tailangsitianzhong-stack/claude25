@@ -75,6 +75,8 @@ const RING = { X: 990, Z: 810, R: 460 };
 const EXP_Z = 1330;
 /** 跨道橋 (大幹線 z = 360 が 中央通り x = 0 を越える) と アンダーパス (中央通りが 大幹線 z = −360 の下をくぐる) */
 const OVER = { z: 360, h: 7.2, a: 162, b: 32 };
+/** 側道の中心線: 本線 (大幹線) の中心から */
+export const FRONT_OFF = 30.6;
 const UNDER = { z: -360, h: -6.8, a: 162, b: 32 };
 /** スクランブル交差点 */
 const SCRAMBLE: P2[] = [[0, 0], [-360, -180]];
@@ -202,6 +204,12 @@ export function buildCityLayout(): TownLayout {
     const r = line(`sz${z}`, ewName(z), type, [GRID.x0, z], [GRID.x1, z], lift);
     if (z === UNDER.z) r.struct = new Uint8Array(r.pts.length).map((_, i) => (Math.abs(r.pts[i][0]) <= 26 ? 2 : 0));
   }
+  // ---- 側道 (C): アンダーパス (中央通り) と 跨道橋 (南大通り) の 両側の 地上の道路。格子の交差点から 交差点まで ----
+  // 中心線は 本線の中心から FRONT_OFF (擁壁の線 23.8 m + 壁の厚さ・すき間 0.75 m + 側道の歩道 2.5 m + 半幅 3.5 m)
+  for (const sd of [-1, 1]) {
+    line(sd < 0 ? 'fr-uw' : 'fr-ue', '中央通り 側道', 'frontage', [sd * FRONT_OFF, UNDER.z - GRID.cell], [sd * FRONT_OFF, UNDER.z + GRID.cell]);
+    line(sd < 0 ? 'fr-on' : 'fr-os', '南大通り 側道', 'frontage', [-GRID.cell, OVER.z + sd * FRONT_OFF], [GRID.cell, OVER.z + sd * FRONT_OFF]);
+  }
 
   // ---- 斜めの大通り (北東の海岸通り → 南西)。格子とは 街区の中ほどで交わる ----
   {
@@ -296,7 +304,7 @@ export const CITY_DEF: MapDef = {
   farm: () => emptyFarm(),
   signalized: citySignalized,
   signalPlan: (x, z) => (SCRAMBLE.some(([sx, sz]) => Math.hypot(x - sx, z - sz) < 25) ? 2 : 0),
-  freeSignals: ['diag'],
+  freeSignals: ['diag', 'fr-uw', 'fr-ue', 'fr-on', 'fr-os'],
   gates: (st) => {
     // 東の端のトンネル 3 本 → 潮見の西の端 (高速・西峠の旧道・岬トンネル)
     const road = (id: string) => st.net.roads.find((r) => r.id === id);
