@@ -273,6 +273,36 @@ for (const spec of CARS) for (const assist of [1, 0.45, 0]) {
   check('ロック中は曲がれない (アンダーステア)', xLock < xAbs * 0.9, `1.2 秒で 横 ABS ${xAbs.toFixed(2)}m / ロック ${xLock.toFixed(2)}m`);
 }
 
+// ---- 4輪: 左右の荷重移動と LSD ----
+for (const spec of CARS) {
+  // 80km/h の定常旋回 (右): 外側 (左輪) が重く・内側が軽い。前軸の方が大きく移る。直進では左右均等
+  const c0 = new Car(spec); c0.assist = 1; c0.reset(0, 0, 0); c0.vz = -80 / 3.6; c0.gear = 3;
+  for (let t = 0; t < 1; t += DT) c0.update(DT, { ...none, throttle: 0.2 }, ROAD);
+  const [sl, sr] = [c0.wheelLoad[0], c0.wheelLoad[1]];
+  const c = new Car(spec); c.assist = 1; c.reset(0, 0, 0); c.vz = -80 / 3.6; c.gear = 3;
+  for (let t = 0; t < 3; t += DT) c.update(DT, { ...none, throttle: 0.3, steer: 0.5 }, ROAD);
+  const [fl, fr, rl, rr] = c.wheelLoad;
+  check(`4輪の荷重 ${spec.id}: 直進は左右均等・旋回で外側が重く内側が軽い`, Math.abs(sl - sr) < 0.02 && fl > fr * 1.5 && rl > rr * 1.2 && fr >= 0 && rr >= 0 && fl < 2.2,
+    `直進 ${sl.toFixed(2)}/${sr.toFixed(2)}、旋回 前 ${fl.toFixed(2)}/${fr.toFixed(2)}・後 ${rl.toFixed(2)}/${rr.toFixed(2)} (${(Math.abs(c.latAcc) / 9.81).toFixed(2)}G)`);
+  check(`4輪の荷重 ${spec.id}: 前軸の方が大きく移る (弱アンダー)`, (fl - fr) / (fl + fr) > (rl - rr) / (rl + rr), `前 ${((fl - fr) / (fl + fr)).toFixed(2)} > 後 ${((rl - rr) / (rl + rr)).toFixed(2)}`);
+}
+{
+  // LSD: 旋回しながら全開 (アシストなし)。オープン (LSD 1) だと 内側のタイヤが先に空転して加速が落ちる / 後輪が出る
+  const exitGain = (spec: (typeof CARS)[number], lsd: number, v: number) => {
+    const c = new Car({ ...spec, LSD: lsd }); c.assist = 0; c.reset(0, 0, 0); c.vz = -v / 3.6; c.gear = 2;
+    for (let t = 0; t < 3; t += DT) c.update(DT, { ...none, throttle: 0.3, steer: 0.6 }, ROAD);
+    const v0 = kmh(c); let spin = 0;
+    for (let t = 0; t < 2; t += DT) { c.update(DT, { ...none, throttle: 1, steer: 0.6 }, ROAD); spin = Math.max(spin, c.wheelspin); }
+    return { gain: kmh(c) - v0, spin, ok: finite(c) };
+  };
+  const lfa = CARS[2];
+  const open = exitGain(lfa, 1, 60), lsd = exitGain(lfa, lfa.LSD, 60);
+  check('LSD: 旋回の出口で全開 (LFA 60km/h) — LSD ありの方が 加速し 空転が少ない', lsd.gain > open.gain + 3 && lsd.spin < open.spin && open.ok && lsd.ok,
+    `2 秒で LSD +${lsd.gain.toFixed(0)}km/h (空転 ${lsd.spin.toFixed(2)}) / オープン +${open.gain.toFixed(0)}km/h (空転 ${open.spin.toFixed(2)})`);
+  const bad = CARS.filter((sp) => { const a = exitGain(sp, 1, 90), b = exitGain(sp, sp.LSD, 90); return !(b.gain >= a.gain - 1 && b.ok && a.ok); });
+  check('LSD: どの車も LSD ありがオープンより悪くならない (90km/h 旋回出口)', bad.length === 0, bad.length ? bad.map((x) => x.id).join(',') : '全車 OK');
+}
+
 // ---- コースを自動操縦で2周 ----
 for (const [carSpec, assist] of [[CARS[0], 1], [CARS[0], 0.45], [CARS[0], 0], [CARS[1], 1], [CARS[1], 0.45], [CARS[2], 1], [CARS[2], 0.45]] as const) {
   const tr = new Track(); const c = new Car(carSpec); c.assist = assist;

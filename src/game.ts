@@ -324,6 +324,9 @@ function showMsg(text: string, ms = 1200, warn = false, small = false) {
 
 // ---------- menu ----------
 /** 温度のバー (0..1 を 8 つの目盛りで) */
+/** 4輪の荷重: 静止時 = 1。外側が重く (赤寄り)、内側が軽く (青寄り)、浮くと空 */
+function loadCell(v: number) { const n = Math.max(0, Math.min(1, v / 2)); const h = 215 - 215 * n; return `<i style="background:hsl(${h.toFixed(0)},70%,${v < 0.08 ? 15 : 50}%)"></i>`; }
+function wheelsHtml(w: number[]) { return `<span class="whl">${loadCell(w[0])}${loadCell(w[1])}<br>${loadCell(w[2])}${loadCell(w[3])}</span>`; }
 function tempBar(v: number) { const n = Math.max(0, Math.min(8, Math.round(v * 8))); return '▮'.repeat(n) + '▯'.repeat(8 - n); }
 function applySteerUI() { document.body.classList.toggle('steer-btn', settings.steerUI === 'button'); }
 applySteerUI();
@@ -672,7 +675,7 @@ function frame(now: number) {
   if (hudT > 0.1) {
     hudT = 0;
     $('speed').textContent = `${car.gear === -1 ? 'R' : car.gear === 0 ? 'N' : car.gear}  ${Math.round(Math.abs(car.speed) * 3.6)} km/h`;
-    $('temps').innerHTML = `<span class="${car.tireTemp < 0.6 ? 'cold' : car.tireTemp > 1.3 ? 'hot' : ''}">TIRE ${tempBar(car.tireTemp / 1.6)}</span> <span class="${car.brakeTemp > 0.7 ? 'hot' : ''}">BRAKE ${tempBar(car.brakeTemp / 1.6)}</span>${car.brakeLock > 0.3 ? ' <span class="hot">LOCK</span>' : ''}`;
+    $('temps').innerHTML = `<span class="${car.tireTemp < 0.6 ? 'cold' : car.tireTemp > 1.3 ? 'hot' : ''}">TIRE ${tempBar(car.tireTemp / 1.6)}</span> <span class="${car.brakeTemp > 0.7 ? 'hot' : ''}">BRAKE ${tempBar(car.brakeTemp / 1.6)}</span>${car.brakeLock > 0.3 ? ' <span class="hot">LOCK</span>' : ''} ${wheelsHtml(car.wheelLoad)}`;
     if (touge) {
       const st = touge.state === 'done' ? 'GOAL' : touge.state === 'dnf' ? 'DNF' : `${Math.max(0, Math.min(100, (touge.progress / touge.course.length) * 100)).toFixed(0)}%`;
       $('lapinfo').innerHTML = `${touge.course.name} ・ ${st}<div class="big">${fmt(touge.time)}</div>BEST ${fmt(touge.best)}`;

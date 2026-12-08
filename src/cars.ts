@@ -69,10 +69,16 @@ export interface CarRaw {
   FRONT_BASE: number;    // 4WD の前への配分 (ふだん)
   FRONT_EXTRA: number;   // 後輪が滑りそうなとき 前へ上乗せする最大の割合
   MODES?: DriveMode[];   // ドライブモード (なければ 1 つだけ)
+  TRACK?: number;        // トレッド (左右のタイヤの間隔) [m]。省略 = 1.55
+  LSD?: number;          // 後輪の LSD (トルクバイアス比)。1 = オープン (内側の空転で駆動を失う) / 大きいほど 内側が浮いても 外側へ駆動を伝える。省略 = 2.5
+  ROLL_FRONT?: number;   // 左右の荷重移動を前軸が受け持つ割合 (大きいほど アンダー寄り)。省略 = 0.58
   sound: SoundSpec;
 }
 
 export interface CarSpec extends CarRaw {
+  TRACK: number;
+  LSD: number;
+  ROLL_FRONT: number;
   WHEELBASE: number;
   FRONT_PEAK: number;
   LOCK_SLIP: number;
@@ -96,6 +102,9 @@ export function defineCar(r: CarRaw): CarSpec {
   const FRONT_PEAK = Math.tan(Math.PI / (2 * TIRE_C)) / r.TIRE_B_FRONT;
   return {
     ...r,
+    TRACK: r.TRACK ?? 1.55,
+    LSD: r.LSD ?? 2.5,
+    ROLL_FRONT: r.ROLL_FRONT ?? 0.58,
     WHEELBASE: r.CG_FRONT + r.CG_REAR,
     FRONT_PEAK,
     // フルロックで前輪に許す「ニュートラルステアに必要な舵角」からの上乗せ (スリップ角分)。小さくして、舵の量と横Gをほぼ比例させる
@@ -119,6 +128,7 @@ export const R33 = defineCar({
   T_NM: [80, 100, 130, 210, 290, 345, 368, 355, 340, 320, 289, 245, 200, 100],
   TURBO: true, NA_FRAC: 0.45,
   GRIP: 1, DOWNFORCE: 0, DF_FRONT: 0.5, FRONT_BASE: 0.15, FRONT_EXTRA: 0.35,
+  TRACK: 1.48, LSD: 2.5, ROLL_FRONT: 0.58,   // 後輪に機械式 LSD (1.5 ウェイ)
   sound: { cyl: 6, anchors: [800, 1300, 2000, 3000, 4300, 5800, 7400], pipeHz: 135, rough: 1, drive: 1, turbo: true },
 });
 
@@ -139,6 +149,7 @@ export const AVENTADOR = defineCar({
   T_NM: [250, 320, 390, 480, 580, 665, 690, 680, 640, 596, 560, 300, 100],
   TURBO: false, NA_FRAC: 1,
   GRIP: 1.1, DOWNFORCE: 0.3, DF_FRONT: 0.45, FRONT_BASE: 0.08, FRONT_EXTRA: 0.42,
+  TRACK: 1.72, LSD: 3, ROLL_FRONT: 0.55,
   MODES: [
     { id: 'strada', name: 'ストラダ', shiftUp: 0.25, shiftDown: 0.18, upBase: 2600, upSpan: 4200, assistScale: 1 },
     { id: 'sport', name: 'スポーツ', shiftUp: 0.12, shiftDown: 0.09, upBase: 3800, upSpan: 4200, assistScale: 0.7 },
@@ -165,6 +176,7 @@ export const LFA = defineCar({
   T_NM: [230, 300, 360, 400, 430, 460, 480, 470, 452, 420, 300, 100],
   TURBO: false, NA_FRAC: 1,
   GRIP: 1.15, DOWNFORCE: 0.15, DF_FRONT: 0.45, FRONT_BASE: 0, FRONT_EXTRA: 0,
+  TRACK: 1.58, LSD: 2.5, ROLL_FRONT: 0.55,   // トルセン式 LSD
   MODES: [
     { id: 'normal', name: 'ノーマル', shiftUp: 0.2, shiftDown: 0.14, upBase: 3000, upSpan: 4600, assistScale: 1 },
     { id: 'sport', name: 'スポーツ', shiftUp: 0.1, shiftDown: 0.08, upBase: 4200, upSpan: 4500, assistScale: 0.65 },

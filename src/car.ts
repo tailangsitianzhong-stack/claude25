@@ -47,6 +47,7 @@ const SLIDE_MU = 0.86;          // すべり摩擦 / ピーク摩擦
 const KX = 1.25;                // 前後スリップ率の重み (ピーク κ ≈ 0.1)
 const PITCH_W = 2 * Math.PI * 1.5, PITCH_Z = 0.6;   // ピッチの固有振動数/減衰比
 const ROLL_W = 2 * Math.PI * 1.3, ROLL_Z = 0.5;
+const TIRE_LS = 0.22;           // タイヤ 1 輪の荷重依存 (グリップ ∝ 荷重^(1-s))
 
 const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
 // 限界 (ピーク) を超えたら sin(C·atan) のまま落ち続けず、すべり摩擦 (ピークの SLIDE_MU 倍) へなめらかに落ち着く
@@ -119,12 +120,14 @@ export class Car {
   brakeTemp = 0;
   /** 前輪のブレーキロック 0..1 (アシストなし/弱いときだけ。ロックすると制動力が落ち 前輪の横力が抜ける = 曲がらない) */
   brakeLock = 0;
+  /** 4輪の接地荷重 / 静止時の荷重 [前左, 前右, 後左, 後右] (1 = 静止時)。旋回で外側が重く・内側が軽くなり、0 は浮いている */
+  wheelLoad: [number, number, number, number] = [1, 1, 1, 1];
 
   reset(x: number, z: number, heading: number) {
     const { MASS, CG_FRONT, CG_REAR, CG_HEIGHT, IZ, WHEEL_R, FINAL, GEARS, REVERSE_RATIO, EFF, IDLE, REDLINE, SHIFT_UP, AERO, C_RR, TIRE_B_FRONT, TIRE_B_REAR, I_ENGINE, I_WHEELS, HALF_WIDTH, HALF_LENGTH, WHEELBASE, LOCK_SLIP, TURBO, GRIP, DOWNFORCE, DF_FRONT, FRONT_BASE, FRONT_EXTRA, torqueFull, torqueNA } = this.spec;
     const mode = this.spec.modes[Math.min(this.driveMode, this.spec.modes.length - 1)];
     this.x = x; this.z = z; this.heading = heading;
-    this.tireTemp = 0.8; this.brakeTemp = 0; this.brakeLock = 0;
+    this.tireTemp = 0.8; this.brakeTemp = 0; this.brakeLock = 0; this.wheelLoad = [1, 1, 1, 1];
     this.vx = this.vz = this.omega = 0;
     this.gear = 1; this.rpm = IDLE; this.steer = this.delta = 0;
     this.speed = this.vf = this.vl = this.beta = 0;
@@ -256,7 +259,23 @@ export class Car {
     const Nr = W - Nf;
     // 旋回中は左右の荷重移動で軸全体のグリップが落ちる。前軸の方が大きく落ちる → 限界付近で弱アンダー。
     // ロールは横Gより遅れるので、切り返しの瞬間はロールが抜けて (水平) 一瞬グリップが戻る
-    const q = Math.min(1.2, Math.abs(this.rollA) / (mu * G));
+    // 4輪の荷重: 横加速度 × 重心高 / トレッドぶんが 外側へ移る (前軸 ROLL_FRONT / 後軸 残り)。内側が浮くまで (0 まで) 移る。
+    // 1 輪のグリップは「荷重が増えても 比例しては増えない」(荷重の (1-s) 乗) ので、左右の差が大きいほど 軸全体のグリップは落ちる
+    // (前軸の方が大きく移る → 限界付近の弱アンダー)。ここで 旧来の q² による一括の補正を置き換えている
+    const wN = MASS * G * cosN;
+    const LT = (MASS * Math.abs(this.rollA) * CG_HEIGHT) / this.spec.TRACK;
+    const nF = Nf / 2, nR = Nr / 2;                                   // 1 輪あたりの左右均等な荷重
+    const dF = Math.min(LT * this.spec.ROLL_FRONT, nF * 0.97), dR = Math.min(LT * (1 - this.spec.ROLL_FRONT), nR * 0.97);
+    const nF0 = Math.max(wN * CG_REAR / WHEELBASE / 2, 1), nR0 = Math.max(wN * CG_FRONT / WHEELBASE / 2, 1);   // 静止時の 1 輪の荷重
+    const cw = (n: number, n0: number) => n * (Math.max(n, 1) / n0) ** -TIRE_LS;                               // 1 輪が出せる力 / μ
+    const effOf = (n: number, d: number, n0: number) => (cw(n + d, n0) + cw(n - d, n0)) / (2 * cw(n, n0));       // 左右が偏ったときの軸グリップ / 均等なとき
+    const effF = effOf(nF, dF, nF0), effR = effOf(nR, dR, nR0);
+    const rSide = this.rollA >= 0 ? 1 : -1;                           // 横加速度が右向き → 左輪が外側
+    this.wheelLoad = [(nF + rSide * dF) / nF0, (nF - rSide * dF) / nF0, (nR + rSide * dR) / nR0, (nR - rSide * dR) / nR0];
+    // 後輪の駆動の上限 (LSD): 内側のタイヤが空転しないぶんだけ 外側へ駆動が回る (トルクバイアス比 TBR まで)。
+    // オープン (TBR 1) なら 内側の 2 倍まで、LSD が強いほど 外側のタイヤも 使える
+    const cIn = cw(nR - dR, nR0), cOut = cw(nR + dR, nR0);
+    const lsdCap = (cIn + Math.min(cOut, this.spec.LSD * cIn)) / (cIn + cOut);
     // ロールが速く入れ替わる瞬間 (切り返し) は、ダンパーの力で後軸の荷重が一時的に偏り、後輪の横グリップが少し抜ける
     // (ロールの戻り中、かつ既に滑っているときだけ。グリップ走行の S 字では効かせない)
     const rollRate = this.rollV * this.rollA < 0 ? clamp(Math.abs(this.rollV) / (4 * mu * G), 0, 1) * clamp((Math.abs(beta) - 0.08) / 0.1, 0, 1) : 0;
@@ -264,7 +283,7 @@ export class Car {
     const th = this.tireTemp;
     const gT = th < 1 ? 1 - 0.05 * (1 - th) ** 2 : 1 - 0.12 * Math.min(th - 1, 0.6) ** 2;
     const sensF = (Nf / Math.max(MASS * G * cosN * CG_REAR / WHEELBASE, 1)) ** -0.06, sensR = (Nr / Math.max(MASS * G * cosN * CG_FRONT / WHEELBASE, 1)) ** -0.06;
-    const Df0 = mu * Nf * sensF * gT * (1 - 0.07 * q * q), Dr0 = mu * Nr * sensR * gT * (1 - 0.045 * q * q) * (1 - 0.15 * rollRate);
+    const Df0 = mu * Nf * sensF * gT * effF, Dr0 = mu * Nr * sensR * gT * effR * (1 - 0.15 * rollRate);
 
     // ---------- エンジン ----------
     // 後輪は空転できる: rearSlip = 後輪の周速 - 車速 [m/s]。エンジン回転は後輪の周速から決まる
@@ -340,7 +359,7 @@ export class Car {
       // TCS (アシスト): いまの旋回に必要な横力を残す範囲まで後輪の駆動を絞り、空転し始めたらさらに絞る
       if (assistE > 0 && kickK === 0 && drive > 0.02) {
         const tcCap = Math.max(0.15 * Dr0, Math.sqrt(Math.max(0, (0.95 * Dr0) ** 2 - Fyr0 * Fyr0)));
-        const cap = Dr0 + (tcCap - Dr0) * assistE;
+        const cap = (Dr0 + (tcCap - Dr0) * assistE) * lsdCap;
         if (Math.abs(Fdrive) > cap) Fdrive = Math.sign(Fdrive) * cap;
         Fdrive *= 1 - assistE * clamp((Math.abs(kapR) - 0.05) / 0.08, 0, 1);
       }
@@ -352,7 +371,9 @@ export class Car {
     // 後輪の周速を状態として持ち、(駆動トルク - タイヤの前後力) で加減速させる。
     // タイヤ力は「前後スリップ率 κ と スリップ角 α の合成」で決まる摩擦楕円 → 空転/ロックすると横力が抜けてテールが出る
     const hbMax = hb * Nr * mu * 1.3;                        // サイドブレーキはロックさせられる強さ
-    const fxR = (s: number) => combined(alphaR, s / vref, TIRE_B_REAR, Dr0)[0];
+    // 駆動側 (+) は LSD の上限 (lsdCap) まで: 内側のタイヤが先に限界へ来て 空転する (全開で旋回の出口)
+    const fxCap = Dr0 * lsdCap;
+    const fxR = (s: number) => { const f = combined(alphaR, s / vref, TIRE_B_REAR, Dr0)[0]; return f > fxCap ? fxCap : f; };
     {
       const vw = vf + this.rearSlip;                         // 後輪の周速
       const f0 = fxR(this.rearSlip);
@@ -366,7 +387,8 @@ export class Car {
         this.rearSlip = clamp(rs, -Math.abs(vf) - 1, 80);
       }
     }
-    const [FxR, FyR0] = combined(alphaR, this.rearSlip / vref, TIRE_B_REAR, Dr0);
+    const [FxR0, FyR0] = combined(alphaR, this.rearSlip / vref, TIRE_B_REAR, Dr0);
+    const FxR = FxR0 > fxCap ? fxCap : FxR0;
     const spinK = clamp((this.rearSlip / vref - 0.1) / 0.3, 0, 1) * (Math.abs(vf) > 1 ? 1 : 0);
     this.wheelspin += (spinK - this.wheelspin) * Math.min(1, dt * 8);
 
