@@ -12,6 +12,7 @@ import { TownScene } from './stage/town/scene';
 import { Minimap } from './minimap';
 import { Cockpit, type CockpitLike } from './cockpit';
 import { AventadorCockpit } from './cockpit-avent';
+import { LfaCockpit } from './cockpit-lfa';
 import { CarBody } from './carbody';
 import { AventadorBody } from './carbody-avent';
 import { LfaBody } from './carbody-lfa';
@@ -117,7 +118,7 @@ mirrorCam.matrixAutoUpdate = false;
 chassis.add(mirrorCam);
 
 const carSpec = carById(settings.car);
-const cockpit: CockpitLike = carSpec.id === 'aventador' ? new AventadorCockpit(mirrorRT.texture) : new Cockpit(mirrorRT.texture);
+const cockpit: CockpitLike = carSpec.id === 'aventador' ? new AventadorCockpit(mirrorRT.texture) : carSpec.id === 'lfa' ? new LfaCockpit(mirrorRT.texture) : new Cockpit(mirrorRT.texture);
 chassis.add(cockpit.group);
 const body: BodyLike = carSpec.id === 'aventador' ? new AventadorBody() : carSpec.id === 'lfa' ? new LfaBody() : new CarBody();
 const hasCockpit = true;
