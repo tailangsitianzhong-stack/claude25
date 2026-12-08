@@ -208,7 +208,35 @@ function surfaceLine(pts: V2[], kind: 'side' | 'top', w: number, off: number) {
   return g;
 }
 
-  return { lowerCtrl, lowerRing, cabinCtrl, cabinRing, LOWER_COUNTS, CABIN_COUNTS, sideX, topY, sidePoint, topPoint, surfaceGrid, sideDecal, topDecal, surfaceLine };
+/**
+ * カウル (ボンネットの後端) とデッキ (トランクの前端) の継ぎ目をふさぐ帯。
+ * 下半身の上面 (P6 → 中央 → P6') とキャビンの断面 (G0 → ルーフ → G0') は 同じ平面 z にあり、両端でつながっているが、
+ * 間は 数センチ開く (キャビンのほうが高いことが多い)。そこから 車内の暗い面が見えたり 向こう側が透けたりしないよう、
+ * 2 本の曲線を 弧長の割合で 対応づけて 帯で埋める。表と裏の両面 (頂点も別) を作る。
+ */
+function seamCap(z: number, n = 48) {
+  const lo = lowerRing(z).pts.slice(LOWER_COUNTS.slice(0, 6).reduce((a, b) => a + b, 0), LOWER_COUNTS.reduce((a, b) => a + b, 0) * 2 - LOWER_COUNTS.slice(0, 6).reduce((a, b) => a + b, 0) + 1);
+  const hi = cabinRing(z).pts;
+  const at = (poly: V2[], u: number): V2 => {
+    const len: number[] = [0];
+    for (let i = 1; i < poly.length; i++) len.push(len[i - 1] + Math.hypot(poly[i][0] - poly[i - 1][0], poly[i][1] - poly[i - 1][1]));
+    const d = u * len[len.length - 1];
+    let i = 1; while (i < poly.length - 1 && len[i] < d) i++;
+    const t = Math.min(1, Math.max(0, (d - len[i - 1]) / Math.max(1e-9, len[i] - len[i - 1])));
+    return [poly[i - 1][0] + (poly[i][0] - poly[i - 1][0]) * t, poly[i - 1][1] + (poly[i][1] - poly[i - 1][1]) * t];
+  };
+  const pos: number[] = [], idx: number[] = [];
+  for (let k = 0; k <= n; k++) { const a = at(lo, k / n), b = at(hi, k / n); pos.push(a[0], a[1], z, b[0], b[1], z); }
+  for (let k = 0; k < n; k++) { const a = k * 2; idx.push(a, a + 1, a + 3, a, a + 3, a + 2); }
+  const m = pos.length / 3, all = [...pos, ...pos], ix = [...idx, ...idx.map((i) => i + m).reverse()];
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(all, 3));
+  g.setIndex(ix);
+  g.computeVertexNormals();
+  return g;
+}
+
+  return { lowerCtrl, lowerRing, cabinCtrl, cabinRing, LOWER_COUNTS, CABIN_COUNTS, sideX, topY, sidePoint, topPoint, surfaceGrid, sideDecal, topDecal, surfaceLine, seamCap };
 }
 
 /** 左右反転 (巻き方向も直す) */

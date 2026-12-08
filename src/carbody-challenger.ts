@@ -61,7 +61,7 @@ const CABIN = table([
   [1.70, 1.155, 0.84, 0.03],
   [1.85, 1.135, 0.88, 0.02],
 ]);
-const { lowerRing, cabinRing, LOWER_COUNTS, topY, sidePoint, topPoint, sideDecal, topDecal, surfaceLine } = makeProfile(LOWER, CABIN);
+const { lowerRing, cabinRing, LOWER_COUNTS, topY, sidePoint, topPoint, sideDecal, topDecal, surfaceLine, seamCap } = makeProfile(LOWER, CABIN);
 
 // ---------------------------------------------------------------- 開口 (輪郭は右側)
 /** フロントバンパー正面 (x,y) の開口: 細い横長グリルと、大きな下段の開口 */
@@ -116,6 +116,9 @@ export class ChallengerBody implements BodyLike {
       const stations: number[] = [];
       for (let z = Z_FRONT; z < Z_REAR - 1e-6; z += z < -2.0 || z > 2.3 || Math.abs(z - AXLE_F) < 0.5 || Math.abs(z - AXLE_R) < 0.5 ? 0.01 : 0.02) stations.push(z);
       stations.push(Z_REAR);
+      // カウルとデッキの位置に必ず断面を置く (継ぎ目をふさぐ帯と ぴったり合わせる)
+      for (const zz of [Z_COWL, Z_DECK]) if (!stations.some((q) => Math.abs(q - zz) < 1e-4)) stations.push(zz);
+      stations.sort((a, b) => a - b);
       const rings = stations.map((z) => lowerRing(z, 1, 2));
       const W = rings[0].pts.length;
       const pos: number[] = [];
@@ -418,6 +421,9 @@ export class ChallengerBody implements BodyLike {
       this.group.add(lip);
     }
 
+    // カウル (ボンネット後端) とデッキ (トランク前端) の継ぎ目: 下半身の上面とキャビンの間の隙間をふさぐ
+    B.add(seamCap(Z_COWL), paint);
+    B.add(seamCap(Z_DECK), paint);
     B.build(this.group);
     for (const m of this.group.children) {
       if (!(m instanceof THREE.Mesh)) continue;

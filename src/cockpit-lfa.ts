@@ -17,7 +17,7 @@ import { type V2, Batcher, extrudeZY, mat4, rbox } from './body-kit';
 import { type CockpitLike, type CockpitState, noiseTex, mergeChildren, solveIK, placeSegment, clamp, v3, UP } from './cockpit';
 
 const DX = 0.36;                                     // 運転席の中心 x (右ハンドル)
-export const EYE_LFA = new THREE.Vector3(DX, 0.945, 0.3);
+export const EYE_LFA = new THREE.Vector3(DX, 1.0, 0.3);
 const MIRROR_W = 0.2, MIRROR_H = 0.052;
 const SHOULDER_L = v3(DX - 0.2, 0.74, 0.36), SHOULDER_R = v3(DX + 0.2, 0.74, 0.36);
 const HIP_L = v3(DX - 0.09, 0.28, 0.2), HIP_R = v3(DX + 0.09, 0.28, 0.2);

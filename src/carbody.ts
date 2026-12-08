@@ -37,8 +37,8 @@ const LOWER = table([
   [-2.19, 0.16, 0.72, 0.80, 0.42, 0.77, 0.58, 0.645],
   [-2.14, 0.14, 0.77, 0.845, 0.44, 0.81, 0.63, 0.69],
   [-2.05, 0.13, 0.80, 0.87, 0.46, 0.835, 0.67, 0.725],
-  [-1.90, 0.13, 0.81, 0.88, 0.48, 0.845, 0.70, 0.755],
-  [-1.25, 0.13, 0.815, 0.89, 0.50, 0.85, 0.78, 0.83],
+  [-1.90, 0.13, 0.81, 0.88, 0.48, 0.845, 0.71, 0.775],
+  [-1.25, 0.13, 0.815, 0.89, 0.50, 0.85, 0.80, 0.855],
   [-0.95, 0.135, 0.805, 0.88, 0.51, 0.84, 0.835, 0.885],
   [-0.86, 0.14, 0.80, 0.875, 0.515, 0.835, 0.855, 0.90],
   [-0.40, 0.14, 0.79, 0.865, 0.53, 0.825, 0.885, 0.935],
@@ -64,7 +64,7 @@ const CABIN = table([
   [1.75, 0.995, 0.61, 0.015],
 ]);
 
-const { lowerRing, cabinRing, LOWER_COUNTS, sideX, topY, sidePoint, topPoint, sideDecal, topDecal, surfaceLine, surfaceGrid } = makeProfile(LOWER, CABIN);
+const { lowerRing, cabinRing, LOWER_COUNTS, sideX, topY, sidePoint, topPoint, sideDecal, topDecal, surfaceLine, surfaceGrid, seamCap } = makeProfile(LOWER, CABIN);
 
 // ---------------------------------------------------------------- フロントの開口 (上面 x,z の輪郭。右側)
 
@@ -125,6 +125,9 @@ export class CarBody implements BodyLike {
       const stations: number[] = [];
       for (let z = Z_FRONT; z < Z_REAR - 1e-6; z += z < NOSE_Z ? 0.01 : 0.02) stations.push(z);
       stations.push(Z_REAR);
+      // カウルとデッキの位置に必ず断面を置く (継ぎ目をふさぐ帯と ぴったり合わせる)
+      for (const zz of [Z_COWL, Z_DECK]) if (!stations.some((q) => Math.abs(q - zz) < 1e-4)) stations.push(zz);
+      stations.sort((a, b) => a - b);
       const rings = stations.map((z) => lowerRing(z));
       const W = rings[0].pts.length;        // 1周の頂点数 (始点と終点は同じ位置)
       const pos: number[] = [];
@@ -511,6 +514,9 @@ export class CarBody implements BodyLike {
     B.add(extrudeZY([[2.06, 0.98], [2.31, 0.98], [2.34, 1.125], [2.19, 1.118]], 0.59, 0.615, 0.004), paint, undefined, true);
     B.add(extrudeZY([[2.18, 1.148], [2.42, 1.151], [2.43, 1.156], [2.2, 1.153]], -0.2, 0.2), this.tailLamp);   // ハイマウントストップ
 
+    // カウル (ボンネット後端) とデッキ (トランク前端) の継ぎ目: 下半身の上面とキャビンの間の隙間をふさぐ
+    B.add(seamCap(Z_COWL), paint);
+    B.add(seamCap(Z_DECK), paint);
     B.build(this.group);
     // 車内視点では見えない 前端 (ライト・グリル。ボンネットの線より下) — 車内では隠す (C8: 描画命令 約 9 回)
     for (const m of this.group.children) {

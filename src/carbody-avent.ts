@@ -32,9 +32,9 @@ const LOWER = table([
   [-2.47, 0.11, 0.74, 0.82, 0.32, 0.78, 0.44, 0.50],
   [-2.40, 0.10, 0.85, 0.92, 0.34, 0.88, 0.48, 0.53],
   [-2.25, 0.10, 0.90, 0.96, 0.36, 0.93, 0.62, 0.60],
-  [-2.00, 0.10, 0.92, 0.985, 0.38, 0.955, 0.72, 0.67],
-  [-1.54, 0.10, 0.93, 1.00, 0.40, 0.97, 0.86, 0.79],
-  [-1.12, 0.10, 0.93, 1.00, 0.42, 0.96, 0.86, 0.83],
+  [-2.00, 0.10, 0.92, 0.985, 0.38, 0.955, 0.73, 0.725],
+  [-1.54, 0.10, 0.93, 1.00, 0.40, 0.97, 0.86, 0.815],
+  [-1.12, 0.10, 0.93, 1.00, 0.42, 0.96, 0.86, 0.835],
   [-0.60, 0.10, 0.90, 0.995, 0.44, 0.95, 0.82, 0.83],
   [0.00, 0.10, 0.89, 0.99, 0.46, 0.95, 0.84, 0.85],
   [0.70, 0.11, 0.90, 1.00, 0.48, 0.96, 0.86, 0.88],
@@ -55,7 +55,7 @@ const CABIN = table([
   [1.20, 1.04, 0.60, 0.03],
   [1.45, 0.97, 0.70, 0.02],
 ]);
-const { lowerRing, cabinRing, LOWER_COUNTS, sideX, topY, sidePoint, topPoint, sideDecal, topDecal, surfaceLine } = makeProfile(LOWER, CABIN);
+const { lowerRing, cabinRing, LOWER_COUNTS, sideX, topY, sidePoint, topPoint, sideDecal, topDecal, surfaceLine, seamCap } = makeProfile(LOWER, CABIN);
 
 // ---------------------------------------------------------------- 開口 (輪郭は右側)
 /** ヘッドライト: 細くとがった楔形。内側が前に出て、フェンダーの先へ向かって後ろへ流れる */
@@ -110,6 +110,9 @@ export class AventadorBody implements BodyLike {
       const stations: number[] = [];
       for (let z = Z_FRONT; z < Z_REAR - 1e-6; z += z < NOSE_Z || Math.abs(z - AXLE_F) < 0.5 || Math.abs(z - AXLE_R) < 0.5 ? 0.01 : 0.02) stations.push(z);
       stations.push(Z_REAR);
+      // カウルとデッキの位置に必ず断面を置く (継ぎ目をふさぐ帯と ぴったり合わせる)
+      for (const zz of [Z_COWL, Z_DECK]) if (!stations.some((q) => Math.abs(q - zz) < 1e-4)) stations.push(zz);
+      stations.sort((a, b) => a - b);
       const rings = stations.map((z) => lowerRing(z, 1, 2));
       const W = rings[0].pts.length;
       const pos: number[] = [];
@@ -460,6 +463,9 @@ export class AventadorBody implements BodyLike {
       this.group.add(this.wing);
     }
 
+    // カウル (ボンネット後端) とデッキ (トランク前端) の継ぎ目: 下半身の上面とキャビンの間の隙間をふさぐ
+    B.add(seamCap(Z_COWL), paint);
+    B.add(seamCap(Z_DECK), paint);
     B.build(this.group);
     for (const m of this.group.children) {
       if (!(m instanceof THREE.Mesh)) continue;

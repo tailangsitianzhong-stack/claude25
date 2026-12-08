@@ -17,7 +17,7 @@ import { type V2, Batcher, extrudeZY, mat4, rbox } from './body-kit';
 import { type CockpitLike, type CockpitState, noiseTex, mergeChildren, solveIK, placeSegment, clamp, v3, UP } from './cockpit';
 
 const DX = -0.36;                                    // 運転席の中心 x (左ハンドル)
-export const EYE_CH = new THREE.Vector3(DX, 1.12, 0.34);
+export const EYE_CH = new THREE.Vector3(DX, 1.20, 0.34);
 const MIRROR_W = 0.2, MIRROR_H = 0.052;
 const SHOULDER_L = v3(DX - 0.2, 0.93, 0.4), SHOULDER_R = v3(DX + 0.2, 0.93, 0.4);
 const HIP_L = v3(DX - 0.09, 0.44, 0.24), HIP_R = v3(DX + 0.09, 0.44, 0.24);
@@ -151,7 +151,11 @@ export class ChallengerCockpit implements CockpitLike {
     B.add(extrudeZY(plain, DX + 0.27, 0.86), dash);
     // 運転席の前: メーターフード (ひさし) と 深いくぼみ
     B.add(extrudeZY([[-0.9, 0.98], [-0.72, 1.015], [-0.62, 1.06], [-0.44, 1.06], [-0.44, 1.05], [-0.6, 1.045], [-0.6, 0.84], [-0.36, 0.84], [-0.4, 0.6], [-0.9, 0.42]], DX - 0.27, DX + 0.27), dash);
-    B.add(new THREE.BoxGeometry(1.72, 0.004, 0.46), dashTop, mat4([0, 1.032, -0.68]));              // 上面のソフトパッド
+    // 上面のソフトパッド: ダッシュの上面に沿わせる (平らな板だと 斜めの面から浮いて見える)。計器のフードの上にも同じ素材を張る
+    const pad = (path: V2[], x0: number, x1: number) => B.add(extrudeZY([...path.map(([z, y]): V2 => [z, y + 0.004]), ...path.map(([z, y]): V2 => [z, y - 0.01]).reverse()], x0, x1), dashTop);
+    pad([[-0.9, 0.98], [-0.72, 1.015], [-0.5, 1.03], [-0.42, 1.015]], -0.86, DX - 0.27);
+    pad([[-0.9, 0.98], [-0.72, 1.015], [-0.5, 1.03], [-0.42, 1.015]], DX + 0.27, 0.86);
+    pad([[-0.9, 0.98], [-0.72, 1.015], [-0.62, 1.06], [-0.44, 1.06], [-0.44, 1.05]], DX - 0.27, DX + 0.27);
     // 赤いステッチの継ぎ目 (ダッシュの上端)
     for (const [x0, x1] of [[-0.84, DX - 0.27], [DX + 0.27, 0.84]] as V2[]) B.add(new THREE.BoxGeometry(x1 - x0, 0.003, 0.006), stitch, mat4([(x0 + x1) / 2, 1.0, -0.341]));
     // 丸いエアアウトレット (左右の端と 助手席側)

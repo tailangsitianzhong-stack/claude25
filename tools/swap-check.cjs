@@ -54,6 +54,27 @@ const { chromium } = require('playwright');
     });
     ok(`外装の寸法 ${id}`, d.len > d.half * 2 * 0.9 && d.len < d.half * 2 * 1.12 && d.w > d.hw * 2 * 0.95 && d.w < d.hw * 2 * 1.2 && d.h > 1.05 && d.h < 1.6 && d.eye[1] < d.h - 0.1 && d.eye[1] > 0.8, `全長 ${d.len.toFixed(2)} (諸元 ${(d.half * 2).toFixed(2)}) 全幅 ${d.w.toFixed(2)} 全高 ${d.h.toFixed(2)} 目の高さ ${d.eye[1].toFixed(2)}`);
   }
+  // A3. 室内の視点から ボンネットが 見える (カウルのすぐ前から 面が裏向きになると ボンネットが消えて 路面が透けて見える)。
+  //     目の位置の縦の線上で、カウル (ボンネット後端 = フロントガラス下端) から 前へ 面が表向きのままつづく長さ (m) を測る
+  const COWL = { r33: -0.86, aventador: -1.12, lfa: -0.95, challenger: -0.72 };   // 各 carbody の Z_COWL
+  for (const id of ['r33', 'aventador', 'lfa', 'challenger']) {
+    await swap(id);
+    const L = await p.evaluate((cowl) => {
+      const g = window.__game, eye = g.cockpit.eye; let firstBack = -1e9, n = 0;
+      const m = g.body.group.children[0], geo = m.geometry, pos = geo.getAttribute('position'), idx = geo.getIndex();
+      for (let t = 0; t < idx.count / 3; t++) {
+        const i = [0, 1, 2].map((k) => idx.getX(t * 3 + k)), P = i.map((q) => [pos.getX(q), pos.getY(q), pos.getZ(q)]);
+        const u = P[1].map((v, k) => v - P[0][k]), w = P[2].map((v, k) => v - P[0][k]);
+        const nn = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]]; const l = Math.hypot(...nn); if (l < 1e-9) continue;
+        const c = [0, 1, 2].map((k) => (P[0][k] + P[1][k] + P[2][k]) / 3);
+        if (c[1] < 0.6 || nn[1] / l < 0.5 || c[2] > cowl - 0.005 || Math.abs(c[0] - eye.x) > 0.06) continue;
+        n++;
+        if (nn[0] * (eye.x - c[0]) + nn[1] * (eye.y - c[1]) + nn[2] * (eye.z - c[2]) < 0 && c[2] > firstBack) firstBack = c[2];
+      }
+      return { n, len: cowl - firstBack };
+    }, COWL[id]);
+    ok(`ボンネットが室内から見える ${id}`, L.n > 50 && L.len >= 0.3, `カウルから ${L.len.toFixed(2)}m 先まで表向き (面 ${L.n})`);
+  }
   // B. 走りながら: 位置・向き・速度 (と 横滑り) が引き継がれる
   await p.evaluate(() => window.__game.launch(22)); await p.waitForTimeout(800);
   for (const to of ['lfa', 'challenger', 'aventador', 'r33']) {
