@@ -8,6 +8,7 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host",
     "check:physics": "esbuild tools/physics-check.ts --bundle --platform=node --log-level=warning --outfile=node_modules/.cache/physics-check.cjs && node node_modules/.cache/physics-check.cjs",
+    "shots": "node tools/shots.cjs",
     "check:stage": "esbuild tools/stage-check.ts --bundle --platform=node --log-level=warning --outfile=node_modules/.cache/stage-check.cjs && node node_modules/.cache/stage-check.cjs"
   },
   "dependencies": {
