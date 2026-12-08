@@ -16,13 +16,11 @@
  */
 import { mulberry32 } from './textures';
 import { TrainAudio } from './train-audio';
+import { R33, type SoundSpec } from './cars';
 
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 
-/** ループ波形を作る回転数 (これらの間は playbackRate で音程を合わせる) */
-const ANCHORS = [800, 1300, 2000, 3000, 4300, 5800, 7400];
 const LOOP_SEC = 0.85;
-const CYL = 6;
 
 export interface AudioState {
   rpm: number;
@@ -38,7 +36,8 @@ export interface AudioState {
 }
 
 /** 1サイクル (720°) のクランク角基準でエンジン音のループを合成する */
-export function synthLoop(sr: number, rpm: number, load: number, seed: number): Float32Array<ArrayBuffer> {
+export function synthLoop(sr: number, rpm: number, load: number, seed: number, snd: SoundSpec = R33.sound): Float32Array<ArrayBuffer> {
+  const CYL = snd.cyl;
   const rnd = mulberry32(seed);
   const gauss = () => (rnd() + rnd() + rnd() + rnd() - 2) * 1.7;
   const cycleT = 120 / rpm;
@@ -49,13 +48,13 @@ export function synthLoop(sr: number, rpm: number, load: number, seed: number): 
 
   // --- 励振: 気筒ごとの排気パルス ---
   const exc = new Float32Array(L);
-  const cylAmp = Array.from({ length: CYL }, () => 1 + gauss() * 0.035);       // 気筒ごとの個体差
-  const cylOff = Array.from({ length: CYL }, () => gauss() * 0.5);             // 点火タイミングのばらつき [°]
+  const cylAmp = Array.from({ length: CYL }, () => 1 + gauss() * 0.035 * snd.rough);       // 気筒ごとの個体差
+  const cylOff = Array.from({ length: CYL }, () => gauss() * 0.5 * snd.rough);             // 点火タイミングのばらつき [°]
   const blow = 7 + 5 * (1 - load);                                              // ブローダウンの減衰 [°]
   for (let c = 0; c < cycles; c++) {
     for (let k = 0; k < CYL; k++) {
-      const jitter = gauss() * (0.25 + 0.5 * (1 - load));                       // サイクルごとの燃焼ばらつき
-      const amp = cylAmp[k] * (1 + gauss() * (0.012 + 0.03 * (1 - load)));
+      const jitter = gauss() * (0.25 + 0.5 * (1 - load)) * snd.rough;                       // サイクルごとの燃焼ばらつき
+      const amp = cylAmp[k] * (1 + gauss() * (0.012 + 0.03 * (1 - load)) * snd.rough) * (6 / CYL) ** 0.5;
       const startDeg = c * 720 + (720 / CYL) * k + cylOff[k] + jitter;
       const i0 = Math.floor(startDeg * degSamples);
       const span = Math.ceil(260 * degSamples);
@@ -87,7 +86,7 @@ export function synthLoop(sr: number, rpm: number, load: number, seed: number): 
 
   // --- 排気系: 2 周まわして定常状態の 2 周目を取り出す (ループ端でプチッと言わない) ---
   const out = new Float32Array(L);
-  const pipeHz = 135;                              // 排気管の1/4波長共鳴 (本数が多いので基本は低め)
+  const pipeHz = snd.pipeHz;                              // 排気管の1/4波長共鳴 (本数が多いので基本は低め)
   const D1 = Math.max(2, Math.round(sr / pipeHz));
   const D2 = Math.max(2, Math.round(sr / (pipeHz * 2.9)));
   const buf1 = new Float32Array(D1), buf2 = new Float32Array(D2);
@@ -95,7 +94,7 @@ export function synthLoop(sr: number, rpm: number, load: number, seed: number): 
   const fcMuf = 750 + rpm * 0.22 + load * 900;      // マフラーの高域カット
   const aM = Math.exp(-2 * Math.PI * fcMuf / sr);
   let m1 = 0, m2 = 0, m3 = 0, dc = 0, dcOut = 0;
-  const drive = 0.9 + 2.2 * load;
+  const drive = (0.9 + 2.2 * load) * snd.drive;
   for (let pass = 0; pass < 2; pass++) {
     for (let i = 0; i < L; i++) {
       const x = exc[i] * 0.55 + intake[i] * 0.3;
@@ -123,6 +122,7 @@ export function synthLoop(sr: number, rpm: number, load: number, seed: number): 
 }
 
 export class EngineAudio {
+  constructor(private snd: SoundSpec = R33.sound, private redline = 8000) {}
   ctx?: AudioContext;
   private ready = false;
   master!: GainNode;
@@ -224,12 +224,12 @@ export class EngineAudio {
   private buildLoops(sr: number) {
     const ctx = this.ctx!;
     const jobs: { rpm: number; load: number }[] = [];
-    for (const rpm of ANCHORS) for (const load of [1, 0]) jobs.push({ rpm, load });
+    for (const rpm of this.snd.anchors) for (const load of [1, 0]) jobs.push({ rpm, load });
     let i = 0;
     const step = () => {
       if (!this.ctx) return;
       const j = jobs[i];
-      const data = synthLoop(sr, j.rpm, j.load, 1000 + i * 17);
+      const data = synthLoop(sr, j.rpm, j.load, 1000 + i * 17, this.snd);
       const buf = ctx.createBuffer(1, data.length, sr);
       buf.copyToChannel(data, 0);
       const src = ctx.createBufferSource(); src.buffer = buf; src.loop = true;
@@ -353,6 +353,7 @@ export class EngineAudio {
     if (this.started && since < 1.6) rpm = Math.max(rpm, 800 + 900 * Math.exp(-(since - 1.15) * 3.5));
 
     if (this.ready) {
+      const ANCHORS = this.snd.anchors;
       // 回転数から隣り合う2つのアンカーを選ぶ (対数軸で等パワークロスフェード)
       const r = clamp(rpm, ANCHORS[0] * 0.25, ANCHORS[ANCHORS.length - 1] * 1.25);
       let k = 0;
@@ -361,7 +362,7 @@ export class EngineAudio {
       const wA = Math.cos(tt * Math.PI / 2), wB = Math.sin(tt * Math.PI / 2);
       const on = Math.sqrt(clamp(st.load * 1.25 + (st.throttle > 0.1 ? 0.15 : 0), 0, 1)), off = Math.sqrt(1 - on * on);
       // 回転が高いほど耳に届きやすい (A特性ぎみ) / アクセルオフは小さく
-      const vol = (0.55 + 0.45 * clamp(rpm / 7000, 0, 1)) * engineVol;
+      const vol = (0.55 + 0.45 * clamp(rpm / (this.redline * 0.875), 0, 1)) * engineVol;
       for (let a = 0; a < ANCHORS.length; a++) {
         const w = a === k ? wA : a === k + 1 ? wB : 0;
         for (let l = 0; l < 2; l++) {
@@ -381,7 +382,7 @@ export class EngineAudio {
     }
 
     // ---- ターボ ----
-    const boost = this.started ? st.boost : 0;
+    const boost = this.started && this.snd.turbo ? st.boost : 0;
     this.turboOsc.frequency.setTargetAtTime(2600 + 4600 * boost + rpm * 0.15, t, 0.06);
     this.turboGain.gain.setTargetAtTime(0.012 * boost ** 1.4 * (st.throttle > 0.1 ? 1 : 0.5), t, 0.08);
     this.spoolGain.gain.setTargetAtTime(0.05 * boost ** 1.5 * clamp(rpm / 4500, 0.3, 1), t, 0.08);
@@ -394,6 +395,10 @@ export class EngineAudio {
       this.bovCooldown = 0.8;
       // アクセルオフ直後に回転が高いとき: 後燃えのパンパン
       if (rpm > 3800 && st.speed > 5) this.burbleTimer = 0.6 + Math.random() * 0.4;
+    }
+    // 自然吸気: 高回転からアクセルを戻すと 後燃えの「パパン」(ブローオフはなし)
+    if (!this.snd.turbo && this.lastThrottle > 0.7 && st.throttle < 0.2 && this.lastRpm > this.redline * 0.55 && this.bovCooldown <= 0 && this.started && st.speed > 5) {
+      this.burbleTimer = 0.5 + Math.random() * 0.5; this.bovCooldown = 0.8;
     }
     if (this.burbleTimer > 0) {
       this.burbleTimer -= dt;

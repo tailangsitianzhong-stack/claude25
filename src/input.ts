@@ -9,6 +9,7 @@ export class Input {
   resetRequested = false;
   pauseRequested = false;
   viewRequested = false;
+  modeRequested = false;
 
   private keys = new Set<string>();
   private padL = false; private padR = false;
@@ -31,6 +32,7 @@ export class Input {
       this.keys.add(e.code);
       if (e.code === 'KeyR') this.resetRequested = true;
       if ((e.code === 'KeyC' || e.code === 'KeyV') && !e.repeat) this.viewRequested = true;
+      if (e.code === 'KeyM' && !e.repeat) this.modeRequested = true;
       if (e.code === 'Escape' || e.code === 'KeyP') this.pauseRequested = true;
     });
     addEventListener('keyup', (e) => this.keys.delete(e.code));

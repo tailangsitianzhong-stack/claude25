@@ -132,8 +132,28 @@ function setView(v: View) {
 }
 
 const car = new Car(carById(settings.car));
+// ドライブモード: 車に複数あるときだけ 選べる (メニューと M キー)
+const modeIdx = () => Math.max(0, car.spec.modes.findIndex((m) => m.id === settings.driveMode));
+car.driveMode = modeIdx();
+function buildDriveRow() {
+  const modes = car.spec.modes;
+  settings.driveMode = modes[modeIdx()].id;
+  $('driveRow').style.display = modes.length > 1 ? '' : 'none';
+  document.querySelector<HTMLElement>('.seg[data-key="driveMode"]')!.innerHTML = modes.map((m) => `<button data-v="${m.id}">${m.name}</button>`).join('');
+}
+const toastEl = document.createElement('div');
+toastEl.style.cssText = 'position:fixed;left:50%;top:18%;transform:translateX(-50%);padding:6px 16px;border-radius:8px;background:rgba(10,12,16,.72);color:#fff;font:600 15px sans-serif;letter-spacing:.06em;pointer-events:none;opacity:0;transition:opacity .3s;z-index:30';
+document.body.appendChild(toastEl);
+let toastT = 0;
+function toast(msg: string) { toastEl.textContent = msg; toastEl.style.opacity = '1'; clearTimeout(toastT); toastT = window.setTimeout(() => (toastEl.style.opacity = '0'), 1400); }
+function cycleDriveMode() {
+  const modes = car.spec.modes;
+  if (modes.length < 2) return;
+  settings.driveMode = modes[(modeIdx() + 1) % modes.length].id; saveSettings(settings);
+  car.driveMode = modeIdx(); toast(`ドライブモード: ${modes[car.driveMode].name}`); syncSeg();
+}
 const input = new Input(canvas);
-const audio = new EngineAudio();
+const audio = new EngineAudio(car.spec.sound, car.spec.REDLINE);
 
 // ---------- quality ----------
 let tier: Tier;
@@ -306,6 +326,7 @@ function syncSeg() {
 }
 // 車の選択肢は 車の一覧 (cars.ts) から作る
 document.querySelector<HTMLElement>('.seg[data-key="car"]')!.innerHTML = CARS.map((c) => `<button data-v="${c.id}" title="${c.blurb}">${c.name}</button>`).join('');
+buildDriveRow();
 document.querySelectorAll<HTMLElement>('.seg').forEach((seg) => {
   seg.addEventListener('click', (e) => {
     const b = (e.target as HTMLElement).closest('button');
@@ -323,6 +344,7 @@ document.querySelectorAll<HTMLElement>('.seg').forEach((seg) => {
       setTimeout(() => location.reload(), 50);
       return;
     }
+    if (key === 'driveMode') { car.driveMode = modeIdx(); toast(`ドライブモード: ${car.spec.modes[car.driveMode].name}`); }
     if (key === 'quality') quality.setMode(settings.quality);
     if (key === 'tod') applyTod();
     if (key === 'steerUI') applySteerUI();
@@ -332,7 +354,7 @@ document.querySelectorAll<HTMLElement>('.seg').forEach((seg) => {
 });
 $('help').innerHTML = isTouch
   ? '左: ハンドルを回す か ◀▶ボタン(メニューで切替・離すとまっすぐ戻る) ／ 右: アクセル・ブレーキ(止まって長押しでバック) ／ 画面ドラッグで見回し<br>HAND=サイドブレーキ KICK=クラッチキック(ドリフトのきっかけ) ⟲=コースに戻る 視点=車内/車外の切替'
-  : 'W/↑ アクセル ・ S/↓ ブレーキ(止まって長押しでバック) ・ A D/←→ ハンドル(押し続けるほど切れる・高速ほどゆっくり) ・ Space サイドブレーキ ・ Shift/K クラッチキック(テールを出す)<br>ドラッグで見回し ・ C 視点切替(車内/車外) ・ R コースに戻る ・ Esc メニュー';
+  : 'W/↑ アクセル ・ S/↓ ブレーキ(止まって長押しでバック) ・ A D/←→ ハンドル(押し続けるほど切れる・高速ほどゆっくり) ・ Space サイドブレーキ ・ Shift/K クラッチキック(テールを出す)<br>ドラッグで見回し ・ C 視点切替(車内/車外) ・ R コースに戻る ・ M ドライブモード(対応車のみ) ・ Esc メニュー';
 
 // 踏切の試験: いちばん近い踏切を 30 秒「列車が来る」ことにする (メニューのボタン・T キー)
 function testTrain() {
@@ -533,6 +555,7 @@ function frame(now: number) {
   quality.frame(dt, state !== 'menu');
 
   if (input.pauseRequested) { input.pauseRequested = false; openMenu(); }
+  if (input.modeRequested) { input.modeRequested = false; cycleDriveMode(); }
   if (input.viewRequested) { input.viewRequested = false; setView(view === 'cockpit' ? 'chase' : 'cockpit'); }
   if (input.resetRequested) {
     input.resetRequested = false;

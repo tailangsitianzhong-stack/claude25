@@ -2,7 +2,28 @@
  * 車ごとの諸元 (CarSpec)。物理 (car.ts) が これを読む。車を足すときは `defineCar` で 1 台ぶん作って CARS に並べる。
  * 名前の大文字は 物理の式と 同じ記号 (式を そのまま読めるように)。エンブレム・ロゴ類は 入れない。
  */
-export type CarId = 'r33';
+export type CarId = 'r33' | 'aventador';
+
+/** ドライブモード: 変速の速さ・変速点・走行アシスト (トラクション/スタビリティ制御) の強さ */
+export interface DriveMode {
+  id: string;
+  name: string;
+  shiftUp: number;      // シフトアップのトルク切れ [s]
+  shiftDown: number;
+  upBase: number;       // アクセルを緩めたときの シフトアップ回転 [rpm]。踏むほど upBase + upSpan × 開度 まで引っ張る
+  upSpan: number;
+  assistScale: number;  // 走行アシストの強さ × (設定の強さ)
+}
+
+/** エンジン音の作り (audio.ts) */
+export interface SoundSpec {
+  cyl: number;          // 気筒数 (等間隔点火)
+  anchors: number[];    // ループ波形を作る回転数
+  pipeHz: number;       // 排気管の共鳴 [Hz] (低い = 太い音)
+  rough: number;        // 燃焼のばらつき (1 = 直6 並み。小さいほど なめらか)
+  drive: number;        // 排気のひずみ (荒さ)
+  turbo: boolean;       // 過給の笛・ブローオフを鳴らすか
+}
 
 export interface CarRaw {
   id: CarId;
@@ -38,17 +59,27 @@ export interface CarRaw {
   TURBO: boolean;
   /** ターボ付きのとき、過給が効かない (ブースト 0) ときの トルクの割合 */
   NA_FRAC: number;
+  /** 走行抵抗 / 接地 */
+  GRIP: number;          // タイヤのグリップ (路面の摩擦係数に掛ける)
+  DOWNFORCE: number;     // ダウンフォース [N/(m/s)²] (速度の2乗で 接地荷重が増える)
+  DF_FRONT: number;      // ダウンフォースの前軸の割合
+  FRONT_BASE: number;    // 4WD の前への配分 (ふだん)
+  FRONT_EXTRA: number;   // 後輪が滑りそうなとき 前へ上乗せする最大の割合
+  MODES?: DriveMode[];   // ドライブモード (なければ 1 つだけ)
+  sound: SoundSpec;
 }
 
 export interface CarSpec extends CarRaw {
   WHEELBASE: number;
   FRONT_PEAK: number;
   LOCK_SLIP: number;
+  modes: DriveMode[];
   torqueFull(rpm: number): number;
   torqueNA(rpm: number): number;
 }
 
 const TIRE_C = 1.45;
+const DEFAULT_MODE: DriveMode = { id: 'normal', name: '標準', shiftUp: 0.22, shiftDown: 0.15, upBase: 3000, upSpan: 4300, assistScale: 1 };
 
 export function defineCar(r: CarRaw): CarSpec {
   const torqueFull = (rpm: number) => {
@@ -68,6 +99,7 @@ export function defineCar(r: CarRaw): CarSpec {
     LOCK_SLIP: FRONT_PEAK * 0.3,
     torqueFull,
     torqueNA: (rpm) => torqueFull(rpm) * r.NA_FRAC,
+    modes: r.MODES ?? [DEFAULT_MODE],
   };
 }
 
@@ -82,7 +114,33 @@ export const R33 = defineCar({
   T_RPM: [800, 1500, 2000, 2500, 3000, 3500, 4400, 5000, 5500, 6000, 6800, 7500, 8000, 8400],
   T_NM: [80, 100, 130, 210, 290, 345, 368, 355, 340, 320, 289, 245, 200, 100],
   TURBO: true, NA_FRAC: 0.45,
+  GRIP: 1, DOWNFORCE: 0, DF_FRONT: 0.5, FRONT_BASE: 0.15, FRONT_EXTRA: 0.35,
+  sound: { cyl: 6, anchors: [800, 1300, 2000, 3000, 4300, 5800, 7400], pipeHz: 135, rough: 1, drive: 1, turbo: true },
 });
 
-export const CARS: CarSpec[] = [R33];
+/**
+ * ランボルギーニ アヴェンタドール LP700-4 (緑)。V12 6.5L 自然吸気 (700ps/8250rpm・690Nm/5500rpm)、7速シングルクラッチ (ISR)、
+ * ミッドシップの4WD (ふだんは ほぼ後輪駆動、後輪が滑りそうなとき前へ)。車重 約1.6t・前後 43:57。
+ * 変速: ストラダは ゆっくり (0.25 s)、スポーツは 速く、コルサは 最速 (0.07 s) で 高回転まで引っ張り、アシストも弱い
+ */
+export const AVENTADOR = defineCar({
+  id: 'aventador', name: 'アヴェンタドール LP700-4 (緑)', blurb: 'V12 自然吸気・ミッドシップ4WD・7速ISR。(外装・内装は準備中で R33 のまま)',
+  MASS: 1625, CG_FRONT: 1.54, CG_REAR: 1.16, CG_HEIGHT: 0.45, IZ: 2400,
+  WHEEL_R: 0.343, FINAL: 3.4, GEARS: [3.909, 2.438, 1.810, 1.458, 1.185, 0.967, 0.806], REVERSE_RATIO: 3.909, EFF: 0.9,
+  IDLE: 900, REDLINE: 8500, SHIFT_UP: 8150, AERO: 0.47, C_RR: 0.014,
+  TIRE_B_FRONT: 12, TIRE_B_REAR: 14, I_ENGINE: 0.3, I_WHEELS: 3.2,
+  HALF_WIDTH: 1.0, HALF_LENGTH: 2.4,
+  T_RPM: [900, 1500, 2000, 3000, 4000, 5000, 5500, 6500, 7500, 8250, 8500, 8800, 9000],
+  T_NM: [250, 320, 390, 480, 580, 665, 690, 680, 640, 596, 560, 300, 100],
+  TURBO: false, NA_FRAC: 1,
+  GRIP: 1.1, DOWNFORCE: 0.3, DF_FRONT: 0.45, FRONT_BASE: 0.08, FRONT_EXTRA: 0.42,
+  MODES: [
+    { id: 'strada', name: 'ストラダ', shiftUp: 0.25, shiftDown: 0.18, upBase: 2600, upSpan: 4200, assistScale: 1 },
+    { id: 'sport', name: 'スポーツ', shiftUp: 0.12, shiftDown: 0.09, upBase: 3800, upSpan: 4200, assistScale: 0.7 },
+    { id: 'corsa', name: 'コルサ', shiftUp: 0.07, shiftDown: 0.06, upBase: 5200, upSpan: 3000, assistScale: 0.35 },
+  ],
+  sound: { cyl: 12, anchors: [900, 1500, 2300, 3400, 4800, 6300, 7900], pipeHz: 190, rough: 0.45, drive: 0.85, turbo: false },
+});
+
+export const CARS: CarSpec[] = [R33, AVENTADOR];
 export const carById = (id: string): CarSpec => CARS.find((c) => c.id === id) ?? R33;

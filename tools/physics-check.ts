@@ -219,8 +219,8 @@ for (const assist of [1, 0.45]) {
 }
 
 // ---- コースを自動操縦で2周 ----
-for (const assist of [1, 0.45, 0]) {
-  const tr = new Track(); const c = new Car(); c.assist = assist;
+for (const [carSpec, assist] of [[CARS[0], 1], [CARS[0], 0.45], [CARS[0], 0], [CARS[1], 1], [CARS[1], 0.45]] as const) {
+  const tr = new Track(); const c = new Car(carSpec); c.assist = assist;
   const p = tr.startPose(3); c.reset(p.x, p.z, p.heading);
   const N = tr.N, curv: number[] = [];
   for (let i = 0; i < N; i++) { const a = tr.tan[(i - 2 + N) % N], b = tr.tan[(i + 2) % N]; curv.push(Math.acos(Math.min(1, a.x * b.x + a.z * b.z)) / 12); }
@@ -246,7 +246,7 @@ for (const assist of [1, 0.45, 0]) {
     prevS = q2.s;
     if (!finite(c)) break;
   }
-  check(`自動操縦で2周 assist=${assist}`, laps === 2 && off < 1, `ラップ ${times.map((x) => x.toFixed(1)).join(', ')}s, 路肩 ${off.toFixed(1)}s`);
+  check(`自動操縦で2周 ${carSpec.id} assist=${assist}`, laps === 2 && off < 1, `ラップ ${times.map((x) => x.toFixed(1)).join(', ')}s, 路肩 ${off.toFixed(1)}s`);
 }
 
 // ---- 車の諸元 (cars.ts): 数値の整合 ----

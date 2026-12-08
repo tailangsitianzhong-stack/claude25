@@ -81,6 +81,7 @@ export class Car {
   rpm: number;
   steer = 0;            // 入力を速度制限したもの -1..1
   delta = 0;            // 前輪の実舵角 [rad]
+  driveMode = 0;        // ドライブモード (spec.modes の番号)
   assist = 1;           // 0=なし .. 1=強 (トラクション/スタビリティ制御)
   driftAssist = 0;      // 0..1 ドリフトアシスト (滑ったら自動でカウンターステア)
   boost = 0;            // ターボの過給 0..1 (アクセルを踏んでも回転が低いと遅れて立ち上がる)
@@ -114,7 +115,8 @@ export class Car {
   private relT = 0;     // 舵が中立にある時間 [s]
 
   reset(x: number, z: number, heading: number) {
-    const { MASS, CG_FRONT, CG_REAR, CG_HEIGHT, IZ, WHEEL_R, FINAL, GEARS, REVERSE_RATIO, EFF, IDLE, REDLINE, SHIFT_UP, AERO, C_RR, TIRE_B_FRONT, TIRE_B_REAR, I_ENGINE, I_WHEELS, HALF_WIDTH, HALF_LENGTH, WHEELBASE, LOCK_SLIP, TURBO, torqueFull, torqueNA } = this.spec;
+    const { MASS, CG_FRONT, CG_REAR, CG_HEIGHT, IZ, WHEEL_R, FINAL, GEARS, REVERSE_RATIO, EFF, IDLE, REDLINE, SHIFT_UP, AERO, C_RR, TIRE_B_FRONT, TIRE_B_REAR, I_ENGINE, I_WHEELS, HALF_WIDTH, HALF_LENGTH, WHEELBASE, LOCK_SLIP, TURBO, GRIP, DOWNFORCE, DF_FRONT, FRONT_BASE, FRONT_EXTRA, torqueFull, torqueNA } = this.spec;
+    const mode = this.spec.modes[Math.min(this.driveMode, this.spec.modes.length - 1)];
     this.x = x; this.z = z; this.heading = heading;
     this.vx = this.vz = this.omega = 0;
     this.gear = 1; this.rpm = IDLE; this.steer = this.delta = 0;
@@ -127,7 +129,8 @@ export class Car {
 
   /** 前へ速さ v [m/s] で走っている状態にする (マップ移動の到着)。ギアは回転数が 2,500〜6,000 rpm に入る段 */
   launch(v: number) {
-    const { MASS, CG_FRONT, CG_REAR, CG_HEIGHT, IZ, WHEEL_R, FINAL, GEARS, REVERSE_RATIO, EFF, IDLE, REDLINE, SHIFT_UP, AERO, C_RR, TIRE_B_FRONT, TIRE_B_REAR, I_ENGINE, I_WHEELS, HALF_WIDTH, HALF_LENGTH, WHEELBASE, LOCK_SLIP, TURBO, torqueFull, torqueNA } = this.spec;
+    const { MASS, CG_FRONT, CG_REAR, CG_HEIGHT, IZ, WHEEL_R, FINAL, GEARS, REVERSE_RATIO, EFF, IDLE, REDLINE, SHIFT_UP, AERO, C_RR, TIRE_B_FRONT, TIRE_B_REAR, I_ENGINE, I_WHEELS, HALF_WIDTH, HALF_LENGTH, WHEELBASE, LOCK_SLIP, TURBO, GRIP, DOWNFORCE, DF_FRONT, FRONT_BASE, FRONT_EXTRA, torqueFull, torqueNA } = this.spec;
+    const mode = this.spec.modes[Math.min(this.driveMode, this.spec.modes.length - 1)];
     const fx = -Math.sin(this.heading), fz = -Math.cos(this.heading);
     this.vx = fx * v; this.vz = fz * v; this.vf = this.speed = v;
     const rpmAt = (g: number) => (v / WHEEL_R) * GEARS[g - 1] * FINAL * (60 / (2 * Math.PI));
@@ -138,7 +141,8 @@ export class Car {
 
   /** カウントダウン中: ニュートラルで空ぶかしだけできる */
   idle(dt: number, throttle: number) {
-    const { MASS, CG_FRONT, CG_REAR, CG_HEIGHT, IZ, WHEEL_R, FINAL, GEARS, REVERSE_RATIO, EFF, IDLE, REDLINE, SHIFT_UP, AERO, C_RR, TIRE_B_FRONT, TIRE_B_REAR, I_ENGINE, I_WHEELS, HALF_WIDTH, HALF_LENGTH, WHEELBASE, LOCK_SLIP, TURBO, torqueFull, torqueNA } = this.spec;
+    const { MASS, CG_FRONT, CG_REAR, CG_HEIGHT, IZ, WHEEL_R, FINAL, GEARS, REVERSE_RATIO, EFF, IDLE, REDLINE, SHIFT_UP, AERO, C_RR, TIRE_B_FRONT, TIRE_B_REAR, I_ENGINE, I_WHEELS, HALF_WIDTH, HALF_LENGTH, WHEELBASE, LOCK_SLIP, TURBO, GRIP, DOWNFORCE, DF_FRONT, FRONT_BASE, FRONT_EXTRA, torqueFull, torqueNA } = this.spec;
+    const mode = this.spec.modes[Math.min(this.driveMode, this.spec.modes.length - 1)];
     this.vx = this.vz = this.omega = this.rearSlip = 0;
     this.gear = 0;
     const target = IDLE + throttle * (REDLINE - 300 - IDLE);
@@ -152,14 +156,16 @@ export class Car {
   }
 
   update(dt: number, inp: CarInput, surf: Surface) {
-    const { MASS, CG_FRONT, CG_REAR, CG_HEIGHT, IZ, WHEEL_R, FINAL, GEARS, REVERSE_RATIO, EFF, IDLE, REDLINE, SHIFT_UP, AERO, C_RR, TIRE_B_FRONT, TIRE_B_REAR, I_ENGINE, I_WHEELS, HALF_WIDTH, HALF_LENGTH, WHEELBASE, LOCK_SLIP, TURBO, torqueFull, torqueNA } = this.spec;
+    const { MASS, CG_FRONT, CG_REAR, CG_HEIGHT, IZ, WHEEL_R, FINAL, GEARS, REVERSE_RATIO, EFF, IDLE, REDLINE, SHIFT_UP, AERO, C_RR, TIRE_B_FRONT, TIRE_B_REAR, I_ENGINE, I_WHEELS, HALF_WIDTH, HALF_LENGTH, WHEELBASE, LOCK_SLIP, TURBO, GRIP, DOWNFORCE, DF_FRONT, FRONT_BASE, FRONT_EXTRA, torqueFull, torqueNA } = this.spec;
+    const mode = this.spec.modes[Math.min(this.driveMode, this.spec.modes.length - 1)];
+    const assistE = this.assist * mode.assistScale;
     const sh = Math.sin(this.heading), ch = Math.cos(this.heading);
     const fx = -sh, fz = -ch;      // 前
     const rx = ch, rz = -sh;       // 右
     let vf = this.vx * fx + this.vz * fz;
     let vl = this.vx * rx + this.vz * rz;
     let omega = this.omega;
-    const mu = surf.mu;
+    const mu = surf.mu * GRIP;
     const sgnV = vf >= 0 ? 1 : -1;
     // 坂: 重力の進行方向・横方向の成分 (登りで減速、バンクで低い側へ) と、法線方向の荷重 (cos)
     const sgx = surf.gx ?? 0, sgz = surf.gz ?? 0;
@@ -220,14 +226,14 @@ export class Car {
     if (!reverse && this.shiftTimer === 0) {
       const r = wheelRpm(this.gear);
       // AT: 踏んでいるほど高回転まで引っ張る / 緩めると早めにシフトアップ
-      const upAt = drive > 0.9 ? SHIFT_UP : 3000 + drive * 4300;
+      const upAt = drive > 0.9 ? SHIFT_UP : mode.upBase + drive * mode.upSpan;
       // ダウンシフト: シフトダウン後の回転がシフトアップ点(3000rpm)を超えない範囲 (ハンチング防止)。
       // アクセルを踏み込み続けた (平滑化した開度が高い) ときだけキックダウンで高めにする
       const gap = this.gear > 1 ? GEARS[this.gear - 2] / GEARS[this.gear - 1] : 1.6;
       const downAt = Math.max(Math.min(1800, (0.85 * 3000) / gap), this.driveSlow > 0.75 ? 1800 + ((this.driveSlow - 0.75) / 0.25) * 1800 : 0);
       const settled = this.sinceShift > 0.8; // 変速直後は次の変速をしない (ハンチング防止)
-      if (this.gear < GEARS.length && (r > REDLINE - 250 || (settled && r > upAt && !holdGear))) { this.gear++; this.shiftTimer = 0.22; this.sinceShift = 0; }
-      else if (this.gear > 1 && (r < 1500 || (settled && r < downAt)) && wheelRpm(this.gear - 1) < SHIFT_UP - 900) { this.gear--; this.shiftTimer = 0.15; this.sinceShift = 0; }
+      if (this.gear < GEARS.length && (r > REDLINE - 250 || (settled && r > upAt && !holdGear))) { this.gear++; this.shiftTimer = mode.shiftUp; this.sinceShift = 0; }
+      else if (this.gear > 1 && (r < 1500 || (settled && r < downAt)) && wheelRpm(this.gear - 1) < SHIFT_UP - 900) { this.gear--; this.shiftTimer = mode.shiftDown; this.sinceShift = 0; }
       // ドリフトアシスト: 滑りながら踏んでいるのに回転が低い → 1段落としてパワーバンドに入れる
       else if (this.driftAssist > 0 && Math.abs(beta) > 0.15 && drive > 0.5 && this.gear > 1 && r < 4600 && this.sinceShift > 0.4 && wheelRpm(this.gear - 1) < 6900) { this.gear--; this.shiftTimer = 0.12; this.sinceShift = 0; }
     }
@@ -236,8 +242,9 @@ export class Car {
     // ---------- 荷重 ----------
     // 前後・左右とも、サスペンションの遅れ (ばね+ダンパー) を通した加速度で荷重移動させる。
     // アクセルを抜く/ブレーキ → 少し遅れてノーズが沈み、揺り戻しで一瞬リアが軽くなる (切り返しのきっかけ)
-    const W = MASS * G * cosN;
-    let Nf = W * CG_REAR / WHEELBASE - MASS * this.pitchA * CG_HEIGHT / WHEELBASE;
+    const dfz = DOWNFORCE * vf * vf;                       // ダウンフォース (速度の2乗)
+    const W = MASS * G * cosN + dfz;
+    let Nf = MASS * G * cosN * CG_REAR / WHEELBASE - MASS * this.pitchA * CG_HEIGHT / WHEELBASE + dfz * DF_FRONT;
     Nf = clamp(Nf, W * 0.2, W * 0.8);
     const Nr = W - Nf;
     // 旋回中は左右の荷重移動で軸全体のグリップが落ちる。前軸の方が大きく落ちる → 限界付近で弱アンダー。
@@ -314,17 +321,17 @@ export class Car {
     if (Fdrive !== 0) {
       const want = Math.max(clamp((Math.abs(Fdrive) * 0.85 / Dr0 - 0.55) / 0.45, 0, 1), clamp((Math.abs(kapR) - 0.04) / 0.12, 0, 1));
       const cut = Math.max(slide, clamp((aB - 0.25) / 0.2, 0, 1) * 0.6 * (1 - clamp((aB - 0.8) / 0.3, 0, 1)));
-      Fdf = Fdrive * (0.15 + 0.35 * want) * (1 - cut);
+      Fdf = Fdrive * (FRONT_BASE + FRONT_EXTRA * want) * (1 - cut);
       Fdrive -= Fdf;                                         // 以降 Fdrive は後輪の分
       // 前輪: 旋回に使っている横力を除いた余裕の範囲だけ駆動できる
       const capF = Math.max(0.1 * Df0, Math.sqrt(Math.max(0, (0.95 * Df0) ** 2 - Fyf0 * Fyf0)));
       if (Math.abs(Fdf) > capF) { Fdrive += Fdf - Math.sign(Fdf) * capF; Fdf = Math.sign(Fdf) * capF; }
       // TCS (アシスト): いまの旋回に必要な横力を残す範囲まで後輪の駆動を絞り、空転し始めたらさらに絞る
-      if (this.assist > 0 && kickK === 0 && drive > 0.02) {
+      if (assistE > 0 && kickK === 0 && drive > 0.02) {
         const tcCap = Math.max(0.15 * Dr0, Math.sqrt(Math.max(0, (0.95 * Dr0) ** 2 - Fyr0 * Fyr0)));
-        const cap = Dr0 + (tcCap - Dr0) * this.assist;
+        const cap = Dr0 + (tcCap - Dr0) * assistE;
         if (Math.abs(Fdrive) > cap) Fdrive = Math.sign(Fdrive) * cap;
-        Fdrive *= 1 - this.assist * clamp((Math.abs(kapR) - 0.05) / 0.08, 0, 1);
+        Fdrive *= 1 - assistE * clamp((Math.abs(kapR) - 0.05) / 0.08, 0, 1);
       }
     }
     if (relK > 0 && kickK === 0) Fdrive = Math.sign(Fdrive) * Math.min(Math.abs(Fdrive), Dr0 * (1 - 0.5 * relK));   // 離したら駆動を絞って後輪を食い付かせる
@@ -395,11 +402,11 @@ export class Car {
     // ドリフト・キック・サイドブレーキ中、舵を入れているときには効かない
     if (vfN > 3 && hb < 0.05 && kickK === 0 && Math.abs(beta) < 0.1 && Math.abs(this.rearSlip) < 0.12 * vref) {
       const released = clamp(1 - Math.abs(this.steer) / 0.1, 0, 1);
-      if (released > 0) omegaN *= Math.exp(-(7 + 6 * this.assist) * released * clamp((vfN - 3) / 4, 0, 1) * dt);
+      if (released > 0) omegaN *= Math.exp(-(7 + 6 * assistE) * released * clamp((vfN - 3) / 4, 0, 1) * dt);
     }
 
     // スタビリティアシスト: 大きく滑ったら舵角どおりのヨーへ引き戻す (サイドブレーキ中は効かせない)
-    if (this.assist > 0 && hb < 0.05 && vfN > 5 && kickK === 0) {
+    if (assistE > 0 && hb < 0.05 && vfN > 5 && kickK === 0) {
       // 目標ヨー = 舵角どおり、ただしグリップで出せる範囲 (0.9μg/v) まで
       const lim = (0.9 * mu * G) / vfN;
       // 舵を離して滑っているときは「車体を進行方向へ向ける」ヨーを目標にする。
@@ -410,14 +417,14 @@ export class Car {
       const over = omegaN * omegaRef >= 0 ? Math.abs(omegaN) - Math.abs(omegaRef) * 1.1 : Math.abs(omegaN);
       if (excess > 0 || over > 0) {
         const gain = Math.max(excess * 30, over * 4);
-        omegaN += (omegaRef - omegaN) * Math.min(1, this.assist * gain * dt);
+        omegaN += (omegaRef - omegaN) * Math.min(1, assistE * gain * dt);
       }
     }
 
     // ドリフトアシスト: 舵を離したら車体を進行方向へ向けて素早く戻す (カウンターステアだけだと戻りが遅い)
     // アシストなしでも同じ: 舵を離したら (戻したい意思) 車体を進行方向へ向ける。ただし強めすぎず「なし」らしさは残す。
     // (アシスト強/弱は上のスタビリティアシストが担当)
-    if ((this.driftAssist > 0 || this.assist === 0) && relK > 0 && hb < 0.05 && Math.hypot(vfN, vlN) > 3 && Math.abs(beta) < 1.7 && kickK === 0) {
+    if ((this.driftAssist > 0 || assistE === 0) && relK > 0 && hb < 0.05 && Math.hypot(vfN, vlN) > 3 && Math.abs(beta) < 1.7 && kickK === 0) {
       omegaN += (clamp(2.5 * beta, -0.9, 0.9) - omegaN) * Math.min(1, relK * (this.driftAssist > 0 ? 6 : 4.5) * dt);
     }
 
@@ -458,7 +465,8 @@ export class Car {
    * 戻り値: 衝突速度 [m/s] (0=当たっていない)
    */
   collideRail(cx: number, cz: number, nx: number, nz: number, limit: number) {
-    const { MASS, CG_FRONT, CG_REAR, CG_HEIGHT, IZ, WHEEL_R, FINAL, GEARS, REVERSE_RATIO, EFF, IDLE, REDLINE, SHIFT_UP, AERO, C_RR, TIRE_B_FRONT, TIRE_B_REAR, I_ENGINE, I_WHEELS, HALF_WIDTH, HALF_LENGTH, WHEELBASE, LOCK_SLIP, TURBO, torqueFull, torqueNA } = this.spec;
+    const { MASS, CG_FRONT, CG_REAR, CG_HEIGHT, IZ, WHEEL_R, FINAL, GEARS, REVERSE_RATIO, EFF, IDLE, REDLINE, SHIFT_UP, AERO, C_RR, TIRE_B_FRONT, TIRE_B_REAR, I_ENGINE, I_WHEELS, HALF_WIDTH, HALF_LENGTH, WHEELBASE, LOCK_SLIP, TURBO, GRIP, DOWNFORCE, DF_FRONT, FRONT_BASE, FRONT_EXTRA, torqueFull, torqueNA } = this.spec;
+    const mode = this.spec.modes[Math.min(this.driveMode, this.spec.modes.length - 1)];
     const sh = Math.sin(this.heading), ch = Math.cos(this.heading);
     const fx = -sh, fz = -ch, rx = ch, rz = -sh;
     let pen = 0, px = 0, pz = 0, side = 0;
@@ -478,7 +486,8 @@ export class Car {
    * 線分の範囲で反対側へはみ出した角を押し戻す。戻り値: 衝突速度 [m/s]
    */
   collideSegment(ax: number, az: number, bx: number, bz: number) {
-    const { MASS, CG_FRONT, CG_REAR, CG_HEIGHT, IZ, WHEEL_R, FINAL, GEARS, REVERSE_RATIO, EFF, IDLE, REDLINE, SHIFT_UP, AERO, C_RR, TIRE_B_FRONT, TIRE_B_REAR, I_ENGINE, I_WHEELS, HALF_WIDTH, HALF_LENGTH, WHEELBASE, LOCK_SLIP, TURBO, torqueFull, torqueNA } = this.spec;
+    const { MASS, CG_FRONT, CG_REAR, CG_HEIGHT, IZ, WHEEL_R, FINAL, GEARS, REVERSE_RATIO, EFF, IDLE, REDLINE, SHIFT_UP, AERO, C_RR, TIRE_B_FRONT, TIRE_B_REAR, I_ENGINE, I_WHEELS, HALF_WIDTH, HALF_LENGTH, WHEELBASE, LOCK_SLIP, TURBO, GRIP, DOWNFORCE, DF_FRONT, FRONT_BASE, FRONT_EXTRA, torqueFull, torqueNA } = this.spec;
+    const mode = this.spec.modes[Math.min(this.driveMode, this.spec.modes.length - 1)];
     const dx = bx - ax, dz = bz - az, L2 = dx * dx + dz * dz;
     if (L2 < 1e-6) return 0;
     const L = Math.sqrt(L2);
@@ -510,7 +519,8 @@ export class Car {
    * 相手の速度を引いた相対速度で撃力を計算する (追突なら速度差ぶんだけ当たる)。戻り値は衝突の相対速度
    */
   collideBox(cx: number, cz: number, ux: number, uz: number, hl: number, hw: number, vx: number, vz: number) {
-    const { MASS, CG_FRONT, CG_REAR, CG_HEIGHT, IZ, WHEEL_R, FINAL, GEARS, REVERSE_RATIO, EFF, IDLE, REDLINE, SHIFT_UP, AERO, C_RR, TIRE_B_FRONT, TIRE_B_REAR, I_ENGINE, I_WHEELS, HALF_WIDTH, HALF_LENGTH, WHEELBASE, LOCK_SLIP, TURBO, torqueFull, torqueNA } = this.spec;
+    const { MASS, CG_FRONT, CG_REAR, CG_HEIGHT, IZ, WHEEL_R, FINAL, GEARS, REVERSE_RATIO, EFF, IDLE, REDLINE, SHIFT_UP, AERO, C_RR, TIRE_B_FRONT, TIRE_B_REAR, I_ENGINE, I_WHEELS, HALF_WIDTH, HALF_LENGTH, WHEELBASE, LOCK_SLIP, TURBO, GRIP, DOWNFORCE, DF_FRONT, FRONT_BASE, FRONT_EXTRA, torqueFull, torqueNA } = this.spec;
+    const mode = this.spec.modes[Math.min(this.driveMode, this.spec.modes.length - 1)];
     const dx = this.x - cx, dz = this.z - cz;
     if (dx * dx + dz * dz > (hl + HALF_LENGTH + 1) ** 2) return 0;
     this.vx -= vx; this.vz -= vz;
@@ -541,7 +551,8 @@ export class Car {
 
   /** 角 (px,pz: 車の中心からの位置) が法線 (n1,n2) 向きに pen だけ食い込んだ接触の撃力 */
   private contact(pen: number, px: number, pz: number, n1: number, n2: number) {
-    const { MASS, CG_FRONT, CG_REAR, CG_HEIGHT, IZ, WHEEL_R, FINAL, GEARS, REVERSE_RATIO, EFF, IDLE, REDLINE, SHIFT_UP, AERO, C_RR, TIRE_B_FRONT, TIRE_B_REAR, I_ENGINE, I_WHEELS, HALF_WIDTH, HALF_LENGTH, WHEELBASE, LOCK_SLIP, TURBO, torqueFull, torqueNA } = this.spec;
+    const { MASS, CG_FRONT, CG_REAR, CG_HEIGHT, IZ, WHEEL_R, FINAL, GEARS, REVERSE_RATIO, EFF, IDLE, REDLINE, SHIFT_UP, AERO, C_RR, TIRE_B_FRONT, TIRE_B_REAR, I_ENGINE, I_WHEELS, HALF_WIDTH, HALF_LENGTH, WHEELBASE, LOCK_SLIP, TURBO, GRIP, DOWNFORCE, DF_FRONT, FRONT_BASE, FRONT_EXTRA, torqueFull, torqueNA } = this.spec;
+    const mode = this.spec.modes[Math.min(this.driveMode, this.spec.modes.length - 1)];
     this.x += n1 * pen; this.z += n2 * pen;
 
     // 接触点速度 (ワールドの角速度 ωy = -omega)

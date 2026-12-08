@@ -24,12 +24,13 @@ export interface Settings {
   trains: TrainsKey;    // 潮見: 電車の本数
   course: CourseKey;    // 潮見: 峠アタックのコース
   car: CarId;           // 乗る車
+  driveMode: string;    // ドライブモード (車の spec.modes の id。その車にない id は 先頭へ)
 }
 
 const KEY = 'cockpit-drive-settings-v1';
 
 export function loadSettings(): Settings {
-  const d: Settings = { quality: 'auto', tod: 'day', mode: 'free', assist: 'high', steerUI: 'wheel', stage: 'town', traffic: 'normal', trains: 'normal', course: 'w-up', car: 'r33' };
+  const d: Settings = { quality: 'auto', tod: 'day', mode: 'free', assist: 'high', steerUI: 'wheel', stage: 'town', traffic: 'normal', trains: 'normal', course: 'w-up', car: 'r33', driveMode: '' };
   try {
     const s = JSON.parse(localStorage.getItem(KEY) || '{}');
     const m = { ...d, ...s } as Settings;
@@ -42,6 +43,7 @@ export function loadSettings(): Settings {
     if (!['many', 'normal', 'few', 'off'].includes(m.trains)) m.trains = d.trains;
     if (!['w-up', 'w-down', 'e-up', 'e-down'].includes(m.course)) m.course = d.course;
     if (!CARS.some((c) => c.id === m.car)) m.car = d.car;
+    if (typeof m.driveMode !== 'string') m.driveMode = '';
     return m;
   } catch {
     return d;
