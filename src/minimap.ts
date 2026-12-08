@@ -49,7 +49,7 @@ export class Minimap {
       else {
         const t = Math.min(1, Math.max(0, h / 160)); r = 44 + 30 * t; gg = 66 + 14 * t; b = 42 + 22 * t;
         // 田畑: 作物ごとの色 (平らな所だけ)
-        const q = plotAt(x, z);
+        const q = stage.kind === 'town' ? plotAt(x, z) : null;
         if (q && q.crop && Math.abs(h - stage.terrain.shaped.sample(x, z)) < 0.25) [r, gg, b] = CROP_RGB[q.crop];
       }
       const o = (py * W + px) * 4; img.data[o] = r; img.data[o + 1] = gg; img.data[o + 2] = b; img.data[o + 3] = 255;

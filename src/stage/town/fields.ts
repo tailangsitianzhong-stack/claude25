@@ -52,6 +52,8 @@ export function buildFieldMap(st: TownStage, clears: { x: number; z: number; ux:
   const hf = st.terrain.hf, shaped = st.terrain.shaped, kind = st.terrain.kind;
   const ids = new Int32Array(nx * nz).fill(-1);
   const data = new Uint8Array(new ArrayBuffer(nx * nz * 4));
+  // 田畑は 潮見の南の平地だけ。ほかの地図 (瑞都など) は 座標が重なっても 普通の地面のまま
+  if (st.kind !== 'town') return { x0, z0, step, nx, nz, data, plots: 0, area: {} };
   const grad = { gx: 0, gz: 0 };
   const crop = new Uint8Array(nx * nz), orient = new Uint8Array(nx * nz), tint = new Uint8Array(nx * nz);
   for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
