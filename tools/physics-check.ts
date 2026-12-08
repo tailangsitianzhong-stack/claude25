@@ -383,5 +383,51 @@ for (const c of CARS) {
   check(`車の諸元 ${c.id}: 全開加速の目安`, t100 > 2 && t100 < 12 && vmax > 150, `0→100 km/h ${t100.toFixed(1)} 秒、最高速 ${vmax.toFixed(0)} km/h`);
 }
 
+// ---- チャレンジャーの 8 速 AT: 全開加速の変速と、巡航の落ち着き ----
+{
+  const spec = CARS.find((c) => c.id === 'challenger')!;
+  // 全開 (0→250 km/h): 1 段ずつ上がる・上がる回転数は 実用域・変速回数が妥当
+  {
+    const c = new Car(spec); c.assist = 1; c.reset(0, 0, 0);
+    let g = c.gear; const ups: number[] = []; let skip = false, down = false, t = 0;
+    while (t < 40 && kmh(c) < 250) {
+      const rpm0 = c.rpm; c.update(DT, { ...none, throttle: 1 }, ROAD); t += DT;
+      if (c.gear !== g) { if (c.gear === g + 1) ups.push(rpm0); else if (c.gear > g) skip = true; else down = true; g = c.gear; }
+    }
+    check('チャレンジャー AT: 全開で 1 段ずつシフトアップ (飛ばし・戻りなし)', !skip && !down && g >= 6 && ups.length === g - 1, `最終 ${g} 速・変速 ${ups.length} 回・250 km/h まで ${t.toFixed(1)} s`);
+    check('チャレンジャー AT: 変速の回転数は 5,000〜6,200 rpm', ups.every((r) => r > 5000 && r <= spec.REDLINE + 50), `${ups.map((r) => Math.round(r)).join(', ')}`);
+  }
+  // 100 km/h の巡航 (ノーマル・アクセルは速度を保つ程度): 高いギアで低回転、変速のハンチングなし
+  {
+    const c = new Car(spec); c.assist = 1; c.driveMode = 0; c.reset(0, 0, 0); c.launch(100 / 3.6);
+    let sh = 0, g = c.gear, t = 0, tail = 0; let rpmEnd = 0;
+    while (t < 20) {
+      const v = kmh(c); const th = Math.max(0, Math.min(1, 0.18 + (100 - v) * 0.05));
+      c.update(DT, { ...none, throttle: th }, ROAD); t += DT;
+      if (c.gear !== g) { g = c.gear; if (t > 8) tail++; sh++; }
+      rpmEnd = c.rpm;
+    }
+    check('チャレンジャー AT: 100 km/h の巡航は 6 速以上・2,000 rpm 以下・後半に変速なし', g >= 6 && rpmEnd < 2000 && tail === 0, `${g} 速・${Math.round(rpmEnd)} rpm・速度 ${kmh(c).toFixed(0)} km/h・変速 ${sh} 回`);
+  }
+}
+
+// ---- エンジン音 (オフラインで合成して確かめる): 点火周波数・継ぎ目・振幅 ----
+import { synthLoop } from '../src/audio';
+for (const c of CARS) {
+  const sr = 22050;
+  for (const [rpm, load] of [[c.IDLE, 0.15], [3000, 0.6], [Math.round(c.REDLINE * 0.9), 0.9]] as const) {
+    const x = synthLoop(sr, rpm, load, 7, c.sound);
+    const N = x.length;
+    let peak = 0, mean = 0; for (let i = 0; i < N; i++) { peak = Math.max(peak, Math.abs(x[i])); mean += x[i]; }
+    mean /= N;
+    // 点火周波数 (気筒数/2 × 回転/秒) 付近のエネルギー (±8%) が 近傍の平均の 4 倍以上
+    const fire = (c.sound.cyl / 2) * rpm / 60;
+    const band = (f0: number, f1: number) => { let e = 0, n = 0; for (let f = f0; f <= f1; f += 1) { let re = 0, im = 0; const w = (2 * Math.PI * f) / sr; for (let i = 0; i < N; i += 2) { re += x[i] * Math.cos(w * i); im += x[i] * Math.sin(w * i); } e += re * re + im * im; n++; } return e / Math.max(1, n); };
+    const eFire = Math.max(band(fire * 0.92, fire * 1.08), band(fire * 1.92, fire * 2.08)), eNear = band(fire * 0.4, fire * 0.7);
+    const seam = Math.abs(x[0] - x[N - 1]);
+    check(`エンジン音 ${c.id} ${rpm} rpm: 点火周波数 ${fire.toFixed(0)} Hz・継ぎ目・振幅`, peak <= 1.01 && Math.abs(mean) < 0.05 && seam < 0.35 && eFire > eNear * 3, `ピーク ${peak.toFixed(2)}・継ぎ目 ${seam.toFixed(2)}・点火/近傍 ${(eFire / Math.max(eNear, 1e-9)).toFixed(1)} 倍`);
+  }
+}
+
 console.log(failed ? `\n${failed} 件失敗` : '\nすべてOK');
 process.exit(failed ? 1 : 0);

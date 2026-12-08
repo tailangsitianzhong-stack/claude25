@@ -16,7 +16,7 @@ const VIEWS = {
   const p = await b.newPage({ viewport: { width: 1280, height: 720 } });
   p.on('pageerror', (e) => console.log('PE ' + e.message));
   await p.goto(URL);
-  await p.evaluate((car) => { sessionStorage.clear(); localStorage.setItem('cockpit-drive-settings-v1', JSON.stringify({ stage: 'circuit', quality: 'high', tod: 'day', car })); }, CAR);
+  await p.evaluate(([car, tod]) => { sessionStorage.clear(); localStorage.setItem('cockpit-drive-settings-v1', JSON.stringify({ stage: 'circuit', quality: 'high', tod: tod, car })); }, [CAR, process.env.TOD || 'day']);
   await p.goto(URL);
   await p.waitForFunction(() => document.getElementById('loading')?.style.display === 'none', null, { timeout: 180000 });
   await p.click('#start'); await p.waitForTimeout(2500);

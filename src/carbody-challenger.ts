@@ -87,12 +87,13 @@ export class ChallengerBody implements BodyLike {
   private drl: THREE.MeshStandardMaterial;
   private tailLamp: THREE.MeshStandardMaterial;
   private frontParts: THREE.Mesh[] = [];
+  private paint: THREE.MeshPhysicalMaterial;
 
   constructor() {
     const B = new Batcher();
 
     // ---------------- 材質 (艶のある黒。わずかな金属粉と青みで、真っ黒に潰れない) ----------------
-    const paint = new THREE.MeshPhysicalMaterial({ color: 0x08090b, metalness: 0.22, roughness: 0.3, clearcoat: 1, clearcoatRoughness: 0.03, sheen: 0.22, sheenColor: new THREE.Color(0x2c2e33), sheenRoughness: 0.5 });
+    const paint = this.paint = new THREE.MeshPhysicalMaterial({ color: 0x08090b, metalness: 0.22, roughness: 0.3, clearcoat: 1, clearcoatRoughness: 0.03, sheen: 0.22, sheenColor: new THREE.Color(0x2c2e33), sheenRoughness: 0.5, emissive: 0x0d0e12, emissiveIntensity: 0 });
     const under = new THREE.MeshStandardMaterial({ color: 0x0d0e10, roughness: 0.9 });
     const trim = new THREE.MeshStandardMaterial({ color: 0x050506, roughness: 0.35, side: THREE.DoubleSide });
     const black = new THREE.MeshStandardMaterial({ color: 0x060709, roughness: 0.6 });
@@ -513,6 +514,7 @@ export class ChallengerBody implements BodyLike {
   setCockpitView(v: boolean) { for (const m of this.frontParts) m.visible = !v; }
 
   setLights(head: boolean, brake: number) {
+    this.paint.emissiveIntensity = head ? 1 : 0;      // 夜は 周りが暗く 黒い車体が背景に消えるので わずかに持ち上げる
     this.headLamp.emissiveIntensity = head ? 1.6 : 0;
     this.drl.emissiveIntensity = head ? 1.6 : 0.9;
     this.tailLamp.emissiveIntensity = 0.08 + (head ? 0.7 : 0) + brake * 2.2;

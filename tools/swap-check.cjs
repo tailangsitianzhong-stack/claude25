@@ -43,6 +43,17 @@ const { chromium } = require('playwright');
     rounds.push(await snap());
   }
   
+  // A2. 外装の寸法が 諸元 (全長・全幅・全高の目安) と合う・室内の視点が 車内 (ルーフの下・ボンネットの上) にある
+  for (const id of ['r33', 'aventador', 'lfa', 'challenger']) {
+    await swap(id);
+    const d = await p.evaluate(() => {
+      const g = window.__game; g.body.group.updateMatrixWorld(true);
+      let min = [1e9, 1e9, 1e9], max = [-1e9, -1e9, -1e9];
+      g.body.group.traverse((o) => { if (!o.isMesh || !o.geometry) return; o.geometry.computeBoundingBox(); const b = o.geometry.boundingBox.clone().applyMatrix4(o.matrixWorld); const q = g.body.group.matrixWorld.clone().invert(); b.applyMatrix4(q); ['x', 'y', 'z'].forEach((k, i) => { min[i] = Math.min(min[i], b.min[k]); max[i] = Math.max(max[i], b.max[k]); }); });
+      return { w: max[0] - min[0], h: max[1], len: max[2] - min[2], half: g.car.spec.HALF_LENGTH, hw: g.car.spec.HALF_WIDTH, eye: g.cockpit.eye.toArray() };
+    });
+    ok(`外装の寸法 ${id}`, d.len > d.half * 2 * 0.9 && d.len < d.half * 2 * 1.12 && d.w > d.hw * 2 * 0.95 && d.w < d.hw * 2 * 1.2 && d.h > 1.05 && d.h < 1.6 && d.eye[1] < d.h - 0.1 && d.eye[1] > 0.8, `全長 ${d.len.toFixed(2)} (諸元 ${(d.half * 2).toFixed(2)}) 全幅 ${d.w.toFixed(2)} 全高 ${d.h.toFixed(2)} 目の高さ ${d.eye[1].toFixed(2)}`);
+  }
   // B. 走りながら: 位置・向き・速度 (と 横滑り) が引き継がれる
   await p.evaluate(() => window.__game.launch(22)); await p.waitForTimeout(800);
   for (const to of ['lfa', 'challenger', 'aventador', 'r33']) {

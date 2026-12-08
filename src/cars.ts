@@ -209,7 +209,7 @@ export const CHALLENGER = defineCar({
   GRIP: 1.0, DOWNFORCE: 0, DF_FRONT: 0.5, FRONT_BASE: 0, FRONT_EXTRA: 0,
   TRACK: 1.6, LSD: 2.5, ROLL_FRONT: 0.6, TRACTION: 1.5,   // 機械式 LSD。広い後輪タイヤ+荷重移動で 発進は 横グリップより食いつく
   MODES: [
-    { id: 'normal', name: 'ノーマル', shiftUp: 0.18, shiftDown: 0.12, upBase: 2600, upSpan: 3400, assistScale: 1 },
+    { id: 'normal', name: 'ノーマル', shiftUp: 0.18, shiftDown: 0.12, upBase: 1700, upSpan: 3800, assistScale: 1 },     // 8 速なので 軽い踏み方では 早めに高いギアへ (100 km/h 巡航は 6 速 約 1,900 rpm)
     { id: 'sport', name: 'スポーツ', shiftUp: 0.1, shiftDown: 0.08, upBase: 3400, upSpan: 2600, assistScale: 0.65 },
     { id: 'track', name: 'トラック', shiftUp: 0.07, shiftDown: 0.06, upBase: 4200, upSpan: 1800, assistScale: 0.35 },
   ],
