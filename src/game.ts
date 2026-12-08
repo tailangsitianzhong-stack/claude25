@@ -117,10 +117,13 @@ const mirrorCam = new THREE.PerspectiveCamera();
 mirrorCam.matrixAutoUpdate = false;
 chassis.add(mirrorCam);
 
-const carSpec = carById(settings.car);
-const cockpit: CockpitLike = carSpec.id === 'aventador' ? new AventadorCockpit(mirrorRT.texture) : carSpec.id === 'lfa' ? new LfaCockpit(mirrorRT.texture) : new Cockpit(mirrorRT.texture);
+// 車まわり (外装・内装・諸元・物理) は applyCar() で 読み込み直しなしに 差し替えられる
+let carSpec = carById(settings.car);
+const makeCockpit = (id: string): CockpitLike => id === 'aventador' ? new AventadorCockpit(mirrorRT.texture) : id === 'lfa' ? new LfaCockpit(mirrorRT.texture) : new Cockpit(mirrorRT.texture);
+const makeBody = (id: string): BodyLike => id === 'aventador' ? new AventadorBody() : id === 'lfa' ? new LfaBody() : new CarBody();
+let cockpit: CockpitLike = makeCockpit(carSpec.id);
 chassis.add(cockpit.group);
-const body: BodyLike = carSpec.id === 'aventador' ? new AventadorBody() : carSpec.id === 'lfa' ? new LfaBody() : new CarBody();
+let body: BodyLike = makeBody(carSpec.id);
 const hasCockpit = true;
 chassis.add(body.group);
 carRoot.add(body.wheels);
@@ -138,7 +141,7 @@ function setView(v: View) {
   resize();
 }
 
-const car = new Car(carSpec);
+let car = new Car(carSpec);
 // ドライブモード: 車に複数あるときだけ 選べる (メニューと M キー)
 const modeIdx = () => Math.max(0, car.spec.modes.findIndex((m) => m.id === settings.driveMode));
 car.driveMode = modeIdx();
@@ -167,14 +170,18 @@ let tier: Tier;
 let frameCounter = 0;
 const quality = new QualityManager((t) => {
   tier = t;
-  const h = Math.round(t.mirrorW * (cockpit.mirrorH / cockpit.mirrorW));
-  mirrorRT.setSize(t.mirrorW, h);
+  sizeMirror();
   world.applyQuality(t);
   updatePixelRatio();
   if (town) { town.traffic.maxAgents = trafficCount(); town.trains.freq = settings.trains; }
   if (trafficScene) trafficScene.parkDist = t.drawDist <= 750 ? 150 : t.drawDist <= 1100 ? 210 : 260;
 }, isTouch);
 
+/** ルームミラーの描画先の大きさ (画質の幅 × 車ごとの鏡の縦横比) */
+function sizeMirror() {
+  if (!tier) return;
+  mirrorRT.setSize(tier.mirrorW, Math.round(tier.mirrorW * (cockpit.mirrorH / cockpit.mirrorW)));
+}
 function updatePixelRatio() {
   if (!tier) return;
   renderer.setPixelRatio(Math.min(devicePixelRatio, tier.pixelRatio));
@@ -330,6 +337,68 @@ function wheelsHtml(w: number[]) { return `<span class="whl">${loadCell(w[0])}${
 function tempBar(v: number) { const n = Math.max(0, Math.min(8, Math.round(v * 8))); return '▮'.repeat(n) + '▯'.repeat(8 - n); }
 function applySteerUI() { document.body.classList.toggle('steer-btn', settings.steerUI === 'button'); }
 applySteerUI();
+
+/**
+ * 車の外装・内装は 作るのに 0.1〜0.6 秒かかる (ロフト形状の生成) ので、一度作ったものは 持っておく。
+ * 差し替えるときは シーンから外す/つなぐだけ。GPU の資源も そのまま (全車種ぶんで 数 MB。作り直し・再コンパイルを避ける)。
+ * メニューが開いている間に 他の車も 先に作って シェーダーも コンパイルしておく (prewarmCars)
+ */
+const carParts = new Map<string, { cockpit: CockpitLike; body: BodyLike }>([[carSpec.id, { cockpit, body }]]);
+function partsOf(id: string) {
+  let p = carParts.get(id);
+  if (!p) { p = { cockpit: makeCockpit(id), body: makeBody(id) }; carParts.set(id, p); }
+  return p;
+}
+let prewarmTimer = 0;
+/** メニューを開いている間 (ゲームが止まっている間) に、まだ作っていない車を 1 台ずつ作って シェーダーを用意する */
+function prewarmCars() {
+  clearTimeout(prewarmTimer);
+  const next = CARS.find((c) => !carParts.has(c.id));
+  if (!next || state !== 'menu') return;
+  prewarmTimer = window.setTimeout(() => {
+    if (state !== 'menu') return;       // 走り出したら やめる (次にメニューを開いたとき 続ける)
+    const p = partsOf(next.id);
+    try {   // 環境マップ・光を つけて シェーダーだけ先にコンパイル (初めて映す瞬間に 引っかからないように)
+      p.cockpit.setLight({ day: 0.22, sunset: 0.15, night: 0.06 }[settings.tod]);
+      p.cockpit.setEnvMap(world.envMap); p.body.setEnvMap(world.envMap);
+      renderer.compile(p.cockpit.group, camera, world.scene); renderer.compile(p.body.group, camera, world.scene); renderer.compile(p.body.wheels, camera, world.scene);
+    } catch { /* 先にコンパイルできなくても 初めて映すときに 作られる */ }
+    prewarmCars();
+  }, 400);
+}
+
+/**
+ * 車を差し替える (読み込み直しなし)。ステージはそのまま、位置・向き・速度は引き継ぐ。
+ * 外装・内装を つなぎ替える → 諸元・物理・視点・メーター・ドライブモードを合わせる。
+ * 戻り値: 差し替えたか (同じ車なら false)
+ */
+function applyCar(id: string): boolean {
+  const spec = carById(id);
+  if (spec.id === carSpec.id) return false;
+  const next = partsOf(spec.id);          // 先に用意する: 途中で失敗しても 元の車が残る
+  const old = car;
+  chassis.remove(cockpit.group); chassis.remove(body.group); carRoot.remove(body.wheels);
+  carSpec = spec; cockpit = next.cockpit; body = next.body;
+  chassis.add(cockpit.group); chassis.add(body.group); carRoot.add(body.wheels);
+  // 物理: 新しい車に 位置・向き・速度 (横滑りも) を移す。ギアと回転は 速さに合う段へ
+  const nc = new Car(spec);
+  nc.reset(old.x, old.z, old.heading);
+  if (old.vf > 1) nc.launch(old.vf);
+  nc.vx = old.vx; nc.vz = old.vz; nc.omega = old.omega;
+  nc.assist = ASSIST_VALUE[settings.assist]; nc.driftAssist = DRIFT_ASSIST_VALUE[settings.assist];
+  car = nc;
+  car.driveMode = modeIdx();
+  buildDriveRow();
+  // 見た目: 環境・明るさ・視点・ミラー・視野角
+  cockpit.setLight({ day: 0.22, sunset: 0.15, night: 0.06 }[settings.tod]);
+  cockpit.setEnvMap(world.envMap); body.setEnvMap(world.envMap);
+  cockpit.head.visible = view === 'chase';
+  body.setCockpitView(view === 'cockpit');
+  cockpit.group.visible = hasCockpit;
+  sizeMirror();
+  resize();
+  return true;
+}
 function syncSeg() {
   document.querySelectorAll<HTMLElement>('.seg').forEach((seg) => {
     const key = seg.dataset.key as keyof Settings;
@@ -408,6 +477,7 @@ function openMenu() {
   $('restart').style.display = 'block';
   $('start').textContent = '再開';
   document.body.classList.remove('playing');
+  prewarmCars();
 }
 $('start').addEventListener('click', () => void enterPlay(false));
 $('restart').addEventListener('click', () => void enterPlay(true));
@@ -741,6 +811,7 @@ if (firstArrive) { arriveAt = firstArrive; waitDeparture(); }   // resetCar で�
 else $('loading').style.display = 'none';
 syncSeg();
 QualityManager.calibrate().then((hz) => {
+  prewarmCars();
   quality.refreshHz = hz;
   quality.setMode(settings.quality);
   resize();
@@ -749,7 +820,7 @@ QualityManager.calibrate().then((hz) => {
 });
 
 // デバッグ/テスト用
-(window as unknown as { __game: unknown }).__game = { car, audio, drift, track, stage, scenery, world, settings, quality, input, cockpit, body, camera, setView, renderer, get state() { return state; },
+(window as unknown as { __game: unknown }).__game = { get car() { return car; }, applyCar, audio, drift, track, stage, scenery, world, settings, quality, input, get cockpit() { return cockpit; }, get body() { return body; }, camera, setView, renderer, get state() { return state; },
   setDebugCam: (c: number[] | null) => { debugCam = c; if (!c) setView(view); else body.setCockpitView(false); },
   place: (x: number, z: number, heading: number, y: number) => { car.reset(x, z, heading); stage.setLevel?.(y); snapGround(); },
   get touge() { return touge; }, traffic: town?.traffic,
