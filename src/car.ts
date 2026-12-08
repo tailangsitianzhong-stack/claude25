@@ -117,12 +117,14 @@ export class Car {
   tireTemp = 0.8;
   /** ブレーキの温度 (正規化。0.7 を超えるとフェード = 効きが落ちる)。強い減速のくり返しや 長い下りで上がる */
   brakeTemp = 0;
+  /** 前輪のブレーキロック 0..1 (アシストなし/弱いときだけ。ロックすると制動力が落ち 前輪の横力が抜ける = 曲がらない) */
+  brakeLock = 0;
 
   reset(x: number, z: number, heading: number) {
     const { MASS, CG_FRONT, CG_REAR, CG_HEIGHT, IZ, WHEEL_R, FINAL, GEARS, REVERSE_RATIO, EFF, IDLE, REDLINE, SHIFT_UP, AERO, C_RR, TIRE_B_FRONT, TIRE_B_REAR, I_ENGINE, I_WHEELS, HALF_WIDTH, HALF_LENGTH, WHEELBASE, LOCK_SLIP, TURBO, GRIP, DOWNFORCE, DF_FRONT, FRONT_BASE, FRONT_EXTRA, torqueFull, torqueNA } = this.spec;
     const mode = this.spec.modes[Math.min(this.driveMode, this.spec.modes.length - 1)];
     this.x = x; this.z = z; this.heading = heading;
-    this.tireTemp = 0.8; this.brakeTemp = 0;
+    this.tireTemp = 0.8; this.brakeTemp = 0; this.brakeLock = 0;
     this.vx = this.vz = this.omega = 0;
     this.gear = 1; this.rpm = IDLE; this.steer = this.delta = 0;
     this.speed = this.vf = this.vl = this.beta = 0;
@@ -374,13 +376,18 @@ export class Car {
     const brakeTotal = brakePedal > 0.01 ? brakePedal * mu * W * 0.98 * fade : 0;
     // 前寄りのブレーキバランス (後輪は荷重比の75%まで): ブレーキを残して曲がっても (トレイルブレーキ) リアが出すぎない
     const Br = brakeTotal * (Nr / W) * 0.75;
-    const Bf = Math.min(brakeTotal - Br, Df0 * 0.98);
+    // 前輪のロック: 踏みすぎて前輪の限界を超えると、アシスト (ABS) がなければロックして制動力が落ち、横力が抜ける。
+    // ABS はアシストが強いほど効く (アシスト 1 以上で完全にロックを防ぐ)
+    const demandF = brakeTotal - Br;
+    const lockRaw = clamp((demandF / Math.max(Df0, 1) - 1.02) / 0.25, 0, 1) * (1 - clamp(assistE, 0, 1)) * clamp(Math.abs(vf) / 4, 0, 1);
+    this.brakeLock += (lockRaw - this.brakeLock) * Math.min(1, dt * 14);
+    const Bf = Math.min(demandF, Df0 * (0.98 - 0.14 * this.brakeLock));
 
     // ---------- 摩擦円: ブレーキ/前輪駆動ぶん横力を削る ----------
     const rearUsed = Math.min(Dr0, Math.abs(FxR) + Br);
     const availR = Br > 0 ? Math.max(Dr0 * 0.2, Math.sqrt(Dr0 * Dr0 - rearUsed * rearUsed)) : Dr0;
     const frontLong = Math.min(Df0, Bf + Math.abs(Fdf));
-    const availF = Math.max(Df0 * 0.4, Math.sqrt(Math.max(0, Df0 * Df0 - frontLong * frontLong)));
+    const availF = Math.max(Df0 * 0.4, Math.sqrt(Math.max(0, Df0 * Df0 - frontLong * frontLong))) * (1 - 0.75 * this.brakeLock);
     const Fyf = clamp(Fyf0, -availF, availF);
     const Fyr = clamp(FyR0 * lowK, -availR, availR);
     const cd = Math.cos(delta), sd = Math.sin(delta);
@@ -474,7 +481,7 @@ export class Car {
 
     const sp = Math.abs(vf);
     const tireSlip = Math.max(Math.abs(alphaF) - 0.1, Math.abs(alphaR) - 0.09, 0) * 3.5 * k;
-    const lockSlip = (this.rearSlip < -0.3 * sp && sp > 3 ? 0.7 : 0) + (brakePedal > 0.9 && sp > 25 ? 0.15 : 0);
+    const lockSlip = (this.rearSlip < -0.3 * sp && sp > 3 ? 0.7 : 0) + this.brakeLock * 0.8 + (brakePedal > 0.9 && sp > 25 ? 0.15 : 0);
     const slipTarget = clamp(tireSlip + this.wheelspin + lockSlip, 0, 1) * clamp(sp / 6, 0, 1);
     this.slip += (slipTarget - this.slip) * Math.min(1, dt * 12);
   }

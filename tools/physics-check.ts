@@ -256,6 +256,23 @@ for (const spec of CARS) for (const assist of [1, 0.45, 0]) {
   check('ブレーキ: 1 回の全力制動ではフェードしない', e2.brakeTemp < 0.7, `温度 ${e2.brakeTemp.toFixed(2)}`);
 }
 
+// ---- ブレーキのロック (アシストなし) と ABS ----
+{
+  // 100km/h で 直進のまま 全力ブレーキ: アシストなしは前輪がロックして 制動距離が少し伸びる。ABS (アシスト 1) はロックしない
+  const stopDist = (assist: number, steer = 0) => {
+    const c = new Car(); c.assist = assist; c.reset(0, 0, 0); c.vz = -100 / 3.6; let d = 0, t = 0, lockMax = 0, h0 = 0, dev = 0;
+    while (kmh(c) > 5 && t < 10) { const z0 = c.z; c.update(DT, { ...none, brake: 1, steer }, ROAD); d += Math.abs(c.z - z0); t += DT; lockMax = Math.max(lockMax, c.brakeLock); dev = Math.max(dev, Math.abs(c.heading - h0)); }
+    return { d, lockMax, x: Math.abs(c.x) };
+  };
+  const abs = stopDist(1), noAbs = stopDist(0);
+  check('ABS (アシスト 1): ロックしない', abs.lockMax < 0.05, `ロック最大 ${abs.lockMax.toFixed(2)}、制動 ${abs.d.toFixed(1)}m`);
+  check('アシストなし: 全力ブレーキでロックし 制動が伸びる', noAbs.lockMax > 0.3 && noAbs.d > abs.d * 1.02 && noAbs.d < abs.d * 1.35, `ロック最大 ${noAbs.lockMax.toFixed(2)}、制動 ${noAbs.d.toFixed(1)}m (ABS ${abs.d.toFixed(1)}m)`);
+  // 前輪ロック中は舵を切っても曲がらない (ABS ありは 曲がれる)
+  const turned = (assist: number) => { const c = new Car(); c.assist = assist; c.reset(0, 0, 0); c.vz = -80 / 3.6; let t = 0; while (t < 1.2) { c.update(DT, { ...none, brake: 1, steer: 0.6 }, ROAD); t += DT; } return Math.abs(c.x); };
+  const xAbs = turned(1), xLock = turned(0);
+  check('ロック中は曲がれない (アンダーステア)', xLock < xAbs * 0.9, `1.2 秒で 横 ABS ${xAbs.toFixed(2)}m / ロック ${xLock.toFixed(2)}m`);
+}
+
 // ---- コースを自動操縦で2周 ----
 for (const [carSpec, assist] of [[CARS[0], 1], [CARS[0], 0.45], [CARS[0], 0], [CARS[1], 1], [CARS[1], 0.45], [CARS[2], 1], [CARS[2], 0.45]] as const) {
   const tr = new Track(); const c = new Car(carSpec); c.assist = assist;
