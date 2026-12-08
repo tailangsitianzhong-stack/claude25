@@ -322,6 +322,21 @@ for (const spec of CARS) {
   check('舵+キック (アシストなし) では空転できる', spin > 0.5, `空転最大 ${spin.toFixed(2)}`);
 }
 
+// ---- チャレンジャー (重い後輪駆動・大トルク) の性格 ----
+{
+  const spec = CARS.find((c) => c.id === 'challenger')!;
+  const t100 = (assist: number) => { const c = new Car(spec); c.assist = assist; c.reset(0, 0, 0); let t = 0; while (t < 15 && kmh(c) < 100) { c.update(DT, { ...none, throttle: 1 }, ROAD); t += DT; } return t; };
+  const a1 = t100(1), a0 = t100(0);
+  check('チャレンジャー: 0→100 は 実車 (3.6〜3.9 s) に近く、アシストで遅くなりすぎない', a1 > 3.6 && a1 < 4.6 && a0 < a1 + 0.3, `アシスト 1: ${a1.toFixed(2)} s / なし: ${a0.toFixed(2)} s`);
+  const brake = (assist: number) => { const c = new Car(spec); c.assist = assist; c.reset(0, 0, 0); c.vz = -100 / 3.6; let d = 0, t = 0; while (kmh(c) > 3 && t < 10) { const z = c.z; c.update(DT, { ...none, brake: 1 }, ROAD); d += Math.abs(c.z - z); t += DT; } return d; };
+  const d1 = brake(1);
+  check('チャレンジャー: 制動 100→0 は 重いぶん 長め (30〜42 m)', d1 > 30 && d1 < 42, `${d1.toFixed(1)} m`);
+  // 旋回の出口 (50km/h・2 速・舵 0.5) で全開: アシストありは 尻が出ない、アシストなしは 出る (大トルクの後輪駆動らしさ)
+  const exit = (assist: number) => { const c = new Car(spec); c.assist = assist; c.reset(0, 0, 0); c.vz = -50 / 3.6; c.gear = 2; let b = 0; for (let t = 0; t < 4; t += DT) { c.update(DT, { ...none, throttle: 1, steer: 0.5 }, ROAD); b = Math.max(b, Math.abs(c.beta)); } return b * 57.3; };
+  const e1 = exit(1), e45 = exit(0.45), e0 = exit(0);
+  check('チャレンジャー: 旋回の出口の全開 — アシストありは安定・なしは尻が出る', e1 < 8 && e45 < 12 && e0 > 25, `最大スリップ角 アシスト 1: ${e1.toFixed(0)}° / 0.45: ${e45.toFixed(0)}° / なし: ${e0.toFixed(0)}°`);
+}
+
 // ---- コースを自動操縦で2周 ----
 for (const [carSpec, assist] of [[CARS[0], 1], [CARS[0], 0.45], [CARS[0], 0], [CARS[1], 1], [CARS[1], 0.45], [CARS[2], 1], [CARS[2], 0.45], [CARS[3], 1], [CARS[3], 0.45]] as const) {
   const tr = new Track(); const c = new Car(carSpec); c.assist = assist;
