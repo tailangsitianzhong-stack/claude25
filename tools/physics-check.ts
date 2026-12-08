@@ -218,6 +218,28 @@ for (const assist of [1, 0.45]) {
   check('横傾斜で低い側へ流れるが安定', c.x < -0.05 && Math.abs(c.omega) < 0.3 && finite(c), `3秒で横 ${c.x.toFixed(2)}m, ヨー ${c.omega.toFixed(3)}rad/s`);
 }
 
+// ---- ハンドルを離したら どの車・速度でも すぐ直進へ収束する (「離しても勝手に曲がる」の回帰) ----
+// アシストあり: 1 秒以内に ω<0.05 かつ β<0.08、離した後の回頭 12° 以内。アシストなし (assist=0) は 高速・長い全舵だけ 逆向きに振られるので 情報として最大値を出す
+for (const spec of CARS) for (const assist of [1, 0.45, 0]) {
+  let worstT = 0, worstDh = 0, worstCase = '';
+  for (const v of [30, 60, 100, 150]) for (const hold of [0.3, 1.0, 2.5]) for (const steer of [0.5, 1]) {
+    const c = new Car(spec); c.assist = assist; c.driftAssist = assist === 1 ? 1 : assist === 0.45 ? 0.5 : 0; c.reset(0, 0, 0); c.vz = -v / 3.6;
+    c.gear = v < 45 ? 2 : v < 80 ? 3 : v < 120 ? 4 : 5;
+    let t = 0, integ = 0;
+    const drive = (st: number) => { const e = v - kmh(c); integ += e * DT; return { throttle: Math.max(0, Math.min(1, 0.2 + e * 0.08 + integ * 0.02)), brake: e < -3 ? Math.min(1, -e * 0.03) : 0, steer: st, handbrake: 0 }; };
+    while (t < 1) { c.update(DT, drive(0), ROAD); t += DT; }
+    t = 0; while (t < hold) { c.update(DT, drive(steer), ROAD); t += DT; }
+    const h0 = c.heading; let tt = 0, settle = -1;
+    while (tt < 4) { c.update(DT, { throttle: 0.2, brake: 0, steer: 0, handbrake: 0 }, ROAD); tt += DT; if (settle < 0 && Math.abs(c.omega) < 0.05 && Math.abs(c.beta) < 0.08) settle = tt; }
+    const dh = Math.abs(((c.heading - h0 + Math.PI * 3) % (Math.PI * 2) - Math.PI) * 180 / Math.PI);
+    const st = settle < 0 ? 9 : settle;
+    if (st > worstT) worstT = st;
+    if (dh > worstDh) { worstDh = dh; worstCase = `${v}km/h 全舵${hold}s`; }
+  }
+  const ok = assist === 0 ? worstT < 2 : worstT < 1 && worstDh < 12;
+  check(`ハンドルを離すと収束 ${spec.id} assist=${assist}`, ok && Number.isFinite(worstT), `最長 ${worstT.toFixed(2)}s、離した後の回頭 最大 ${worstDh.toFixed(0)}° (${worstCase})`);
+}
+
 // ---- コースを自動操縦で2周 ----
 for (const [carSpec, assist] of [[CARS[0], 1], [CARS[0], 0.45], [CARS[0], 0], [CARS[1], 1], [CARS[1], 0.45], [CARS[2], 1], [CARS[2], 0.45]] as const) {
   const tr = new Track(); const c = new Car(carSpec); c.assist = assist;
