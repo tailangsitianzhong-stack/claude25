@@ -10,6 +10,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { makeCanvas, mulberry32 } from '../../textures';
 import { SCALE } from '../scale';
 import type { Building, Prop, Signal, TownData } from './blocks';
+import type { Terrace } from './terrace';
 import { signalPhase } from './signals';
 import { PODIUM_FH, towerParts, type PartSkin } from './tower';
 import { ATRIUM, mallAtria } from './extras';
@@ -31,6 +32,7 @@ const R_GLASS = px(512, 640, 512, 256);  // カーテンウォール 8 スパン
 const R_RES = px(0, 896, 512, 128);      // タワーマンションのバルコニー 8 × 2 階
 const R_LIT = px(640, 512, 128, 128);    // 夜に光る面 (冠)
 const R_RED = px(768, 512, 128, 128);    // 航空障害灯
+const R_STONE = px(896, 512, 128, 128);  // 石積み (D4 の段の壁)。1 区画 = 2 m 四方
 
 function atlas(aniso: number) {
   const day = makeCanvas(A, A), night = makeCanvas(A, A);
@@ -116,6 +118,16 @@ function atlas(aniso: number) {
     g.fillStyle = '#d6d3cc'; g.fillRect(x, y + 8, 3, 46);                            // 仕切り
     e.fillStyle = warm(); e.fillRect(x + 4, y + 8, 56, 30);
     e.fillStyle = 'rgba(0,0,0,.4)'; e.fillRect(x + 31, y + 8, 2, 30);
+  }
+  // 石積み: 互い違いの 切石 (約 0.5 × 0.33 m)、目地は暗く。区画の上下・左右で つながるように 6 段 × 4 個
+  g.fillStyle = '#6f6c66'; g.fillRect(896, 512, 128, 128);
+  for (let j = 0; j < 6; j++) for (let i = -1; i < 4; i++) {
+    const x = 896 + i * 32 + (j % 2) * 16, y = 512 + j * 128 / 6, w = 32, h = 128 / 6;
+    const t = 0.82 + rnd() * 0.22, c = (v: number) => Math.round(v * t);
+    g.fillStyle = `rgb(${c(184)},${c(180)},${c(170)})`;
+    const xa = Math.max(896, x + 1.5), xb = Math.min(1024, x + w - 1.5);
+    if (xb > xa) g.fillRect(xa, y + 1.5, xb - xa, h - 3);
+    g.fillStyle = 'rgba(255,255,255,.10)'; if (xb > xa) g.fillRect(xa, y + 1.5, xb - xa, 3);
   }
   g.fillStyle = '#e4e6e8'; g.fillRect(640, 512, 128, 128); e.fillStyle = '#fff6e4'; e.fillRect(640, 512, 128, 128);
   g.fillStyle = '#8a2a24'; g.fillRect(768, 512, 128, 128); e.fillStyle = '#ff2a1a'; e.fillRect(768, 512, 128, 128);
@@ -252,11 +264,24 @@ class BBuf {
 }
 
 const tmpC = new THREE.Color(), tmpR = new THREE.Color(), tmpP = new THREE.Color();
+/** 段 (D4) の色: 上面 (砂利と土の庭)・石積み・天端の笠石 */
+const T_TOP = 0xa89f8c, T_STONE = 0xe2ded6, T_CAP = 0xb4b1aa;
+/** 敷地の造成 (D4): 段の上面、石積みの壁 (外向き、目地は 世界の高さでそろえる)、天端の笠石 */
+function addTerrace(buf: BBuf, t: Terrace) {
+  const y = t.y, cap = 0.18;
+  buf.quad([t.x0, y, t.z0], [t.x0, y, t.z1], [t.x1, y, t.z1], [t.x1, y, t.z0], tmpP.set(T_TOP), [0, 0, 1, 1], R_PLAIN);
+  for (const w of t.walls) {
+    const len = Math.hypot(w.bx - w.ax, w.bz - w.az), u0 = (w.ax + w.az) / 2, u1 = u0 + len / 2;
+    buf.quadUV([w.ax, w.ya, w.az], [w.bx, w.yb, w.bz], [w.bx, y - cap, w.bz], [w.ax, y - cap, w.az], tmpP.set(T_STONE), [u0, w.ya / 2, u1, w.yb / 2, u1, (y - cap) / 2, u0, (y - cap) / 2], R_STONE);
+    buf.quad([w.ax, y - cap, w.az], [w.bx, y - cap, w.bz], [w.bx, y + 0.02, w.bz], [w.ax, y + 0.02, w.az], tmpP.set(T_CAP), [0, 0, 1, 1], R_PLAIN);
+  }
+}
 /** 基壇 (建物の床より下の 見えている基礎) の色: コンクリート */
 const PLINTH = 0x9c9a94;
 /** 建物1棟をバッファへ */
 export function addBuilding(buf: BBuf, b: Building) {
   if (b.mall) { addMall(buf, b); return; }
+  if (b.terrace) addTerrace(buf, b.terrace);
   const wall = tmpC.set(b.wall), roof = tmpR.set(b.roofColor);
   const C = [[b.x0, b.z0], [b.x0, b.z1], [b.x1, b.z1], [b.x1, b.z0]];
   const bay = SCALE.building.bay;

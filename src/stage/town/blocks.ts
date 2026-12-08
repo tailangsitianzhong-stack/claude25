@@ -13,6 +13,7 @@ import { WATER_SPEC, isChannel } from '../terrain';
 import type { Lot, TownLayout, Zone } from './layout';
 import type { MapDef } from './mapdef';
 import { towerParts, towerTop, type TowerSpec } from './tower';
+import { planTerraces, TERRACE, type RoadSeg, type Terrace } from './terrace';
 import type { MallSpec } from './extras';
 
 export type BuildingKind = 'office' | 'house' | 'apartment' | 'old' | 'tower';
@@ -37,6 +38,8 @@ export interface Building {
   tower?: TowerSpec;
   /** ショッピングモール (C5) */
   mall?: MallSpec;
+  /** 敷地の造成 (D4): 平らな段と 石積みの壁。床は 段の上面 */
+  terrace?: Terrace;
 }
 
 /** 立っている部品 (位置と、腕・正面の向き) */
@@ -81,7 +84,7 @@ export interface TownData {
 
 
 /** 長方形が、どの道路の「舗装 + 歩道 + margin」にも触れないか */
-function clearOfRoads(net: RoadNetwork, x0: number, z0: number, x1: number, z1: number, margin: number) {
+export function clearOfRoads(net: RoadNetwork, x0: number, z0: number, x1: number, z1: number, margin: number) {
   // 先に 外接円で: どの道路も 円の外 (舗装 + 歩道 + margin) なら そのまま可
   const cx = (x0 + x1) / 2, cz = (z0 + z1) / 2, R = Math.hypot(x1 - x0, z1 - z0) / 2;
   let far = true;
@@ -315,6 +318,7 @@ export function footing(hf: Heightfield, x0: number, z0: number, x1: number, z1:
  */
 export function settleBuildings(buildings: Building[], hf: Heightfield) {
   for (const b of buildings) {
+    if (b.terrace) continue;                   // 段の上 (段の壁が 地面まで)
     b.floor ??= b.y0 + 0.3;
     const { lo } = footing(hf, b.x0, b.z0, b.x1, b.z1);
     if (b.y0 > lo - 0.3) b.y0 = lo - 0.3;
@@ -333,11 +337,26 @@ export function furnish(layout: TownLayout, net: RoadNetwork, terrain: Terrain, 
   };
 
   // ---- 建物 ----
+  // 坂の敷地は 平らな段に (D4)
+  const terraces = planTerraces(layout.lots, hf, (x, z, rad) => {
+    const out: RoadSeg[] = [];
+    net.forEachNear(x, z, rad + net.maxHw + 8, (o, i, _t, d) => {
+      // 線路は 柵 (中心から 8 m) の外まで
+      const W = o.type === 'railway' ? Math.max(o.hw + TERRACE.roadClear, 8.6) : o.hw + o.sec.sidewalk + TERRACE.roadClear;
+      if (d < rad + W) out.push({ ax: o.x[i], az: o.z[i], bx: o.x[i + 1], bz: o.z[i + 1], W });
+    });
+    return out;
+  });
   for (const l of layout.lots) {
     if (l.use) continue;                       // 路地・駐車場・校庭: 地面だけ
     const x0 = l.x, z0 = l.z, x1 = l.x + l.w, z1 = l.z + l.d;
     // 1 階の床 = 敷地の地面の中央値 (縁に入り込んだ 道路の法面に 引きずられない)。外壁は いちばん低い地面まで
-    const { lo, hi, mid } = footing(hf, x0, z0, x1, z1), floor = mid;
+    // 段のある敷地は 床 = 段の上面、外壁は 段の中へ 0.3 m
+    const tr = terraces.get(l);
+    const f0 = footing(hf, x0, z0, x1, z1);
+    const lo = tr ? tr.y - 0.3 : f0.lo, hi = tr ? tr.y : f0.hi, floor = tr ? tr.y : f0.mid;
+    // 当たり判定: 段の外形 (段がなければ 建物の外形)
+    const [cx0, cz0, cx1, cz1] = tr ? [tr.x0, tr.z0, tr.x1, tr.z1] : [x0, z0, x1, z1];
     if (l.tower) {                             // 超高層 (C4)
       const tw: TowerSpec = { ...l.tower, ground: floor, foot: lo };
       const floors = tw.podium + tw.tiers.reduce((s, t) => s + t[0], 0);
@@ -364,8 +383,9 @@ export function furnish(layout: TownLayout, net: RoadNetwork, terrain: Terrain, 
       x0, z0, x1, z1, y0: lo - 0.3, floor, y1: Math.max(floor + floors * fh, hi + fh) + (kind === 'office' ? 0.6 : 0.3), floors, fh, kind,
       shop: l.shop ?? (kind === 'office' && (l.zone === 'cbd' || rnd() < 0.7)), roof: gable ? 'gable' : 'flat', ridgeX: l.w >= l.d,
       wall: pal[Math.floor(rnd() * pal.length)], roofColor: ROOFS[Math.floor(rnd() * ROOFS.length)], seed: Math.floor(rnd() * 64),
+      ...(tr ? { terrace: tr } : {}),
     });
-    walls.push({ ax: x0, az: z0, bx: x1, bz: z0 }, { ax: x1, az: z0, bx: x1, bz: z1 }, { ax: x1, az: z1, bx: x0, bz: z1 }, { ax: x0, az: z1, bx: x0, bz: z0 });
+    walls.push({ ax: cx0, az: cz0, bx: cx1, bz: cz0 }, { ax: cx1, az: cz0, bx: cx1, bz: cz1 }, { ax: cx1, az: cz1, bx: cx0, bz: cz1 }, { ax: cx0, az: cz1, bx: cx0, bz: cz0 });
   }
 
   // ---- 街灯・電柱 ----

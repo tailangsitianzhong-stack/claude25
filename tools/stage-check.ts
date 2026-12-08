@@ -34,6 +34,8 @@ import { rectCorners, inRect, type Rect } from '../src/stage/town/farm';
 import { FarmScene } from '../src/stage/town/farm-scene';
 import * as THREE from 'three';
 import { createCity } from '../src/stage/city/index';
+import { rectRange } from '../src/stage/town/terrace';
+import { clearOfRoads } from '../src/stage/town/blocks';
 import { cityNatural, CITY_CONST } from '../src/stage/city/def';
 import { cityDistrict, CITY_DISTRICT } from '../src/stage/city/blocks';
 import { NearInstances } from '../src/stage/town/near-instances';
@@ -2076,7 +2078,9 @@ driveAll(city, '瑞都: ');
   const lines: string[] = []; let ok = true;
   for (const [mk, S] of [['潮見', st], ['瑞都', city]] as const) {
     const hfm = S.terrain.hf, B = S.town.buildings; let worst = -9, at = '', plinth = 0, pmax = 0, floorBad = 0;
+    let onTerr = 0;
     for (const b of B) {
+      if (b.terrace) { onTerr++; continue; }          // 段の上 (足もとは 下の「敷地の造成 (D4)」で見る)
       let lo = Infinity, hi = -Infinity;
       const see = (x: number, z: number) => { const g = hfm.meshSample(x, z); lo = Math.min(lo, g); hi = Math.max(hi, g); };
       for (let x = b.x0; x <= b.x1 + 1e-6; x += 0.5) { see(x, b.z0); see(x, b.z1); }
@@ -2088,7 +2092,7 @@ driveAll(city, '瑞都: ');
       if (fl < lo - 0.05 || fl > hi + 0.5 || (b.tower && Math.abs((b.tower.ground ?? fl) - fl) > 0.01)) floorBad++;     // 1 階の床は 敷地の地面の高さの範囲 (段の上の 0.5 m まで)
     }
     if (worst > 0.05 || floorBad > 0) ok = false;
-    lines.push(`${mk}: ${B.length} 棟、底の 地面からの すき間 最大 ${worst.toFixed(2)} m ${at}、基壇の見える建物 ${plinth} (最高 ${pmax.toFixed(1)} m)、床が 地面の範囲の外 ${floorBad}`);
+    lines.push(`${mk}: ${B.length} 棟 (段の上 ${onTerr})、底の 地面からの すき間 最大 ${worst.toFixed(2)} m ${at}、基壇の見える建物 ${plinth} (最高 ${pmax.toFixed(1)} m)、床が 地面の範囲の外 ${floorBad}`);
   }
   check('建物の下が 空かない (超高層・モール・駅ビルも 外壁か基壇が 敷地の いちばん低い地面まで。描画の三角形で)', ok, lines.join(' / '));
 }
@@ -2150,6 +2154,64 @@ driveAll(city, '瑞都: ');
   check('擁壁 (B): 瑞都の 中央通りの アンダーパスは 両側が 垂直の擁壁 (北大通りの橋の下は 床版まで)。壁の外は 街の高さ・内は 路面の高さで 法面がなく、近くの敷地に 法面が入らない (壁の端の先の 0.4 m 未満の小さな法面だけ。0.6 m 以内)。車は 壁を越えず、橋の上の車は 当たらない',
     av.length === 2 && maxH > 6 && outBad === 0 && inBad === 0 && slopeLot === 0 && crossed === 0 && tries >= 8 && bridgeHit === 0,
     `壁 ${Wl.length} 本 (中央通り ${av.length})・最高 ${maxH.toFixed(1)} m、外が 街の高さでない ${outBad}/${nOut}${outAt}、内が 路面でない ${inBad}/${nIn}${inAt}、近くの建物 ${near} 棟のうち 敷地が 街の高さから 0.6 m 以上 ずれる ${slopeLot}${lotAt}、越えた車 ${crossed}/${tries}${crossAt}、橋の上で当たる ${bridgeHit}`);
+}
+
+// ---- 敷地の造成 (D4): 坂の敷地は 平らな段。段の上に 地面が出ない、低い側は 石積みが 地面まで、段どうし・路地・道路に かからない、車は 段に上がれない ----
+{
+  const lines: string[] = []; let ok = true;
+  for (const [mk, S] of [['潮見', st], ['瑞都', city]] as const) {
+    const hfm = S.terrain.hf, B = S.town.buildings, T = B.filter((b) => b.terrace);
+    let poke = 0, uncovered = 0, nEdge = 0, overlap = 0, onRoad = 0, steep = 0, floorBad = 0, hmax = 0, hsum = 0, segs = 0, at = '';
+    const lotsUse = S.layout.lots.filter((l) => l.use);
+    for (const b of T) {
+      const t = b.terrace!;
+      segs += t.walls.length;
+      const r = rectRange(hfm, t.x0, t.z0, t.x1, t.z1);
+      if (r.hi > t.y - 0.02) { poke++; if (!at) at = ` 例 (${t.x0.toFixed(0)}, ${t.z0.toFixed(0)})`; }
+      hmax = Math.max(hmax, t.y - r.lo); hsum += t.y - r.lo;
+      if (Math.abs((b.floor ?? 0) - t.y) > 0.01 || b.y0 > t.y - 0.25 || b.x0 < t.x0 - 1e-6 || b.x1 > t.x1 + 1e-6 || b.z0 < t.z0 - 1e-6 || b.z1 > t.z1 + 1e-6) floorBad++;
+      // 外周 0.5 m おき: 地面が 段より 0.15 m 以上低い所は 石積みが 地面の下まで ある
+      const C4 = [[t.x0, t.z0], [t.x0, t.z1], [t.x1, t.z1], [t.x1, t.z0]];
+      for (let k = 0; k < 4; k++) {
+        const [ax, az] = C4[k], [bx, bz] = C4[(k + 1) % 4], n = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az) / 0.5));
+        for (let u = 0; u <= n; u++) {
+          const x = ax + (bx - ax) * u / n, z = az + (bz - az) * u / n, g = hfm.meshSample(x, z);
+          if (g > t.y - 0.15) continue;
+          nEdge++;
+          const cov = t.walls.some((w) => {
+            const L2 = (w.bx - w.ax) ** 2 + (w.bz - w.az) ** 2, tt = ((x - w.ax) * (w.bx - w.ax) + (z - w.az) * (w.bz - w.az)) / L2;
+            const off = Math.abs((x - w.ax) * (w.bz - w.az) - (z - w.az) * (w.bx - w.ax)) / Math.sqrt(L2);
+            return tt >= -1e-3 && tt <= 1 + 1e-3 && off < 1e-3 && w.ya + (w.yb - w.ya) * tt <= g + 1e-3;
+          });
+          if (!cov) { uncovered++; if (!at) at = ` 例 (${x.toFixed(1)}, ${z.toFixed(1)})`; }
+        }
+      }
+      if (!clearOfRoads(S.net, t.x0, t.z0, t.x1, t.z1, 0.5)) onRoad++;
+      for (const l of lotsUse) if (l.x < t.x1 && l.x + l.w > t.x0 && l.z < t.z1 && l.z + l.d > t.z0) overlap++;
+    }
+    // 段どうし (と ほかの建物) が 重ならない
+    const boxes = B.map((b) => b.terrace ?? b);
+    const order = boxes.map((_, i) => i).sort((i, j) => boxes[i].x0 - boxes[j].x0);
+    for (let a = 0; a < order.length; a++) { const p = boxes[order[a]]; for (let c = a + 1; c < order.length && boxes[order[c]].x0 < p.x1; c++) { const q = boxes[order[c]]; if (q.z0 < p.z1 - 1e-6 && q.z1 > p.z0 + 1e-6 && q.x0 < p.x1 - 1e-6) overlap++; } }
+    // 段のない建物 (超高層・モールを除く): 敷地の中の 地面の差 0.3 m 以下
+    for (const b of B) { if (b.terrace || b.tower || b.mall) continue; const r = rectRange(hfm, b.x0, b.z0, b.x1, b.z1); if (r.hi - r.lo > 0.3 + 1e-6 && S.layout.lots.some((l) => !l.use && Math.abs(l.x - b.x0) < 1e-6 && Math.abs(l.z - b.z0) < 1e-6)) steep++; }
+    // 車は 段に上がれない: 段の 4 辺の中央へ 外から 8 m/s で
+    let tries = 0, inside = 0;
+    const car = new Car();
+    for (const b of T.filter((_, i) => i % Math.max(1, Math.floor(T.length / 40)) === 0)) {
+      const t = b.terrace!, cx = (t.x0 + t.x1) / 2, cz = (t.z0 + t.z1) / 2;
+      for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const sx = dx ? (dx > 0 ? t.x0 - 3 : t.x1 + 3) : cx, sz = dz ? (dz > 0 ? t.z0 - 3 : t.z1 + 3) : cz;
+        tries++; car.reset(sx, sz, Math.atan2(-dx, -dz)); S.setLevel(null);
+        for (let n = 0; n < 150; n++) { car.vx = dx * 8; car.vz = dz * 8; car.x += car.vx * 0.01; car.z += car.vz * 0.01; S.collide(car); }
+        if (car.x > t.x0 + 0.3 && car.x < t.x1 - 0.3 && car.z > t.z0 + 0.3 && car.z < t.z1 - 0.3) inside++;
+      }
+    }
+    const good = poke === 0 && uncovered === 0 && overlap === 0 && onRoad === 0 && steep === 0 && floorBad === 0 && inside === 0;
+    if (!good) ok = false;
+    lines.push(`${mk}: 段 ${T.length} (壁 ${segs} 枚・低い側の高さ 平均 ${(hsum / Math.max(1, T.length)).toFixed(2)} m・最高 ${hmax.toFixed(1)} m)、段の上に出る地面 ${poke}、石積みが 地面まで届かない ${uncovered}/${nEdge}、重なり ${overlap}、道路にかかる ${onRoad}、床・外壁が 段と合わない ${floorBad}、段のない建物で 地面の差 0.3 m 超 ${steep}、段に上がった車 ${inside}/${tries}${at}`);
+  }
+  check('敷地の造成 (D4): 地面の差が 0.3 m を超える敷地は 平らな段 (いちばん高い地面に 盛る)。段の上に 地面が出ず、低い側は 石積みが 地面の下まで、段は 重ならず 路地・駐車場・道路に かからない、1 階の床は 段の上面、車は 段に上がれない', ok, lines.join(' / '));
 }
 
 // ---- C8: 夜に光る看板 ----
