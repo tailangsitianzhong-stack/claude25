@@ -549,7 +549,7 @@ npm run check:stage     # 潮見ステージの検査(幅員・半径・勾配�
 
 ### P5: R33 を ゲームに 組み込む (`src/carbody-gltf.ts`)
 
-- `src/assets/r33.glb` (`build.py` → `gltf-transform optimize` の 出力、988 KB) を 起動時に 読み、R33 の 車体を `GltfBody` に 差し替える。読めなかった時と `?oldbody` を 付けた時は これまでの `CarBody`。
+- `src/assets/r33.glb` (`build.py` → `gltf-transform optimize` の 出力、988 KB) を 起動時に 読み (公開先が `.glb` を 配れないので `?inline` の data URL として 別の JS チャンク 1.3 MB に 入れる。`vite.config.ts` の `assetsInclude`)、R33 の 車体を `GltfBody` に 差し替える。読めなかった時と `?oldbody` を 付けた時は これまでの `CarBody`。
 - `GltfBody` は `BodyLike` を 満たす: 圧縮された 頂点を float に 戻して 部品ごとの 位置を 焼き込み、車輪は 舵の 軸 (前輪) → 回転 → ホイールの 入れ子、キャリパーは 舵だけ。タイヤの 半径は 形から 測る (0.306 m)。灯火は 材質の 名前で 点ける (前照灯・フォグ・尾灯 (ブレーキで 強く)・アンバー)。
 - **視点ごとの 表示**: 運転席視点では glTF の 内装・ガラス・鼻先の 部品を 隠し、これまでの 運転席 (`cockpit.ts`) を 使う。追いかけ視点では 逆に `cockpit.ts` の 内装を 隠して (運転手は 残す) glTF の 内装を 見せる。内張り (`interior_shell`) は 両方で 見せる (ミラーに 車体の 裏が 映らない)。
 - **ボンネットの 後ろの 線の 誤り**: 前窓の 下端より 後ろ (窓の 穴の 上) に 引いていて、検査「ボンネットが室内から見える」が カウルの 立ち上がりを ボンネットと 数えて 落ちていた。線を 前窓の 下端の 5 cm 前に 移し、`gap_hood` の 名前で 書き出して ゲームが カウルの 位置として 読む。

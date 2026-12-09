@@ -15,13 +15,14 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import type { BodyLike } from './body-kit';
-import r33Url from './assets/r33.glb?url';
 
 /** 読み込んだ glTF (起動時に 1 回)。失敗したら null (呼ぶ側は 今までの 車体を 使う) */
 export async function loadR33Model(): Promise<THREE.Group | null> {
   if (new URLSearchParams(location.search).has('oldbody')) return null;     // 比べる用: ?oldbody で 今までの 車体
   try {
     const l = new GLTFLoader(); l.setMeshoptDecoder(MeshoptDecoder);
+    // 公開先が .glb を 配れないので data URL として 別の JS (チャンク) に 入れて 読む
+    const r33Url = (await import('./assets/r33.glb?inline')).default as string;
     return (await l.loadAsync(r33Url)).scene;
   } catch (e) {
     console.warn('R33 の glTF が 読めなかったので 今までの 車体を 使う', e);
