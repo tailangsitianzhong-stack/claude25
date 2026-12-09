@@ -734,8 +734,10 @@ function frame(now: number) {
   headX += (tx - headX) * Math.min(1, dt * 5);
   headPitch += (tp - headPitch) * Math.min(1, dt * 5);
   // 車体のロール・ピッチ (サスペンションの動き。GT系の固めの足: 1G で約1.5°)
-  roll += (THREE.MathUtils.clamp(car.latAcc * 0.0027, -0.04, 0.04) - roll) * Math.min(1, dt * 7);
-  pitch += (THREE.MathUtils.clamp(car.longAcc * 0.0016, -0.025, 0.02) - pitch) * Math.min(1, dt * 7);
+  // 車体の傾き: 背の高い車 (BODY_MOTION > 1) ほど 大きく、ゆっくり 傾く (ばねが柔らかく 重心が高い)
+  const bm = car.spec.BODY_MOTION, bk = Math.min(1, dt * 7 / Math.sqrt(bm));
+  roll += (THREE.MathUtils.clamp(car.latAcc * 0.0027 * bm, -0.04 * bm, 0.04 * bm) - roll) * bk;
+  pitch += (THREE.MathUtils.clamp(car.longAcc * 0.0016 * Math.sqrt(bm), -0.025 * Math.sqrt(bm), 0.02 * Math.sqrt(bm)) - pitch) * bk;
   chassis.rotation.set(pitch, 0, roll);
   body.update(dt, car.vf, car.delta);
   body.setLights(settings.tod === 'night', state === 'run' && car.gear !== -1 ? input.brake : 0);

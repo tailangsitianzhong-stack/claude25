@@ -388,6 +388,11 @@ for (const spec of CARS) {
   let kb = 0; run(0, (c) => { c.vz = -45 / 3.6; c.gear = 2; c.driftAssist = 1; }, (t) => ({ throttle: 1, steer: 0.5, kick: t < 0.3 ? 1 : 0 }), 3, (c, t) => { if (t > 2.5) kb = Math.max(kb, Math.abs(c.beta)); });
   check('N-BOX: キックでも ドリフトに入らない (終盤 10° 未満)', kb * 57.3 < 10, `${(kb * 57.3).toFixed(1)}°`);
   let g = 0; run(0, (c) => { c.vz = -60 / 3.6; c.gear = 3; }, () => ({ throttle: 0.3, steer: 0.8 }), 4, (c) => { g = Math.max(g, Math.abs(c.latAcc) / 9.81); });
+  // 重心が高い: 0.7 G の旋回で 内側の前輪が ほぼ浮く (ロードスターより ずっと軽い) = 横転しそうな 荷重移動
+  const innerFront = (sp: typeof spec) => { let m = 9; const c = new Car(sp); c.assist = 0; c.reset(0, 0, 0); c.vz = -60 / 3.6; c.gear = 3; for (let t = 0; t < 4; t += DT) { c.update(DT, { ...none, throttle: 0.3, steer: 0.8 }, ROAD); if (Math.abs(c.latAcc) > 0.7 * 9.81) m = Math.min(m, c.wheelLoad[0], c.wheelLoad[1]); } return m; };
+  const inN = innerFront(spec), inR = innerFront(CARS.find((c) => c.id === 'roadster')!);
+  check('N-BOX: 0.7 G で 内側の前輪が ほぼ浮く (静止時の 15% 未満・ロードスターの半分未満)', inN < 0.15 && inN < inR * 0.5, `N-BOX ${inN.toFixed(2)} / ロードスター ${inR.toFixed(2)}`);
+  check('N-BOX: 見た目の 車体の傾きは 他の車より 大きい (BODY_MOTION > 1.5)', spec.BODY_MOTION > 1.5 && CARS.filter((c) => c.id !== 'nbox').every((c) => c.BODY_MOTION === 1), `×${spec.BODY_MOTION}`);
   check('N-BOX: 定常円の 最大横 G は 細いタイヤ・高い重心 相応 (0.7〜0.95 G)', g > 0.7 && g < 0.95, `${g.toFixed(2)} G`);
 }
 

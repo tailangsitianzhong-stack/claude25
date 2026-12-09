@@ -73,6 +73,7 @@ export interface CarRaw {
   LSD?: number;          // 後輪の LSD (トルクバイアス比)。1 = オープン (内側の空転で駆動を失う) / 大きいほど 内側が浮いても 外側へ駆動を伝える。省略 = 2.5
   TRACTION?: number;     // 発進・加速時の駆動グリップの上乗せ (縦方向は横より 食いつく)。省略 = 1
   ROLL_FRONT?: number;   // 左右の荷重移動を前軸が受け持つ割合 (大きいほど アンダー寄り)。省略 = 0.58
+  BODY_MOTION?: number;  // 見た目の 車体の傾き (ロール・ピッチ) の倍率。背が高く 柔らかい車ほど 大きい。省略 = 1
   sound: SoundSpec;
 }
 
@@ -80,6 +81,7 @@ export interface CarSpec extends CarRaw {
   TRACK: number;
   LSD: number;
   ROLL_FRONT: number;
+  BODY_MOTION: number;
   TRACTION: number;
   WHEELBASE: number;
   FRONT_PEAK: number;
@@ -107,6 +109,7 @@ export function defineCar(r: CarRaw): CarSpec {
     TRACK: r.TRACK ?? 1.55,
     LSD: r.LSD ?? 2.5,
     ROLL_FRONT: r.ROLL_FRONT ?? 0.58,
+    BODY_MOTION: r.BODY_MOTION ?? 1,
     TRACTION: r.TRACTION ?? 1,
     WHEELBASE: r.CG_FRONT + r.CG_REAR,
     FRONT_PEAK,
@@ -255,7 +258,7 @@ export const NBOX = defineCar({
   T_NM: [55, 80, 98, 104, 104, 96, 82, 75, 64, 48, 30],
   TURBO: true, NA_FRAC: 0.62,
   GRIP: 0.85, DOWNFORCE: 0, DF_FRONT: 0.5, FRONT_BASE: 1, FRONT_EXTRA: 0,
-  TRACK: 1.30, LSD: 1, ROLL_FRONT: 0.66,
+  TRACK: 1.30, LSD: 1, ROLL_FRONT: 0.66, BODY_MOTION: 2.2,
   MODES: [
     { id: 'normal', name: 'ノーマル', shiftUp: 0.22, shiftDown: 0.15, upBase: 3000, upSpan: 3000, assistScale: 1 },
     { id: 'sport', name: 'S モード', shiftUp: 0.12, shiftDown: 0.09, upBase: 4000, upSpan: 2400, assistScale: 0.8 },
