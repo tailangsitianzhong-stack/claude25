@@ -650,6 +650,9 @@ export class Car {
   }
 
   /** 角 (px,pz: 車の中心からの位置) が法線 (n1,n2) 向きに pen だけ食い込んだ接触の撃力 */
+  /** 外から 押し戻す (地形の 崖に 当たった など): 点 (px, pz) で 向き (nx, nz) へ pen [m]。戻り値 = 衝突速度 */
+  push(pen: number, px: number, pz: number, nx: number, nz: number) { return this.contact(pen, px, pz, nx, nz); }
+
   private contact(pen: number, px: number, pz: number, n1: number, n2: number) {
     const { MASS, CG_FRONT, CG_REAR, CG_HEIGHT, IZ, WHEEL_R, FINAL, GEARS, REVERSE_RATIO, EFF, IDLE, REDLINE, SHIFT_UP, AERO, C_RR, TIRE_B_FRONT, TIRE_B_REAR, I_ENGINE, I_WHEELS, HALF_WIDTH, HALF_LENGTH, WHEELBASE, LOCK_SLIP, TURBO, GRIP, DOWNFORCE, DF_FRONT, FRONT_BASE, FRONT_EXTRA, torqueFull, torqueNA } = this.spec;
     const mode = this.spec.modes[Math.min(this.driveMode, this.spec.modes.length - 1)];

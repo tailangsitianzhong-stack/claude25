@@ -1,7 +1,7 @@
 /** 潮見ステージ (物理側): 道路網 + 地形 + 壁。描画は scene.ts */
 import type { Car } from '../../car';
 import { SCALE } from '../scale';
-import { RoadNetwork } from '../roads';
+import { LEVEL_SEP, RoadNetwork } from '../roads';
 import { buildTerrain, Ground, type Terrain } from '../terrain';
 import type { TownLayout } from './layout';
 import { TOWN_DEF, type MapDef } from './mapdef';
@@ -135,7 +135,10 @@ export class TownStage implements Stage {
   }
 
   ground(x: number, z: number, out: GroundInfo) {
-    const hit = this.net.query(x, z, 4.5, this.level ?? undefined);
+    // 高さ (level) と 違う 段の トンネル・高架は 拾わない (トンネルの 真上の 地面で 地下の 道路、高架の 下の 地面で 床の 高さを 返さない)。
+    // ふつうの 道路は 高さが ずれていても 拾う (置き直した 直後の 古い level でも 道路に 乗る)
+    let hit = this.net.query(x, z, 4.5, this.level ?? undefined);
+    if (hit && this.level !== null && hit.road.struct[hit.i] && Math.abs(hit.h - this.level) > LEVEL_SEP) hit = null;
     // 舗装の上は道路
     if (hit && hit.edge <= 0) return this.roadGround(hit, out);
     // 平らな場所 (PA・駐車場・岸壁・防波堤)

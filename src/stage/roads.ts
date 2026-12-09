@@ -202,11 +202,12 @@ export class RoadNetwork {
    * どれにも乗っていなければ舗装端がいちばん近い道路 (maxEdge まで)。
    * y を渡すと、その高さから LEVEL_SEP 以上 離れた路面 (立体交差の上や下の道路) は選ばない
    */
-  query(x: number, z: number, maxEdge = SCALE.verge + 1.5, y?: number): RoadHit | null {
+  /** strict: 高さ y に 近い 道路が なければ null (高さを 無視した 探し直しを しない。トンネルの 上の 地面・高架の 下の 地面) */
+  query(x: number, z: number, maxEdge = SCALE.verge + 1.5, y?: number, strict = false): RoadHit | null {
     const c = this.grid.cellOf(x, z);
     if (c < 0) return null;
     const g = this.grid;
-    for (let pass = y === undefined ? 1 : 0; pass < 2; pass++) {
+    for (let pass = y === undefined ? 1 : 0; pass < (strict && y !== undefined ? 1 : 2); pass++) {
       let best = -1, bestT = 0, bestD = 0, bestSide = 1, bestScore = Infinity;
       for (let p = g.start[c]; p < g.start[c + 1]; p++) {
         const k = g.items[p];
@@ -373,6 +374,28 @@ export class RoadNetwork {
     return others.some((o) => Math.abs(o.h - own) <= LEVEL_SEP);
   }
 
+  /**
+   * 道路 r の 点 i の 左右 (side) の 路肩の外が、同じ高さの 別の道路の 舗装に つながっているか (合流・分岐・交差点 → 柵を 置かない)。
+   * 柵の 位置が 別の道路の 舗装の 上なら つながっている。そうでなければ 外側 0.8 m・2 m が どちらも 同じ高さ (±0.6 m) の
+   * 別の道路の 舗装なら つながっている。分岐で 間が 開いて 地面が 見えたら 柵を 置く (前は 横 3 m に 道路が あれば 置かなかった →
+   * ランプが 本線から 離れていく 高架の 縁に 柵が なかった)
+   */
+  openToOtherRoad(r: Road, i: number, side: number) {
+    const own = r.surfaceH(i, 0, side * r.hw);
+    const at = (off: number, margin: number, dh = 0.6) => {
+      const x = r.x[i] - r.tz[i] * side * off, z = r.z[i] + r.tx[i] * side * off;
+      let hit = false;
+      this.forEachNear(x, z, this.maxHw + margin, (o, k, t, d, sd) => {
+        if (hit || o === r || o.type === 'railway' || d > o.hw + margin) return;
+        if (Math.abs(o.surfaceH(k, t, sd * d) - own) <= dh) hit = true;
+      });
+      return hit;
+    };
+    const base = r.hw + SCALE.guardrail.offset;
+    // 柵の 位置が 別の道路の 舗装の 上 (重なっている) なら 立体交差でない限り 柵なし。外側だけ 舗装なら 同じ高さ (±0.6 m) のときだけ
+    return at(base, 0.3, LEVEL_SEP) || (at(base + 0.8, 0) && at(base + 2.0, 0));
+  }
+
   /** (x,z) の真上か真下を含めて、自分以外の道路の舗装 (+ margin) があるか (橋脚を置けるかの判定) */
   overOtherRoad(r: Road, x: number, z: number, margin: number) {
     let hit = false;
@@ -404,21 +427,45 @@ export class RoadNetwork {
       if (sec.rails !== 'none') {
         for (const side of [-1, 1]) {
           const off = side * (r.hw + SCALE.guardrail.offset);
-          const want: boolean[] = [];
+          const want: boolean[] = [], open: boolean[] = [];
           for (let i = 0; i < r.n; i++) {
             const px = r.x[i] - r.tz[i] * off, pz = r.z[i] + r.tx[i] * off;
-            if (this.onOtherRoad(r, px, pz, 3) || onPad(px, pz) || r.struct[i] === 1) { want.push(false); continue; }
+            open.push(this.openToOtherRoad(r, i, side));
+            if (open[i] || onPad(px, pz) || r.struct[i] === 1) { want.push(false); continue; }
             if (sec.rails === 'both' || r.struct[i] === 2) { want.push(true); continue; }
             const ox = r.x[i] - r.tz[i] * side * (r.hw + 8), oz = r.z[i] + r.tx[i] * side * (r.hw + 8);
             want.push(r.surfaceH(i, 0, off) - heightAt(ox, oz) > 2.0);
           }
           const st = r.length / Math.max(1, r.n - 1);
-          const ok = runs(want, Math.max(2, Math.round(12 / st)));
+          const ok = runs(want, Math.max(2, Math.round(12 / st))).map((v, i) => v && !open[i]);   // 交差点の 口は 短くても 埋めない
           let cur: RailLine | null = null;
           for (let i = 0; i < r.n; i++) {
             if (!ok[i]) { cur = null; continue; }
             if (!cur) { cur = { road: r, kind: 'rail', side, pts: [] }; this.rails.push(cur); }
             cur.pts.push({ x: r.x[i] - r.tz[i] * off, z: r.z[i] + r.tx[i] * off, y: r.surfaceH(i, 0, off) });
+          }
+        }
+      }
+      // 柵のない 種別 (街路など) でも、歩道・路肩の すぐ外が 1.5 m 以上 落ちていれば 歩道の 外縁に 柵 (転落防止)
+      if (sec.rails === 'none' && r.type !== 'railway') {
+        const band = Math.max(SCALE.verge, sec.sidewalk), curb = sec.sidewalk > 0 ? SCALE.curb : 0;
+        for (const side of [-1, 1]) {
+          const offF = side * (r.hw + band - 0.25);
+          const want: boolean[] = [], open: boolean[] = [];
+          for (let i = 0; i < r.n; i++) {
+            const px = r.x[i] - r.tz[i] * offF, pz = r.z[i] + r.tx[i] * offF;
+            open.push(this.openToOtherRoad(r, i, side));
+            if (open[i] || onPad(px, pz) || r.struct[i] === 1) { want.push(false); continue; }
+            const lo = Math.min(...[0.6, 2.5].map((e) => heightAt(r.x[i] - r.tz[i] * side * (r.hw + band + e), r.z[i] + r.tx[i] * side * (r.hw + band + e))));
+            want.push(r.surfaceH(i, 0, side * r.hw) - lo > 1.5);
+          }
+          const st = r.length / Math.max(1, r.n - 1);
+          const ok = runs(want, Math.max(2, Math.round(8 / st))).map((v, i) => v && !open[i]);
+          let cur: RailLine | null = null;
+          for (let i = 0; i < r.n; i++) {
+            if (!ok[i]) { cur = null; continue; }
+            if (!cur) { cur = { road: r, kind: 'rail', side, pts: [] }; this.rails.push(cur); }
+            cur.pts.push({ x: r.x[i] - r.tz[i] * offF, z: r.z[i] + r.tx[i] * offF, y: r.surfaceH(i, 0, side * r.hw) + curb });
           }
         }
       }
@@ -444,7 +491,8 @@ export class RoadNetwork {
     this.rails = this.rails.filter((l) => l.pts.length >= 2);
     for (const l of this.rails) for (let k = 1; k < l.pts.length; k++) {
       const y = (l.pts[k - 1].y + l.pts[k].y) / 2;
-      this.walls.push({ ax: l.pts[k - 1].x, az: l.pts[k - 1].z, bx: l.pts[k].x, bz: l.pts[k].z, y0: y - 1.5, y1: y + (l.kind === 'tunnel' ? 6 : 2.5) });
+      // 上の 範囲 = 車の 基準の 高さが これを 超えたら 飛び越える (ガードレール 0.7 m・分離帯 0.8 m + 車の底 + バンクぶんの 余裕)
+      this.walls.push({ ax: l.pts[k - 1].x, az: l.pts[k - 1].z, bx: l.pts[k].x, bz: l.pts[k].z, y0: y - 1.5, y1: y + (l.kind === 'tunnel' ? 6 : l.kind === 'barrier' ? 1.15 : 1.05) });
     }
     // 道路の行き止まり (地図の端) と地図の外周
     const b = this.bounds;

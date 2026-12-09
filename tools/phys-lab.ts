@@ -111,24 +111,25 @@ function audit(key: string, st: Town) {
 function upper(a: Float64Array, v: number) { let lo = 0, hi = a.length; while (lo < hi) { const m = (lo + hi) >> 1; if (a[m] <= v) lo = m + 1; else hi = m; } return lo; }
 
 // ------------------------------------------------------------------ 2. 場面
-interface Trace { t: number[]; x: number[]; z: number[]; y: number[]; pitch: number[]; roll: number[]; v: number[]; ground: number[]; hit: number[]; air: number[]; contact: number[] }
+interface Trace { flip?: boolean; t: number[]; x: number[]; z: number[]; y: number[]; pitch: number[]; roll: number[]; v: number[]; ground: number[]; hit: number[]; air: number[]; contact: number[] }
 interface Summary { maxDy: number; minAy: number; maxAy: number; maxPitchRate: number; maxRollRate: number; endKmh: number; maxHit: number; airTime: number; minGap: number }
 
 /** ゲームと 同じ 手順で 走らせる。ctl は 1/60 s ごとの 入力 (道路に 沿う 操舵 など) */
-function drive(st: Stage, car: Car, secs: number, ctl: (c: Car, t: number) => { throttle: number; brake: number; steer: number }) {
+function drive(st: Stage, car: Car, secs: number, ctl: (c: Car, t: number) => { throttle: number; brake: number; steer: number }, init?: (b: Body3D) => void) {
   const stance = new StanceFollower(), body = new Body3D(car);
   const gnd = newGround();
   st.setLevel?.(null); st.ground(car.x, car.z, gnd);
-  stance.snap(st, car.x, car.z, car.heading); body.snap(st);
-  let carY = stance.y;
+  stance.snap(st, car.x, car.z, car.heading); body.snap(st); init?.(body);
+  let carY = OLD ? stance.y : body.y;
   const tr: Trace = { t: [], x: [], z: [], y: [], pitch: [], roll: [], v: [], ground: [], hit: [], air: [], contact: [] };
   for (let f = 0; f * FRAME < secs; f++) {
     const inp = { ...ctl(car, f * FRAME), handbrake: 0 };
     st.setLevel?.(carY);
     let hit = 0;
     for (let k = 0; k < 4; k++) {
+      if (!OLD) st.setLevel?.(body.y);
       st.ground(car.x, car.z, gnd); car.update(PHYS, inp, gnd); hit = Math.max(hit, st.collide(car));
-      if (!OLD) { body.step(PHYS, st); hit = Math.max(hit, body.landing); }
+      if (!OLD) { body.step(PHYS, st); hit = Math.max(hit, body.landing, body.cliff); }
     }
     st.ground(car.x, car.z, gnd);
     let pitch: number, roll: number;
@@ -137,6 +138,7 @@ function drive(st: Stage, car: Car, secs: number, ctl: (c: Car, t: number) => { 
     tr.t.push(f * FRAME); tr.x.push(car.x); tr.z.push(car.z); tr.y.push(carY); tr.pitch.push(pitch); tr.roll.push(roll);
     tr.v.push(Math.hypot(car.vx, car.vz)); tr.ground.push(gnd.y); tr.hit.push(hit); tr.air.push(body.air); tr.contact.push(car.support);
   }
+  tr.flip = body.flipped;
   return tr;
 }
 function summarize(tr: Trace): Summary {
@@ -264,31 +266,34 @@ for (const { key, st } of stages) {
     const tr = drive(st, car, 4, (c) => ({ throttle: Math.hypot(c.vx, c.vz) < 60 / 3.6 ? 0.6 : 0, brake: 0, steer: 0 }));
     const c = tr.contact.slice(30), sm = summarize(tr);
     console.log(`\n== 路外 (草地) 60 km/h: 支える力 ${Math.min(...c).toFixed(2)}〜${Math.max(...c).toFixed(2)}  ピッチ ${sm.maxPitchRate.toFixed(2)} rad/s  ロール ${sm.maxRollRate.toFixed(2)} rad/s  浮き ${sm.airTime.toFixed(2)} s`); }
-  // (2) 壁のない 縁から 落ちる: 落差の 大きい 区間の 真ん中へ、端の 車線から 外向き 20° で 50 km/h
-  const dp = [...rep.drops].filter((d) => d.len >= 30).sort((p, q) => q.drop - p.drop)[0];
-  { const r = roadByName(dp.road), p = poseAt(r, dp.s0 + dp.len / 2 - 12, dp.side * (r.hw - 1.5));
-    const car = new Car(carById('r33')); place(car, { ...p, heading: p.heading - dp.side * 0.35 }, 50);
+  // (2) 縁へ 突っ込む: P0 で 柵が なかった 西IC 東行き入口 の 高架の 縁 (s 478・左) へ 50 km/h・20° (P3 で 柵が 付いた → 当たって 止まる はず)
+  { const r = roadByName('西IC 東行き入口'), side = -1, p = poseAt(r, 478, side * (r.hw - 1.5));
+    const car = new Car(carById('r33')); place(car, { ...p, heading: p.heading - side * 0.35 }, 50);
     const tr = drive(st, car, 4, () => ({ throttle: 0.3, brake: 0, steer: 0 }));
-    scen.drop = { what: `${dp.road} の 縁 (落差 ${dp.drop.toFixed(1)} m、壁なし ${dp.len} m) へ 50 km/h・20°`, summary: summarize(tr), trace: tr }; }
+    scen.drop = { what: `西IC 東行き入口 の 高架の 縁 (P0 では 柵なし・落差 17.8 m) へ 50 km/h・20°`, summary: summarize(tr), trace: tr }; }
   // (3) 縁石: 歩道の ある 道路で 歩道へ 15° で 40 km/h
   { const r = st.net.roads.find((q) => isRoad(q) && q.sec.sidewalk > 1.5 && q.length > 200)!;
     const p = poseAt(r, r.length / 2, r.hw - 3);
     const car = new Car(carById('r33')); place(car, { ...p, heading: p.heading - 0.26 }, 40);
     const tr = drive(st, car, 2.5, () => ({ throttle: 0.2, brake: 0, steer: 0 }));
     scen.curb = { what: `${r.name} の 歩道 (縁石 15 cm) へ 40 km/h・15°`, summary: summarize(tr), trace: tr }; }
-  // (4) 壁: 壁 (ガードレール) の ある 道路で 30° で 100 km/h
-  { const w = st.net.walls[Math.floor(st.net.walls.length / 3)];
-    const mx = (w.ax + w.bx) / 2, mz = (w.az + w.bz) / 2, L = Math.hypot(w.bx - w.ax, w.bz - w.az);
-    const tx = (w.bx - w.ax) / L, tz = (w.bz - w.az) / L;
-    st.setLevel?.(null); const near = st.net.query(mx, mz, 6);
-    const ns = near ? Math.sign((near.road.x[near.i] - mx) * -tz + (near.road.z[near.i] - mz) * tx) || 1 : 1;
-    const nx = -tz * ns, nz = tx * ns;                          // 壁から 道路側
-    const sx = mx + nx * 12 - tx * 18, sz = mz + nz * 12 - tz * 18;
-    const dx = mx - sx, dz = mz - sz;
-    const car = new Car(carById('r33')); place(car, { x: sx, z: sz, heading: Math.atan2(-dx, -dz) }, 100);
+  // (4) ガードレール: 湾岸高速の 左の 柵へ 100 km/h・約 30°
+  { const r = roadByName('湾岸高速'), p = poseAt(r, 1500, -r.hw + 4);
+    const car = new Car(carById('r33')); place(car, { ...p, heading: p.heading + 0.5 }, 100);
     const tr = drive(st, car, 2.5, () => ({ throttle: 0, brake: 0, steer: 0 }));
-    scen.wall = { what: `壁 (${near?.road.name ?? '?'}) へ 100 km/h・約 34°`, summary: summarize(tr), trace: tr }; }
-
+    scen.wall = { what: `湾岸高速の 左の ガードレールへ 100 km/h・約 30°`, summary: summarize(tr), trace: tr }; }
+  // (5) 屋根から 落ちる: 平らな 所で 3 m 上に さかさまに 置く → 屋根で 着地して 止まる (横転)
+  { const r = roadByName('中央大通り'), p = poseAt(r, r.length / 2 + 40, -3);
+    const car = new Car(carById('r33')); place(car, p, 0);
+    const tr = drive(st, car, 3, () => ({ throttle: 0, brake: 0, steer: 0 }), (b) => { b.y += 3; b.roll = Math.PI - 0.2; });
+    const last = tr.y.length - 1;
+    scen.roof = { what: `さかさまに 3 m から 落とす (止まった 高さ ${(tr.y[last] - tr.ground[last]).toFixed(2)} m・横転 ${tr.flip}・ロール ${tr.roll[last].toFixed(2)})`, summary: summarize(tr), trace: tr }; }
+  // (6) 横倒し: 80° 傾けて 0.5 m 上から → 側面で 着地して 戻るか 倒れる
+  { const r = roadByName('中央大通り'), p = poseAt(r, r.length / 2 + 80, -3);
+    const car = new Car(carById('r33')); place(car, p, 0);
+    const tr = drive(st, car, 4, () => ({ throttle: 0, brake: 0, steer: 0 }), (b) => { b.y += 0.5; b.roll = 1.4; });
+    const last = tr.y.length - 1;
+    scen.side = { what: `80° 傾けて 0.5 m 上から (最後: ロール ${tr.roll[last].toFixed(2)}・横転 ${tr.flip}・高さ ${(tr.y[last] - tr.ground[last]).toFixed(2)} m)`, summary: summarize(tr), trace: tr }; }
   console.log(`\n== 場面 (潮見・R33・${OLD ? '旧: 路面に 張り付き' : '新: 4 輪サスペンション'})  一コマ (1/60 s) の 最大 上下移動 / 上下の 加速度 (g) / ピッチ・ロールの 速さ`);
   for (const [k, v] of Object.entries(scen)) {
     const s = v.summary;

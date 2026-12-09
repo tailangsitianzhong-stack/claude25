@@ -51,6 +51,8 @@ export class Body3D {
   air = 0;
   /** ひっくり返っている (横・縦に 70° 以上)。タイヤでは 立てないので 車体の 中心だけで 路面に 乗る (P3 で 車体の 形の 当たりへ) */
   flipped = false;
+  /** 前回の step で 地形の 崖 (タイヤでは 上れない 段) に 当たった 速さ [m/s] */
+  cliff = 0;
   /** 前回の step で 底づき・強い着地が あれば その 上下の 速さ [m/s] (音・カメラ用) */
   landing = 0;
   /** 4 輪の 実効の 路面 (段差を タイヤの 丸みで なめらかに 上る) */
@@ -76,6 +78,14 @@ export class Body3D {
     return [c.x + fx * a + rx * s, c.z + fz * a + rz * s] as const;
   }
 
+  /** 走りながらの 乗り換え: 上下の 状態を すべて 引き継ぐ (タイヤごとの 路面・縮みも) */
+  copyFrom(o: Body3D) {
+    this.y = o.y; this.vy = o.vy; this.pitch = o.pitch; this.wp = o.wp; this.roll = o.roll; this.wr = o.wr;
+    this.air = o.air; this.flipped = o.flipped;
+    for (let i = 0; i < 4; i++) { this.he[i] = o.he[i]; this.hv[i] = o.hv[i]; this.cPrev[i] = o.cPrev[i]; this.comp[i] = o.comp[i]; this.load[i] = o.load[i]; }
+    this.car.support = o.car.support; this.car.supportF = o.car.supportF; this.car.supportR = o.car.supportR;
+  }
+
   /** 置き直し: いまの 路面に 静かに 乗せる */
   snap(stage: Stage) {
     const { a, side, sag } = this.geo();
@@ -99,6 +109,7 @@ export class Body3D {
     if (this.flipped) { this.stepFlipped(dt, stage); return; }
     const tp = Math.sin(this.pitch), tr = Math.sin(this.roll);   // 大きく 傾いても 破綻しないよう sin
     let Fy = -m * G - dfz, Mp = 0, Mr = 0, Fsum = 0;
+    this.cliff = 0;
     const F = [0, 0, 0, 0];
     for (let i = 0; i < 4; i++) {
       const [x, z] = this.wheelXZ(i, a[i], side[i]);
@@ -108,7 +119,14 @@ export class Body3D {
       const attach = this.y + a[i] * tp + side[i] * tr;
       // 取り付け点より ずっと 上の 路面 (落ちていく 車の 上に 残った 高架の 床 など) は 頭上の もの: 触れない
       const gy0 = g.y + (g.water ? 0 : roughness(x, z, g.onRoad, g.rolling));
-      const gy = gy0 > attach + 0.5 ? Math.min(prev, attach - sag - 0.05) : gy0;
+      let gy = gy0;
+      const gl = Math.hypot(g.gx, g.gz);
+      if (gy0 > attach + 0.5 && (g.road || gl > 1.5)) {
+        // 道路 (高架の 床など) なら 頭上の もの (触れない)。地形の 崖 (56° より 急) なら 横から 当たって 押し戻される (すり抜けない)。
+        // それより ゆるい 斜面は ふつうの 地面 (下の 底づきで 少しずつ 押し上げる)
+        gy = Math.min(prev, attach - sag - 0.05);
+        if (!g.road) this.cliff = Math.max(this.cliff, c.push(Math.min(0.15, (gy0 - attach) / gl), x, z, -g.gx / gl, -g.gz / gl));
+      }
       const up = Math.max(1.0, spd * SUSP.climb) * dt;
       this.he[i] = gy > prev ? Math.min(gy, prev + up) : gy;
       this.hv[i] = (this.he[i] - prev) / dt;
@@ -150,14 +168,15 @@ export class Body3D {
           this.landing = Math.max(this.landing, -vRel);
           F[i] += j / dt; Fsum += j / dt;
         }
-        const p = (cmp - lim) / inv;                                   // 位置も 戻す
+        const p = Math.min(cmp - lim, 0.04) / inv;                     // 位置も 戻す (1 ステップ 4 cm まで: 斜面に 突っ込んでも 跳ね上げない)
         this.y += p / m; this.pitch += (p * a[i]) / Ip; this.roll += (p * side[i]) / Ir;
       }
     }
+    const scrape = this.hull(dt, stage);
     this.wrap();
     // 接地を 車へ
     const exp = m * G + dfz;
-    const any = Fsum > 0;
+    const any = Fsum > 0 || scrape;
     this.air = any ? 0 : this.air + dt;
     c.support = Math.min(1.6, Fsum / exp);
     const expF = exp * (share[0] + share[1]), expR = exp * (share[2] + share[3]);
@@ -170,24 +189,59 @@ export class Body3D {
     this.pitch = w(this.pitch); this.roll = w(this.roll);
   }
 
-  /** 横転中: 車体の 中心が 路面 + 0.4 m より 下へ 行かない。回転は 擦れて 止まる。タイヤは 使えない */
+  /** 横転中 (タイヤが 下を 向いていない): 重力で 落ち、車体の 箱 (hull) だけで 路面に 乗る。タイヤは 使えない */
   private stepFlipped(dt: number, stage: Stage) {
     const c = this.car;
     this.vy -= G * dt;
     this.y += this.vy * dt; this.pitch += this.wp * dt; this.roll += this.wr * dt;
-    stage.ground(c.x, c.z, g);
-    this.landing = 0;
-    if (this.y < g.y + 0.4) {
-      if (this.vy < 0) this.landing = -this.vy;
-      this.y = g.y + 0.4; this.vy = Math.max(0, -this.vy * 0.2);
-      const k = Math.exp(-6 * dt);
-      this.wp *= k; this.wr *= k;
-      // 屋根・側面で 擦って 止まる
-      const kv = Math.exp(-3 * dt);
-      c.vx *= kv; c.vz *= kv; c.omega *= kv;
-    }
+    this.landing = 0; this.cliff = 0;
+    this.hull(dt, stage);
     this.wrap();
     this.air = 0;
     c.support = c.supportF = c.supportR = 0;
+  }
+
+  /**
+   * 車体の 箱 (P3): 角 8 点 (前後 ±半長・左右 ±半幅、高さ 底 0.18 m (サスペンションが 縮み切っても 届かない 高さ)・屋根 重心高 × 2.6) が 路面より 下へ 行かない。
+   * 下へ 入った 角に 撃力 (跳ね返り 0.2) と 位置の 戻し (1 回 5 cm まで) をかけ、擦れる 間は 速さ・回転が 落ちる。
+   * 屋根から 落ちる・横倒しで 転がる・底を 擦る (頂上・段差) を 扱う。戻り値 = 触れたか
+   */
+  private hull(dt: number, stage: Stage) {
+    const c = this.car, sp = c.spec, { m, Ip, Ir } = this.geo();
+    const hl = sp.HALF_LENGTH * 0.92, hw = sp.HALF_WIDTH * 0.92, top = Math.min(1.8, Math.max(1.1, sp.CG_HEIGHT * 2.6));
+    let touched = false;
+    for (let it = 0; it < 2; it++) {
+      let any = false;
+      for (const a of [hl, -hl]) for (const sd of [-hw, hw]) {
+        const [x, z] = this.wheelXZ(0, a, sd);
+        stage.ground(x, z, g);
+        for (const u of [0.18, top]) {
+          const sP = Math.sin(this.pitch), cP = Math.cos(this.pitch), sR = Math.sin(this.roll), cR = Math.cos(this.roll);
+          const lat = sd * sR + u * cR;
+          const pen = g.y - (this.y + a * sP + cP * lat);
+          if (pen <= 0 || pen > 1.0) continue;                         // 1 m より 深い = 頭上の 床など (触れない)
+          const Jp = a * cP - sP * lat, Jr = cP * (sd * cR - u * sR);   // この 角の 高さの 変化 / ピッチ・ロール
+          const inv = 1 / m + (Jp * Jp) / Ip + (Jr * Jr) / Ir;
+          const vRel = this.vy + Jp * this.wp + Jr * this.wr;
+          if (vRel < 0) {
+            const j = (-vRel * 1.2) / inv;
+            this.vy += j / m; this.wp += (j * Jp) / Ip; this.wr += (j * Jr) / Ir;
+            this.landing = Math.max(this.landing, -vRel);
+          }
+          const p = Math.min(pen, 0.05) / inv;
+          this.y += p / m; this.pitch += (p * Jp) / Ip; this.roll += (p * Jr) / Ir;
+          any = true;
+        }
+      }
+      if (!any) break;
+      touched = true;
+    }
+    if (touched) {
+      // 車体が 路面を 擦る: 進む速さと 回転が 落ちる (屋根・側面・底)
+      const kv = Math.exp(-2.5 * dt), kw = Math.exp(-1.5 * dt);
+      c.vx *= kv; c.vz *= kv; c.omega *= kv;
+      this.wp *= kw; this.wr *= kw;
+    }
+    return touched;
   }
 }

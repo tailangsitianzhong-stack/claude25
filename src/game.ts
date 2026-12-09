@@ -411,7 +411,7 @@ function applyCar(id: string): boolean {
   car = nc;
   // 上下は そのまま 引き継ぐ (走りながらの 乗り換えで 揺れが 途切れない)
   const ns = new Body3D(nc);
-  ns.y = susp.y; ns.vy = susp.vy; ns.pitch = susp.pitch; ns.wp = susp.wp; ns.roll = susp.roll; ns.wr = susp.wr;
+  ns.copyFrom(susp);
   susp = ns;
   audio.setSpec(spec.sound, spec.REDLINE);
   car.driveMode = modeIdx();
@@ -589,6 +589,7 @@ let impact = 0;
 let lastImpactSound = 0;
 
 function stepPhysics() {
+  stage.setLevel?.(susp.y);          // 立体交差・壁の 高さは いまの 車体の 高さで (飛び越え・落下)
   stage.ground(car.x, car.z, gnd);
   if (state === 'countdown') {
     car.idle(PHYS_DT, input.throttle);
@@ -598,6 +599,7 @@ function stepPhysics() {
   let hit = stage.collide(car);
   susp.step(PHYS_DT, stage);
   if (susp.landing > 3) hit = Math.max(hit, susp.landing * 0.8);   // 強い 着地・底づき
+  hit = Math.max(hit, susp.cliff);                                   // 地形の 崖
   if (hit > 0) impact = Math.max(impact, Math.min(1, hit / 12));
   if (hit > 2.5) driftCrash = true;
   if (hit > 1.5 && performance.now() - lastImpactSound > 250) { lastImpactSound = performance.now(); audio.impact(Math.min(1, hit / 14)); }
