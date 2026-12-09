@@ -3,7 +3,7 @@ R33 の 内装 (外から 窓ごしに 見える 部分)。寸法は ゲーム�
 three (y 上・+z 後ろ) の (x, y, z) は Blender (Z 上・+Y 前) の (x, -z, y)。X 軸まわりの 回転角は 同じ。運転席は 右 (+X)。
 部品: 床 / ダッシュボード (メーターフード) /
 センターコンソール・シフト / ハンドル (コラム) / 前席 2 脚・後席 / リアトレイ / ルームミラー・サンバイザー / ドアの 肘掛け
-build(ctx, bm) は 内張り (build.py が 車体の ロフトから 作る) の bm に 部品を 足して 返す (ctx: MI, BVH (くり抜いた 後の 車体))。
+build(ctx, bm) は 内張り (build.py が 車体の ロフトから 作る) の bm に 部品を 足して (bm, ハンドルの bm) を 返す (ctx: MI, BVH (くり抜いた 後の 車体))。
 """
 import math
 import numpy as np
@@ -127,12 +127,13 @@ def build(ctx, bm):
     rbox(bm, MI, SHIFT + Vector((0, 0.01, 0.16)), (0.045, 0.045, 0.04), 'black', r=0.018)
     # ハンドル: 輪・3 本の スポーク・コラム
     nrm = Vector((0, -math.cos(WHEEL_TILT), math.sin(WHEEL_TILT)))       # 運転者側・やや上
-    torus(bm, MI, WHEEL_C, nrm, WHEEL_R, 0.016, 'black')
+    sw = bmesh.new()                 # ハンドルは 別の 部品 (ゲームは 運転手の 手と 一緒に 回る cockpit.ts の ハンドルを 使い、これは 隠す)
+    torus(sw, MI, WHEEL_C, nrm, WHEEL_R, 0.016, 'black')
     up = Vector((0, math.sin(WHEEL_TILT), math.cos(WHEEL_TILT)))          # 輪の 面内の 上
     side = Vector((1, 0, 0))
     for d in (side, -side, -up):
-        cyl(bm, MI, WHEEL_C + d * 0.05, WHEEL_C + d * (WHEEL_R - 0.01), 0.012, 'black', n=8)
-    rbox(bm, MI, WHEEL_C - nrm * 0.02, (0.13, 0.05, 0.11), 'black', r=0.02, rot_x=-WHEEL_TILT)
+        cyl(sw, MI, WHEEL_C + d * 0.05, WHEEL_C + d * (WHEEL_R - 0.01), 0.012, 'black', n=8)
+    rbox(sw, MI, WHEEL_C - nrm * 0.02, (0.13, 0.05, 0.11), 'black', r=0.02, rot_x=-WHEEL_TILT)
     cyl(bm, MI, WHEEL_C - nrm * 0.04, WHEEL_C - nrm * 0.30, 0.035, 'dash', n=12)
     # 前席 (cockpit.ts の seat と 同じ 寸法)
     for x in (DX, -DX):
@@ -175,4 +176,4 @@ def build(ctx, bm):
         z = (hit[0].z if hit[0] is not None else 1.33) - 0.025 - 0.016
         rbox(bm, MI, Vector((x, -0.2, z)), (0.38, 0.17, 0.02), 'headliner', r=0.008, rot_x=0.12)
     bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-7)
-    return bm
+    return bm, sw

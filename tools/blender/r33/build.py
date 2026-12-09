@@ -546,8 +546,8 @@ for sx in (1, -1):
              ribbon('gap', line((sx, 1.86, 0.33), (sx, 1.80, 0.62)), dx),              # 前バンパーと フェンダー
              ribbon('gap', line((sx, -2.08, 0.30), (sx, -2.02, 0.70)), dx)]            # 後ろバンパー
 # ボンネット (上から): 後ろの線 と 両脇
-yh0 = ycowl - 0.05
-gaps.append(ribbon('gap', [(x, yh0 + 0.02 * (1 - (x / 0.7) ** 2), 2) for x in np.linspace(-0.70, 0.70, 40)], (0, 0, -1)))
+yh0 = ycowl + 0.05     # 前窓の 下端より 前 (y は 前が +)。名前は ゲームが カウルの 位置として 読む
+gaps.append(ribbon('gap_hood', [(x, yh0 + 0.02 * (1 - (x / 0.7) ** 2), 2) for x in np.linspace(-0.70, 0.70, 40)], (0, 0, -1)))
 for sx in (1, -1):
     gaps.append(ribbon('gap', [(sx * (0.70 - 0.10 * max(0, (y - 1.6) / 0.5)), y, 2) for y in np.linspace(yh0, 2.12, 40)],
                        (0, 0, -1)))
@@ -761,22 +761,29 @@ def inner_shell(inset=0.025):
         return vmap[k]
     for (i, j), (ids, mi) in LOFT.items():
         if not (interior.Y_REAR <= Ys[i] <= interior.Y_FRONT) or mi in (MI['glass'], MI['under']): continue
-        if any(BVH.find_nearest(Vector(V[k]))[3] > 0.002 for k in ids): continue      # 前後の 窓の 穴
+        cen = sum((Vector(V[k]) for k in ids), Vector()) / len(ids)
+        if BVH.find_nearest(cen)[3] > 0.002: continue      # 前後の 窓の 穴 (縁を またぐ 面は 残す: 柱の 裏の 塗装を 隠す。はみ出しは ガラスの 黒い帯が 隠す)
         zc = float(np.mean([V[k][2] for k in ids]))
         if zc < interior.FLOOR_Z + 0.03: continue
-        f = bm_i.faces.new([vin(k) for k in ids][::-1])           # 内向き
+        f = bm_i.faces.new([vin(k) for k in ids])
         f.material_index = MI['headliner' if (band(j) == 5 or zc > 1.06) else 'door_card']
+    for f in bm_i.faces:                                      # 面は 車室の 中心 (縦の 軸) を 向く (AO を 焼く 向き)
+        f.normal_update(); c = f.calc_center_median()
+        if f.normal.dot(Vector((0.0, c.y, 0.7)) - c) < 0: f.normal_flip()
     return bm_i
 
 
-INTERIOR = new_obj('interior', interior.build(interior.Ctx(MI, BVH, BVH_BM), inner_shell()))
+SHELL = new_obj('interior_shell', inner_shell())       # 内張りは 運転席視点でも 使う (車体の 裏を 隠す) ので 別の 部品
+_ibm, _sw = interior.build(interior.Ctx(MI, BVH, BVH_BM), bmesh.new())
+INTERIOR = new_obj('interior', _ibm)
+STEERING = new_obj('steering', _sw)
 
 
 def facing_check():
     """面の 向きの 点検: 車体の 近く (5 cm 以内) の 面が 車体の 面と 逆を 向いている 割合 (部品ごと)"""
     bad = []
     for ob in bpy.context.scene.objects:
-        if ob.type != 'MESH' or ob.name.startswith(('body', 'wheel', 'caliper', 'interior')): continue
+        if ob.type != 'MESH' or ob.name.startswith(('body', 'wheel', 'caliper', 'interior', 'steering')): continue
         mw = ob.matrix_world; n_in = n_all = 0
         for p_ in ob.data.polygons:
             c = mw @ p_.center
@@ -793,6 +800,7 @@ AO = int(os.environ.get('AO', '1024'))
 if AO:
     bake_ao(body, AO, 0.6, int(os.environ.get('AO_SAMPLES', '48')), '_body')
     bake_ao(INTERIOR, AO // 2, 0.3, int(os.environ.get('AO_SAMPLES', '48')), '_int', ground=False)
+    bake_ao(SHELL, AO // 2, 0.3, int(os.environ.get('AO_SAMPLES', '48')), '_shell', ground=False)
     bake_ao(WHEEL0, AO // 2, 0.15, int(os.environ.get('AO_SAMPLES', '48')), '_wheel', ground=False, alone=True)
 
 stats = {ob.name: len(ob.data.polygons) for ob in bpy.context.scene.objects if ob.type == 'MESH'}

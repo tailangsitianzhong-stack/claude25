@@ -29,6 +29,8 @@ export interface BodyLike {
   readonly cowlZ?: number;
   /** 開閉する前照灯 (リトラクタブルヘッドライト)。ない車は省略 */
   readonly popup?: PopupLights;
+  /** 外から 見える 内装を 自前で 持つ (車外視点では 運転席の 内装 (cockpit) を 運転手だけに する) */
+  readonly hasInterior?: boolean;
   setEnvMap(tex: THREE.Texture | null): void;
   setCockpitView(v: boolean): void;
   setLights(head: boolean, brake: number): void;

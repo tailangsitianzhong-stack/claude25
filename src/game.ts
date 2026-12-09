@@ -16,6 +16,7 @@ import { LfaCockpit } from './cockpit-lfa';
 import { ChallengerCockpit } from './cockpit-challenger';
 import { RoadsterCockpit } from './cockpit-roadster';
 import { CarBody } from './carbody';
+import { GltfBody, loadR33Model } from './carbody-gltf';
 import { AventadorBody } from './carbody-avent';
 import { LfaBody } from './carbody-lfa';
 import { ChallengerBody } from './carbody-challenger';
@@ -126,7 +127,9 @@ chassis.add(mirrorCam);
 // 車まわり (外装・内装・諸元・物理) は applyCar() で 読み込み直しなしに 差し替えられる
 let carSpec = carById(settings.car);
 const makeCockpit = (id: string): CockpitLike => id === 'aventador' ? new AventadorCockpit(mirrorRT.texture) : id === 'lfa' ? new LfaCockpit(mirrorRT.texture) : id === 'challenger' ? new ChallengerCockpit(mirrorRT.texture) : id === 'roadster' ? new RoadsterCockpit(mirrorRT.texture) : id === 'nbox' ? new NboxCockpit(mirrorRT.texture) : new Cockpit(mirrorRT.texture);
-const makeBody = (id: string): BodyLike => id === 'aventador' ? new AventadorBody() : id === 'lfa' ? new LfaBody() : id === 'challenger' ? new ChallengerBody() : id === 'roadster' ? new RoadsterBody() : id === 'nbox' ? new NboxBody() : new CarBody();
+// R33 の 外装は Blender で 作った glTF (読めなければ 今までの プログラムの 車体)
+const r33Model = await loadR33Model();
+const makeBody = (id: string): BodyLike => id === 'aventador' ? new AventadorBody() : id === 'lfa' ? new LfaBody() : id === 'challenger' ? new ChallengerBody() : id === 'roadster' ? new RoadsterBody() : id === 'nbox' ? new NboxBody() : r33Model ? new GltfBody(r33Model) : new CarBody();
 let cockpit: CockpitLike = makeCockpit(carSpec.id);
 chassis.add(cockpit.group);
 let body: BodyLike = makeBody(carSpec.id);
@@ -143,6 +146,7 @@ function setView(v: View) {
   if (v === 'chase') { world.scene.add(camera); chaseYaw = car.heading; } else { chassis.add(camera); camera.rotation.set(0, 0, 0); }
   cockpit.head.visible = v === 'chase';
   body.setCockpitView(v === 'cockpit');
+  cockpit.setExteriorView?.(v === 'chase' && !!body.hasInterior);
   audio.setView(v === 'cockpit');
   resize();
 }
@@ -411,6 +415,7 @@ function applyCar(id: string): boolean {
   cockpit.setEnvMap(world.envMap); body.setEnvMap(world.envMap);
   cockpit.head.visible = view === 'chase';
   body.setCockpitView(view === 'cockpit');
+  cockpit.setExteriorView?.(view === 'chase' && !!body.hasInterior);
   cockpit.group.visible = hasCockpit;
   syncEyes();
   sizeMirror();
@@ -857,7 +862,7 @@ QualityManager.calibrate().then((hz) => {
 
 // デバッグ/テスト用
 (window as unknown as { __game: unknown }).__game = { get car() { return car; }, applyCar, audio, drift, track, stage, scenery, world, settings, quality, input, get cockpit() { return cockpit; }, get body() { return body; }, camera, setView, renderer, get state() { return state; },
-  setDebugCam: (c: number[] | null) => { debugCam = c; if (!c) setView(view); else body.setCockpitView(false); },
+  setDebugCam: (c: number[] | null) => { debugCam = c; if (!c) setView(view); else { body.setCockpitView(false); cockpit.setExteriorView?.(!!body.hasInterior); } },
   place: (x: number, z: number, heading: number, y: number) => { car.reset(x, z, heading); stage.setLevel?.(y); snapGround(); },
   get touge() { return touge; }, traffic: town?.traffic,
   launch: (v: number) => car.launch(v), get travelling() { return travelling; }, arrival, arriveGate };

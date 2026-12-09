@@ -66,6 +66,8 @@ export interface CockpitLike {
   readonly mirrorH: number;
   setLight(k: number): void;
   setEnvMap(tex: THREE.Texture | null): void;
+  /** 車外視点で 車体が 内装を 持つとき: 運転手 (と 手が 握る ハンドル) だけを 残す */
+  setExteriorView?(v: boolean): void;
   update(s: CockpitState): void;
   drawInfo(lines: string[], force?: boolean): void;
 }
@@ -259,6 +261,7 @@ export class Cockpit implements CockpitLike {
   private envMats: THREE.MeshStandardMaterial[] = [];
   private wheelSpin = new THREE.Group();
   private wheelTilt = new THREE.Group();
+  private interiorParts: THREE.Object3D[] = [];
   private needles: Record<string, Needle> = {};
   private lcd = makeCanvas(256, 64);
   private lcdTex: THREE.CanvasTexture;
@@ -636,8 +639,14 @@ export class Cockpit implements CockpitLike {
     B.build(this.group);
     // 一緒に動く部品 (手・ハンドル・頭) は 材質ごとに 1 つのメッシュへ (C8: 描画命令 約 40 回減)
     for (const g of [this.hand.L, this.hand.R, this.wheelSpin, this.head, this.shifter]) mergeChildren(g);
+    // 運転手の 部品 (車外視点で 車体が 内装を 持つときも 残す)。胴体・ベルトは 材質ごとの まとめに 入っているので 材質で 見分ける
+    const driverMats = new Set<THREE.Material>([jacket, jeans, glove, skin, belt, shoeM]);
+    const keep = new Set<THREE.Object3D>([this.head, this.hand.L, this.hand.R, this.shoe.L, this.shoe.R, this.wheelTilt]);
+    this.interiorParts = this.group.children.filter((o) => !keep.has(o) && !((o as THREE.Mesh).isMesh && driverMats.has((o as THREE.Mesh).material as THREE.Material)));
     this.drawInfo(['FREE DRIVE', ''], true);
   }
+
+  setExteriorView(v: boolean) { for (const o of this.interiorParts) o.visible = !v; }
 
   /** 車内の見やすさ用の弱い自己発光 (影の中の環境光の代わり) */
   setLight(k: number) { for (const m of this.mats) { m.emissive.copy(m.color); m.emissiveIntensity = k; } }

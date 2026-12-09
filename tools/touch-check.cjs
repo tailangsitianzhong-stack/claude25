@@ -23,7 +23,8 @@ const { chromium } = require('playwright');
   const [rx, ry] = await pos('steerR'), [gx, gy] = await pos('gas');
   let fails = 0;
   const expect = async (name, cond) => { const s = await st(); const ok = cond(s); if (!ok) fails++; console.log((ok ? 'OK  ' : 'FAIL') + ' ' + name + ' ' + JSON.stringify(s)); };
-  await touch('touchStart', [[rx, ry]]); await wait(300); await expect('押している間は切れる', (s) => s.steer > 0.8);
+  await touch('touchStart', [[rx, ry]]); await p.waitForFunction(() => window.__game.input.steer > 0.8, null, { timeout: 2000 }).catch(() => {});   // 舵は コマごとに 増える (遅い描画でも 待つ)
+  await expect('押している間は切れる', (s) => s.steer > 0.8);
   await touch('touchEnd', []); await wait(700); await expect('離すと直進に戻る', (s) => Math.abs(s.steer) < 0.02);
   await touch('touchStart', [[rx, ry]]); await wait(200); await touch('touchMove', [[rx - 300, ry - 100]]); await wait(200); await touch('touchEnd', []); await wait(700);
   await expect('ボタンの外で離しても戻る', (s) => Math.abs(s.steer) < 0.02);
