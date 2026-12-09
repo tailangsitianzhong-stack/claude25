@@ -47,7 +47,7 @@ const { chromium } = require('playwright');
   
   // A2. 外装の寸法が 諸元 (全長・全幅・全高の目安) と合う・室内の視点が 車内 (ルーフの下・ボンネットの上) にある
   const BODY_PENDING = new Set();   // 外装 (ステージ C) が できるまでは 寸法の検査を 飛ばす (いまは全車ある)
-  const COCKPIT_PENDING = new Set(['nbox']);   // 内装 (ステージ D) が できるまでは 目の高さの検査を 飛ばす
+  const COCKPIT_PENDING = new Set();   // 内装 (ステージ D) が できるまでは 目の高さの検査を 飛ばす
   for (const id of IDS) {
     await swap(id);
     if (BODY_PENDING.has(id)) { console.log(`SKIP 外装の寸法 ${id} (外装は まだ R33 のまま)`); continue; }
