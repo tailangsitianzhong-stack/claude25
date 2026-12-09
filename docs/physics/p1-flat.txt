@@ -1,0 +1,36 @@
+
+> cockpit-drive@0.1.0 check:flat
+> esbuild tools/flat-compare.ts --bundle --platform=node --log-level=warning --outfile=node_modules/.cache/flat-compare.cjs && node node_modules/.cache/flat-compare.cjs
+
+OK   r33 0-100 km/h [s]           これまで    5.558  上下あり    5.558
+OK   r33 100-0 制動 [m]             これまで   37.386  上下あり   37.386
+OK   r33 定常円 横 G                  これまで    0.738  上下あり    0.738
+OK   r33 最高速 [km/h]               これまで  248.851  上下あり  248.851
+OK   r33 スラローム 最大横 G              これまで    0.581  上下あり    0.581
+OK   aventador 0-100 km/h [s]     これまで    3.021  上下あり    3.021
+OK   aventador 100-0 制動 [m]       これまで   35.360  上下あり   35.360
+OK   aventador 定常円 横 G            これまで    0.821  上下あり    0.821
+OK   aventador 最高速 [km/h]         これまで  343.157  上下あり  343.157
+OK   aventador スラローム 最大横 G        これまで    0.685  上下あり    0.685
+OK   lfa 0-100 km/h [s]           これまで    4.421  上下あり    4.421
+OK   lfa 100-0 制動 [m]             これまで   33.157  上下あり   33.157
+OK   lfa 定常円 横 G                  これまで    0.859  上下あり    0.859
+OK   lfa 最高速 [km/h]               これまで  332.137  上下あり  332.137
+OK   lfa スラローム 最大横 G              これまで    0.699  上下あり    0.699
+OK   challenger 0-100 km/h [s]    これまで    4.113  上下あり    4.113
+OK   challenger 100-0 制動 [m]      これまで   37.867  上下あり   37.867
+OK   challenger 定常円 横 G           これまで    0.764  上下あり    0.764
+OK   challenger 最高速 [km/h]        これまで  322.375  上下あり  322.376
+OK   challenger スラローム 最大横 G       これまで    0.558  上下あり    0.558
+OK   roadster 0-100 km/h [s]      これまで    8.475  上下あり    8.475
+OK   roadster 100-0 制動 [m]        これまで   40.256  上下あり   40.256
+OK   roadster 定常円 横 G             これまで    0.747  上下あり    0.747
+OK   roadster 最高速 [km/h]          これまで  191.409  上下あり  191.409
+OK   roadster スラローム 最大横 G         これまで    0.564  上下あり    0.564
+OK   nbox 0-100 km/h [s]          これまで   12.904  上下あり   12.904
+OK   nbox 100-0 制動 [m]            これまで   42.822  上下あり   42.822
+OK   nbox 定常円 横 G                 これまで    0.703  上下あり    0.703
+OK   nbox 最高速 [km/h]              これまで  140.362  上下あり  140.362
+OK   nbox スラローム 最大横 G             これまで    0.555  上下あり    0.555
+
+すべてOK (平地の 手ざわりは 変わらない)

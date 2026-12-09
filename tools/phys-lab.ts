@@ -15,11 +15,15 @@ import { TownStage } from '../src/stage/town/index';
 import { createCity } from '../src/stage/city/index';
 import { newGround, type Stage } from '../src/stage/stage';
 import { StanceFollower } from '../src/stage/stance';
+import { Body3D } from '../src/body3d';
+
+/** 旧 = これまでの 路面へ 張り付く 姿勢 / 新 = P1 の 4 輪サスペンション (--old で 旧) */
+const OLD = process.argv.includes('--old');
 import { SCALE } from '../src/stage/scale';
 import type { Road, RoadNetwork, Wall } from '../src/stage/roads';
 
 const G = 9.81, PHYS = 1 / 240, FRAME = 1 / 60;
-const OUT = process.argv[2] || 'docs/physics/p0-lab.json';
+const OUT = process.argv.slice(2).find((a) => !a.startsWith('--')) || `docs/physics/${OLD ? 'p0' : 'p1'}-lab.json`;
 
 type Town = TownStage & { net: RoadNetwork };
 const t0 = Date.now();
@@ -107,27 +111,31 @@ function audit(key: string, st: Town) {
 function upper(a: Float64Array, v: number) { let lo = 0, hi = a.length; while (lo < hi) { const m = (lo + hi) >> 1; if (a[m] <= v) lo = m + 1; else hi = m; } return lo; }
 
 // ------------------------------------------------------------------ 2. 場面
-interface Trace { t: number[]; x: number[]; z: number[]; y: number[]; pitch: number[]; roll: number[]; v: number[]; ground: number[]; hit: number[] }
-interface Summary { maxDy: number; minAy: number; maxAy: number; maxPitchRate: number; maxRollRate: number; endKmh: number; maxHit: number }
+interface Trace { t: number[]; x: number[]; z: number[]; y: number[]; pitch: number[]; roll: number[]; v: number[]; ground: number[]; hit: number[]; air: number[]; contact: number[] }
+interface Summary { maxDy: number; minAy: number; maxAy: number; maxPitchRate: number; maxRollRate: number; endKmh: number; maxHit: number; airTime: number; minGap: number }
 
 /** ゲームと 同じ 手順で 走らせる。ctl は 1/60 s ごとの 入力 (道路に 沿う 操舵 など) */
 function drive(st: Stage, car: Car, secs: number, ctl: (c: Car, t: number) => { throttle: number; brake: number; steer: number }) {
-  const stance = new StanceFollower();
+  const stance = new StanceFollower(), body = new Body3D(car);
   const gnd = newGround();
   st.setLevel?.(null); st.ground(car.x, car.z, gnd);
-  stance.snap(st, car.x, car.z, car.heading);
+  stance.snap(st, car.x, car.z, car.heading); body.snap(st);
   let carY = stance.y;
-  const tr: Trace = { t: [], x: [], z: [], y: [], pitch: [], roll: [], v: [], ground: [], hit: [] };
+  const tr: Trace = { t: [], x: [], z: [], y: [], pitch: [], roll: [], v: [], ground: [], hit: [], air: [], contact: [] };
   for (let f = 0; f * FRAME < secs; f++) {
     const inp = { ...ctl(car, f * FRAME), handbrake: 0 };
     st.setLevel?.(carY);
     let hit = 0;
-    for (let k = 0; k < 4; k++) { st.ground(car.x, car.z, gnd); car.update(PHYS, inp, gnd); hit = Math.max(hit, st.collide(car)); }
+    for (let k = 0; k < 4; k++) {
+      st.ground(car.x, car.z, gnd); car.update(PHYS, inp, gnd); hit = Math.max(hit, st.collide(car));
+      if (!OLD) { body.step(PHYS, st); hit = Math.max(hit, body.landing); }
+    }
     st.ground(car.x, car.z, gnd);
-    stance.update(st, car.x, car.z, car.heading, FRAME);
-    carY = stance.y;
-    tr.t.push(f * FRAME); tr.x.push(car.x); tr.z.push(car.z); tr.y.push(carY); tr.pitch.push(stance.pitch); tr.roll.push(stance.roll);
-    tr.v.push(Math.hypot(car.vx, car.vz)); tr.ground.push(gnd.y); tr.hit.push(hit);
+    let pitch: number, roll: number;
+    if (OLD) { stance.update(st, car.x, car.z, car.heading, FRAME); carY = stance.y; pitch = stance.pitch; roll = stance.roll; }
+    else { carY = body.y; pitch = body.pitch; roll = body.roll; }
+    tr.t.push(f * FRAME); tr.x.push(car.x); tr.z.push(car.z); tr.y.push(carY); tr.pitch.push(pitch); tr.roll.push(roll);
+    tr.v.push(Math.hypot(car.vx, car.vz)); tr.ground.push(gnd.y); tr.hit.push(hit); tr.air.push(body.air); tr.contact.push(car.support);
   }
   return tr;
 }
@@ -135,10 +143,11 @@ function summarize(tr: Trace): Summary {
   let maxDy = 0, minAy = 0, maxAy = 0, mp = 0, mr = 0;
   for (let i = 1; i < tr.y.length; i++) {
     maxDy = Math.max(maxDy, Math.abs(tr.y[i] - tr.y[i - 1]));
-    mp = Math.max(mp, Math.abs(tr.pitch[i] - tr.pitch[i - 1]) / FRAME); mr = Math.max(mr, Math.abs(tr.roll[i] - tr.roll[i - 1]) / FRAME);
+    const wd = (d: number) => Math.abs(Math.atan2(Math.sin(d), Math.cos(d)));
+    mp = Math.max(mp, wd(tr.pitch[i] - tr.pitch[i - 1]) / FRAME); mr = Math.max(mr, wd(tr.roll[i] - tr.roll[i - 1]) / FRAME);
     if (i > 1) { const a = (tr.y[i] - 2 * tr.y[i - 1] + tr.y[i - 2]) / (FRAME * FRAME); minAy = Math.min(minAy, a); maxAy = Math.max(maxAy, a); }
   }
-  return { maxDy, minAy: minAy / G, maxAy: maxAy / G, maxPitchRate: mp, maxRollRate: mr, endKmh: tr.v[tr.v.length - 1] * 3.6, maxHit: Math.max(...tr.hit) };
+  return { maxDy, minAy: minAy / G, maxAy: maxAy / G, maxPitchRate: mp, maxRollRate: mr, endKmh: tr.v[tr.v.length - 1] * 3.6, maxHit: Math.max(...tr.hit), airTime: Math.max(...tr.air), minGap: Math.min(...tr.y.map((y, i) => y - tr.ground[i])) };
 }
 
 /** 道路に 沿って 走る 操舵 (前方 lookahead m の 中心線へ) と 速さの 保持 */
@@ -222,6 +231,28 @@ for (const { key, st } of stages) {
     const car = new Car(carById('r33')); place(car, poseAt(r, Math.max(0, s - 120)), v);
     const tr = drive(st, car, 6, follower(r, v / 3.6));
     scen.crest = { what: `${cr.road} の 頂上 (${(cr.vLift * 3.6).toFixed(0)} km/h で 浮くはず) を ${v.toFixed(0)} km/h で`, summary: summarize(tr), trace: tr }; }
+  // (1b) 同じ 頂上を 速さを 変えて: 浮いた 時間
+  { const r = roadByName(cr.road), s = nearestS(r, cr.x, cr.z), row: string[] = [];
+    for (const v of [60, 80, 100, 120, 140, 160, 180]) {
+      const car = new Car(carById('r33')); place(car, poseAt(r, Math.max(0, s - 150)), v);
+      const sm = summarize(drive(st, car, 150 / (v / 3.6) + 2, follower(r, v / 3.6)));
+      row.push(`${v} km/h: 浮き ${sm.airTime.toFixed(2)} s 着地 ${sm.maxHit.toFixed(1)} m/s`);
+    }
+    console.log(`\n== 頂上 ${cr.road} を 速さ別に\n  ` + row.join('\n  ')); }
+  // (1c) ふつうに 流す: 高速道路 200 km/h / 峠 100 km/h / 街路 60 km/h の 支える力の ゆれ
+  { const pick = (pred: (r: Road) => boolean) => st.net.roads.filter((r) => isRoad(r) && pred(r)).sort((a, b) => b.length - a.length)[0];
+    const runs: [string, Road, number][] = [['高速', pick((r) => r.type === 'expressway'), 200], ['峠', pick((r) => r.name.includes('峠')), 100], ['街路', pick((r) => r.type !== 'expressway' && !r.name.includes('峠')), 60]];
+    console.log('\n== ふつうに 流す (支える力 / 重さ: 平均・最小・最大、0.7 未満の 割合、浮いた 合計)');
+    for (const [label, r, v] of runs) {
+      if (!r) continue;
+      const car = new Car(carById('r33')); place(car, poseAt(r, 20), v);
+      const tr = drive(st, car, Math.min(40, (r.length - 60) / (v / 3.6)), follower(r, v / 3.6, 25));
+      const c = tr.contact.slice(60);
+      const mean = c.reduce((a, b) => a + b, 0) / c.length, lo = c.filter((x) => x < 0.7).length / c.length;
+      const airSum = tr.air.slice(60).filter((x) => x > 0).length / 60;
+      console.log(`  ${label.padEnd(4)} ${r.name.padEnd(12)} ${v} km/h  平均 ${mean.toFixed(2)}  最小 ${Math.min(...c).toFixed(2)}  最大 ${Math.max(...c).toFixed(2)}  <0.7: ${(lo * 100).toFixed(1)}%  浮き 計 ${airSum.toFixed(2)} s  終速 ${(tr.v[tr.v.length - 1] * 3.6).toFixed(0)}`);
+    }
+  }
   // (2) 壁のない 縁から 落ちる: 落差の 大きい 区間の 真ん中へ、端の 車線から 外向き 20° で 50 km/h
   const dp = [...rep.drops].filter((d) => d.len >= 30).sort((p, q) => q.drop - p.drop)[0];
   { const r = roadByName(dp.road), p = poseAt(r, dp.s0 + dp.len / 2 - 12, dp.side * (r.hw - 1.5));
@@ -247,10 +278,10 @@ for (const { key, st } of stages) {
     const tr = drive(st, car, 2.5, () => ({ throttle: 0, brake: 0, steer: 0 }));
     scen.wall = { what: `壁 (${near?.road.name ?? '?'}) へ 100 km/h・約 34°`, summary: summarize(tr), trace: tr }; }
 
-  console.log('\n== 場面 (潮見・R33)  一コマ (1/60 s) の 最大 上下移動 / 上下の 加速度 (g) / ピッチ・ロールの 速さ');
+  console.log(`\n== 場面 (潮見・R33・${OLD ? '旧: 路面に 張り付き' : '新: 4 輪サスペンション'})  一コマ (1/60 s) の 最大 上下移動 / 上下の 加速度 (g) / ピッチ・ロールの 速さ`);
   for (const [k, v] of Object.entries(scen)) {
     const s = v.summary;
-    console.log(`  ${k.padEnd(6)} ${v.what}\n         最大 Δy ${(s.maxDy * 100).toFixed(1)} cm/コマ  上下加速度 ${s.minAy.toFixed(1)}〜+${s.maxAy.toFixed(1)} g  ピッチ ${s.maxPitchRate.toFixed(2)} rad/s  ロール ${s.maxRollRate.toFixed(2)} rad/s  終速 ${s.endKmh.toFixed(0)} km/h  衝突 ${s.maxHit.toFixed(1)} m/s`);
+    console.log(`  ${k.padEnd(6)} ${v.what}\n         最大 Δy ${(s.maxDy * 100).toFixed(1)} cm/コマ  上下加速度 ${s.minAy.toFixed(1)}〜+${s.maxAy.toFixed(1)} g  ピッチ ${s.maxPitchRate.toFixed(2)} rad/s  ロール ${s.maxRollRate.toFixed(2)} rad/s  終速 ${s.endKmh.toFixed(0)} km/h  衝突 ${s.maxHit.toFixed(1)} m/s  浮いた ${s.airTime.toFixed(2)} s  最低の 車体-路面 ${(s.minGap * 100).toFixed(0)} cm`);
   }
   report.scenarios = scen;
 }

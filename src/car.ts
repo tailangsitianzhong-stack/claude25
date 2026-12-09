@@ -128,12 +128,19 @@ export class Car {
   brakeLock = 0;
   /** 4輪の接地荷重 / 静止時の荷重 [前左, 前右, 後左, 後右] (1 = 静止時)。旋回で外側が重く・内側が軽くなり、0 は浮いている */
   wheelLoad: [number, number, number, number] = [1, 1, 1, 1];
+  /**
+   * 接地 (車体の上下の計算 body3d.ts が 書き込む)。support = 4 輪の ばねが 支えている力 / 平地で 静かに 支える力
+   * (1 = ふつうに 接地、0 = 空中、>1 = 着地や 谷で 押し付けられている)。supportF/R = 前軸・後軸が 浮きかけているときの 減り (0..1)
+   * 上下を 計算しない とき (検査など) は 1 のまま = これまでと 同じ
+   */
+  support = 1; supportF = 1; supportR = 1;
 
   reset(x: number, z: number, heading: number) {
     const { MASS, CG_FRONT, CG_REAR, CG_HEIGHT, IZ, WHEEL_R, FINAL, GEARS, REVERSE_RATIO, EFF, IDLE, REDLINE, SHIFT_UP, AERO, C_RR, TIRE_B_FRONT, TIRE_B_REAR, I_ENGINE, I_WHEELS, HALF_WIDTH, HALF_LENGTH, WHEELBASE, LOCK_SLIP, TURBO, GRIP, DOWNFORCE, DF_FRONT, FRONT_BASE, FRONT_EXTRA, torqueFull, torqueNA } = this.spec;
     const mode = this.spec.modes[Math.min(this.driveMode, this.spec.modes.length - 1)];
     this.x = x; this.z = z; this.heading = heading;
     this.tireTemp = 0.8; this.brakeTemp = 0; this.brakeLock = 0; this.wheelLoad = [1, 1, 1, 1];
+    this.support = this.supportF = this.supportR = 1;
     this.vx = this.vz = this.omega = 0;
     this.gear = 1; this.rpm = IDLE; this.steer = this.delta = 0;
     this.speed = this.vf = this.vl = this.beta = 0;
@@ -183,13 +190,17 @@ export class Car {
     let vf = this.vx * fx + this.vz * fz;
     let vl = this.vx * rx + this.vz * rz;
     let omega = this.omega;
-    const mu = surf.mu * GRIP;
+    const mu0 = surf.mu * GRIP;                    // 路面そのものの μ (舵の切れ角・アシストの目安)
+    const cT = this.support, onGround = cT > 0.02;
+    const mu = mu0 * cT;                            // タイヤが 使える摩擦 (浮けば 0、押し付けられれば 増える)
     const sgnV = vf >= 0 ? 1 : -1;
     // 坂: 重力の進行方向・横方向の成分 (登りで減速、バンクで低い側へ) と、法線方向の荷重 (cos)
     const sgx = surf.gx ?? 0, sgz = surf.gz ?? 0;
     const slopeF = sgx * fx + sgz * fz, slopeR = sgx * rx + sgz * rz;
     const cosN = 1 / Math.sqrt(1 + sgx * sgx + sgz * sgz);
-    const gF = -G * slopeF * cosN, gL = -G * slopeR * cosN;
+    // 坂の 水平の 引き (路面が 押し返す力の 水平成分) は 接地しているぶんだけ。空中では 重力は 真下だけ
+    const cS = Math.min(cT, 1.5);
+    const gF = -G * slopeF * cosN * cS, gL = -G * slopeR * cosN * cS;
 
     // ---------- ステアリング ----------
     const target = inp.steer;
@@ -199,7 +210,7 @@ export class Car {
     // 横向きに滑っているときも β を正しく (バックギアで後退中は 0 とみなす)
     const beta = vf > 2 || (this.gear !== -1 && spd0 > 3) ? Math.atan2(vl, vf) : 0;
     // 速度感応: フル舵 ≒ グリップ限界で曲がれる角度 (どの速度でも「切れば曲がる最大」)。入力と横Gはほぼ比例
-    let lock = Math.min(MAX_LOCK, LOCK_SLIP + (WHEELBASE * mu * G) / Math.max(vf * vf, 1));
+    let lock = Math.min(MAX_LOCK, LOCK_SLIP + (WHEELBASE * mu0 * G) / Math.max(vf * vf, 1));
     // カウンターステア方向には車体スリップ角ぶん余計に切れる
     if (this.steer * beta > 0) lock = Math.min(MAX_LOCK, lock + Math.abs(beta));
     let delta = this.steer * lock;
@@ -306,7 +317,7 @@ export class Car {
     const th = this.tireTemp;
     const gT = th < 1 ? 1 - 0.05 * (1 - th) ** 2 : 1 - 0.12 * Math.min(th - 1, 0.6) ** 2;
     const sensF = (Nf / Math.max(MASS * G * cosN * CG_REAR / WHEELBASE, 1)) ** -0.06, sensR = (Nr / Math.max(MASS * G * cosN * CG_FRONT / WHEELBASE, 1)) ** -0.06;
-    const Df0 = mu * Nf * sensF * gT * effF, Dr0 = mu * Nr * sensR * gT * effR * (1 - 0.15 * rollRate);
+    const Df0 = mu * Nf * sensF * gT * effF * this.supportF, Dr0 = mu * Nr * sensR * gT * effR * (1 - 0.15 * rollRate) * this.supportR;
 
     // ---------- エンジン ----------
     // 後輪は空転できる: rearSlip = 後輪の周速 - 車速 [m/s]。エンジン回転は後輪の周速から決まる
@@ -465,7 +476,7 @@ export class Car {
 
     // ---------- 運動方程式 ----------
     const FxActive = FxR + Fdf * cd - Fyf * sd + MASS * gF;   // 駆動 + 舵角による抵抗 + 坂
-    const resist = Bf + Br + (C_RR * W + surf.rolling * MASS) + AERO * this.aeroMul * vf * vf;
+    const resist = Bf + Br + (C_RR * W + surf.rolling * MASS) * Math.min(cT, 1) + AERO * this.aeroMul * vf * vf;
     const FyBody = Fyf * cd + Fyr + Fdf * sd;           // 前輪駆動は切った方向へ横力も出す
     const yawTorque = CG_FRONT * (Fyf * cd + Fdf * sd) - CG_REAR * Fyr;
 
@@ -479,7 +490,7 @@ export class Car {
     // 低速はキネマティックへブレンド (バック時も)
     // (横向きに滑っているときは前進速度が小さくても動力学のまま: 速度の大きさで判断する)
     const spdN = Math.hypot(vfN, vlN);
-    const k = vfN > 0 || !reverse ? clamp((spdN - 1) / 4, 0, 1) : 0;
+    const k = !onGround ? 1 : vfN > 0 || !reverse ? clamp((spdN - 1) / 4, 0, 1) : 0;
     if (k < 1) {
       const omegaKin = (vfN * Math.tan(delta)) / WHEELBASE;
       omegaN = omegaN * k + omegaKin * (1 - k);
@@ -489,15 +500,15 @@ export class Car {
     // 舵を離したときのヨーの減衰 (セルフアライニング/ヨーダンピング):
     // 手を離したハンドルは直進へ戻り、車体の回転もすぐ収まる。グリップ走行中だけ働かせ、
     // ドリフト・キック・サイドブレーキ中、舵を入れているときには効かない
-    if (vfN > 3 && hb < 0.05 && kickK === 0 && Math.abs(beta) < 0.1 && Math.abs(this.rearSlip) < 0.12 * vref) {
+    if (onGround && vfN > 3 && hb < 0.05 && kickK === 0 && Math.abs(beta) < 0.1 && Math.abs(this.rearSlip) < 0.12 * vref) {
       const released = clamp(1 - Math.abs(this.steer) / 0.1, 0, 1);
       if (released > 0) omegaN *= Math.exp(-(7 + 6 * assistE) * released * clamp((vfN - 3) / 4, 0, 1) * dt);
     }
 
     // スタビリティアシスト: 大きく滑ったら舵角どおりのヨーへ引き戻す (サイドブレーキ中は効かせない)
-    if (assistE > 0 && hb < 0.05 && vfN > 5 && kickK === 0) {
+    if (onGround && assistE > 0 && hb < 0.05 && vfN > 5 && kickK === 0) {
       // 目標ヨー = 舵角どおり、ただしグリップで出せる範囲 (0.9μg/v) まで
-      const lim = (0.9 * mu * G) / vfN;
+      const lim = (0.9 * mu0 * G) / vfN;
       // 舵を離して滑っているときは「車体を進行方向へ向ける」ヨーを目標にする。
       // 向きを固定したまま横滑りで軌跡だけが曲がっていく (勝手に曲がる) のではなく、軌跡を保ったまま車体が戻る
       const relS = clamp(1 - Math.abs(this.steer) / 0.15, 0, 1) * clamp((Math.abs(beta) - 0.08) / 0.1, 0, 1);
@@ -513,7 +524,7 @@ export class Car {
     // ドリフトアシスト: 舵を離したら車体を進行方向へ向けて素早く戻す (カウンターステアだけだと戻りが遅い)
     // アシストなしでも同じ: 舵を離したら (戻したい意思) 車体を進行方向へ向ける。ただし強めすぎず「なし」らしさは残す。
     // (アシスト強/弱は上のスタビリティアシストが担当)
-    if ((this.driftAssist > 0 || assistE === 0) && relK > 0 && hb < 0.05 && Math.hypot(vfN, vlN) > 3 && Math.abs(beta) < 1.7 && kickK === 0) {
+    if (onGround && (this.driftAssist > 0 || assistE === 0) && relK > 0 && hb < 0.05 && Math.hypot(vfN, vlN) > 3 && Math.abs(beta) < 1.7 && kickK === 0) {
       omegaN += (clamp(2.5 * beta, -0.9, 0.9) - omegaN) * Math.min(1, relK * (this.driftAssist > 0 ? 6 : 4.5) * dt);
     }
 
@@ -543,7 +554,7 @@ export class Car {
     const sp = Math.abs(vf);
     const tireSlip = Math.max(Math.abs(alphaF) - 0.1, Math.abs(alphaR) - 0.09, 0) * 3.5 * k;
     const lockSlip = (this.rearSlip < -0.3 * sp && sp > 3 ? 0.7 : 0) + this.brakeLock * 0.8 + (brakePedal > 0.9 && sp > 25 ? 0.15 : 0);
-    const slipTarget = clamp(tireSlip + this.wheelspin + lockSlip, 0, 1) * clamp(sp / 6, 0, 1);
+    const slipTarget = clamp(tireSlip + this.wheelspin + lockSlip, 0, 1) * clamp(sp / 6, 0, 1) * clamp(cT * 3, 0, 1);   // 空中では 鳴らない
     this.slip += (slipTarget - this.slip) * Math.min(1, dt * 12);
   }
 

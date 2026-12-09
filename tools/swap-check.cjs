@@ -124,7 +124,7 @@ const { chromium } = require('playwright');
     // 動作中の 2 回目の押し: 押しの合図を 直接立てて 次のフレームで 無視されることを見る (タップの速さに左右されないように)
     await p.evaluate(() => { window.__game.body.pods.forEach((x) => { x.amt = Math.min(x.amt, 0.3); }); window.__game.input.eyesRequested = true; }); await frames(2);
     const still = await p.evaluate(() => window.__game.body.popup.open);
-    await settle(); q = await pod(); q.open = q.open && still;
+    await settle(); await frames(2); q = await pod(); q.open = q.open && still;
     ok(`目 ${id}: 押すと開く (途中の押しは無視)`, q.open && q.amt === 1 && q.toOpen < 1e-3 && q.toClosed > 0.03 && q.lift > 0.12 && q.on && Math.abs(q.aero - 1.03) < 1e-6, `起き上がり ${q.lift.toFixed(3)}m 回転 ${(q.toClosed * 180 / Math.PI).toFixed(1)}° 空気抵抗 ×${q.aero.toFixed(3)}`);
     await p.keyboard.press('KeyL'); await p.waitForFunction(() => window.__game.body.popup.moving, null, { timeout: 5000 });
     await settle(); q = await pod();

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { Track } from './track';
 import { World } from './world';
 import { Car } from './car';
+import { Body3D } from './body3d';
 import { CARS, carById } from './cars';
 import type { Stage } from './stage/stage';
 import { newGround } from './stage/stage';
@@ -29,7 +30,6 @@ import { EngineAudio } from './audio';
 import { QualityManager, type Tier } from './quality';
 import { loadSettings, saveSettings, loadBest, saveBest, loadBestDrift, saveBestDrift, ASSIST_VALUE, DRIFT_ASSIST_VALUE, type Settings } from './settings';
 import { DriftScore } from './drift';
-import { StanceFollower } from './stage/stance';
 import { TrafficScene } from './stage/town/traffic-scene';
 import { TougeAttack, tougeCourses } from './stage/town/touge';
 import { buildTougeGates } from './stage/town/touge-scene';
@@ -106,7 +106,6 @@ const gnd = newGround();        // 物理ステップごとの路面
 const gndView = newGround();    // 描画用 (車の位置)
 const gndCam = newGround();     // 車外カメラの足元
 let carY = 0, groundPitch = 0, groundRoll = 0, waterT = 0;
-const stance = new StanceFollower();
 const camera = new THREE.PerspectiveCamera(65, 16 / 9, 0.08, 2600);
 camera.rotation.order = 'YXZ';
 const BASE_PITCH = -0.06;                        // 自然な視線はやや下向き
@@ -152,6 +151,9 @@ function setView(v: View) {
 }
 
 let car = new Car(carSpec);
+/** 車体の 上下・ピッチ・ロール (4 輪サスペンション)。高さと 傾きは ここから */
+let susp = new Body3D(car);
+let flipT = 0;
 // ドライブモード: 車に複数あるときだけ 選べる (メニューと M キー)
 const modeIdx = () => Math.max(0, car.spec.modes.findIndex((m) => m.id === settings.driveMode));
 car.driveMode = modeIdx();
@@ -304,8 +306,8 @@ function resetCar() {
 /** 車を置き直したときに 高さ・傾きを即座に合わせる */
 function snapGround() {
   stage.ground(car.x, car.z, gndView);
-  stance.snap(stage, car.x, car.z, car.heading);
-  carY = stance.y; groundPitch = stance.pitch; groundRoll = stance.roll; waterT = 0;
+  susp.snap(stage);
+  carY = susp.y; groundPitch = susp.pitch; groundRoll = susp.roll; waterT = 0; flipT = 0;
 }
 function respawn() {
   // 峠アタック中は最初からやり直す
@@ -407,6 +409,10 @@ function applyCar(id: string): boolean {
   nc.vx = old.vx; nc.vz = old.vz; nc.omega = old.omega;
   nc.assist = ASSIST_VALUE[settings.assist]; nc.driftAssist = DRIFT_ASSIST_VALUE[settings.assist];
   car = nc;
+  // 上下は そのまま 引き継ぐ (走りながらの 乗り換えで 揺れが 途切れない)
+  const ns = new Body3D(nc);
+  ns.y = susp.y; ns.vy = susp.vy; ns.pitch = susp.pitch; ns.wp = susp.wp; ns.roll = susp.roll; ns.wr = susp.wr;
+  susp = ns;
   audio.setSpec(spec.sound, spec.REDLINE);
   car.driveMode = modeIdx();
   buildDriveRow();
@@ -589,7 +595,9 @@ function stepPhysics() {
   } else {
     car.update(PHYS_DT, input, gnd);
   }
-  const hit = stage.collide(car);
+  let hit = stage.collide(car);
+  susp.step(PHYS_DT, stage);
+  if (susp.landing > 3) hit = Math.max(hit, susp.landing * 0.8);   // 強い 着地・底づき
   if (hit > 0) impact = Math.max(impact, Math.min(1, hit / 12));
   if (hit > 2.5) driftCrash = true;
   if (hit > 1.5 && performance.now() - lastImpactSound > 250) { lastImpactSound = performance.now(); audio.impact(Math.min(1, hit / 14)); }
@@ -699,6 +707,9 @@ function frame(now: number) {
     // 海に落ちたら少し待って道路へ戻す
     waterT = gnd.water ? waterT + dt : 0;
     if (waterT > 0.6) { respawn(); showMsg('海に落ちました', 1200, true); }
+    // ひっくり返ったら 少し 見せてから 道路へ 戻す
+    flipT = susp.flipped ? flipT + dt : 0;
+    if (flipT > 1.8) { respawn(); showMsg('横転しました', 1200, true); }
     updateRailHits();
     updateTravel(dt);
     dist += Math.abs(car.speed) * dt;
@@ -724,8 +735,7 @@ function frame(now: number) {
 
   // 車の姿勢: 路面の高さと傾き (坂・バンク) に合わせる
   stage.ground(car.x, car.z, gndView);
-  stance.update(stage, car.x, car.z, car.heading, dt);
-  carY = stance.y; groundPitch = stance.pitch; groundRoll = stance.roll;
+  carY = susp.y; groundPitch = susp.pitch; groundRoll = susp.roll;
   carRoot.position.set(car.x, carY, car.z);
   carRoot.rotation.order = 'YXZ';
   carRoot.rotation.set(groundPitch, car.heading, groundRoll);
@@ -865,4 +875,5 @@ QualityManager.calibrate().then((hz) => {
   setDebugCam: (c: number[] | null) => { debugCam = c; if (!c) setView(view); else { body.setCockpitView(false); cockpit.setExteriorView?.(!!body.hasInterior); } },
   place: (x: number, z: number, heading: number, y: number) => { car.reset(x, z, heading); stage.setLevel?.(y); snapGround(); },
   get touge() { return touge; }, traffic: town?.traffic,
+  get susp() { return susp; },
   launch: (v: number) => car.launch(v), get travelling() { return travelling; }, arrival, arriveGate };
