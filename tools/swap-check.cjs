@@ -46,7 +46,7 @@ const { chromium } = require('playwright');
   }
   
   // A2. 外装の寸法が 諸元 (全長・全幅・全高の目安) と合う・室内の視点が 車内 (ルーフの下・ボンネットの上) にある
-  const BODY_PENDING = new Set(['nbox']);   // 外装 (ステージ C) が できるまでは 寸法の検査を 飛ばす。できたら ここから外す
+  const BODY_PENDING = new Set();   // 外装 (ステージ C) が できるまでは 寸法の検査を 飛ばす (いまは全車ある)
   const COCKPIT_PENDING = new Set(['nbox']);   // 内装 (ステージ D) が できるまでは 目の高さの検査を 飛ばす
   for (const id of IDS) {
     await swap(id);
@@ -63,6 +63,7 @@ const { chromium } = require('playwright');
   //     目の位置の縦の線上で、カウル (ボンネット後端 = フロントガラス下端) から 前へ 面が表向きのままつづく長さ (m) を測る
   const MIN_HOOD = { nbox: 0.15 };   // ボンネットが短い車は 下限を緩める (既定 0.3 m)
   for (const id of IDS) {
+    if (COCKPIT_PENDING.has(id)) { console.log(`SKIP ボンネットが室内から見える ${id} (室内は まだ R33 のまま = 目の位置が違う)`); continue; }
     await swap(id);
     const L = await p.evaluate(() => {
       const g = window.__game, eye = g.cockpit.eye, cowl = g.body.cowlZ; let firstBack = -1e9, n = 0;
