@@ -11,7 +11,8 @@
     "shots": "node tools/shots.cjs",
     "check:stage": "esbuild tools/stage-check.ts --bundle --platform=node --log-level=warning --outfile=node_modules/.cache/stage-check.cjs && node node_modules/.cache/stage-check.cjs",
     "check:touch": "node tools/touch-check.cjs",
-    "check:swap": "node tools/swap-check.cjs"
+    "check:swap": "node tools/swap-check.cjs",
+    "phys:lab": "esbuild tools/phys-lab.ts --bundle --platform=node --log-level=warning --outfile=node_modules/.cache/phys-lab.cjs && node node_modules/.cache/phys-lab.cjs"
   },
   "dependencies": {
     "three": "^0.170.0"
