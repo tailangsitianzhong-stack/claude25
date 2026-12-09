@@ -108,7 +108,8 @@ const { chromium } = require('playwright');
     const sb = p.locator('#start'); await sb.scrollIntoViewIfNeeded(); await sb.tap(); await p.waitForTimeout(500);
   }
   console.log('資源 (geometries/textures):', rounds.map((r) => `${r.geo}/${r.tex}`).join('  '));
-  ok('資源が増え続けない', rounds[3].geo <= rounds[1].geo + 2 && rounds[3].tex <= rounds[1].tex + 2);
+  // 他の車の事前生成 (prewarm) が 1〜2 周目に かかることがあるので 3 周目と 4 周目を比べる (増え続けるなら ここも増える)
+  ok('資源が増え続けない', rounds[3].geo <= rounds[2].geo + 2 && rounds[3].tex <= rounds[2].tex + 2);
   // D. リトラクタブルライト (目) を持つ車: ボタン / L キーで 開閉・動作中の押しは無視・長押しで ウィンク・閉じていると 夜でも照らさない
   for (const id of IDS) {
     if (!(await p.evaluate((i) => { window.__game.applyCar(i); return !!window.__game.body.popup; }, id))) continue;
