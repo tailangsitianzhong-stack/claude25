@@ -134,6 +134,8 @@ export class Car {
    * 上下を 計算しない とき (検査など) は 1 のまま = これまでと 同じ
    */
   support = 1; supportF = 1; supportR = 1;
+  /** 擦れ (P4 の 音・火花用。物理には 使わない): 壁・車体が 擦れた 速さ [m/s] の 最大と その 点 (世界座標)。読む側が 0 に 戻す */
+  scrapeV = 0; scrapeX = 0; scrapeZ = 0; scrapeY = NaN;
 
   reset(x: number, z: number, heading: number) {
     const { MASS, CG_FRONT, CG_REAR, CG_HEIGHT, IZ, WHEEL_R, FINAL, GEARS, REVERSE_RATIO, EFF, IDLE, REDLINE, SHIFT_UP, AERO, C_RR, TIRE_B_FRONT, TIRE_B_REAR, I_ENGINE, I_WHEELS, HALF_WIDTH, HALF_LENGTH, WHEELBASE, LOCK_SLIP, TURBO, GRIP, DOWNFORCE, DF_FRONT, FRONT_BASE, FRONT_EXTRA, torqueFull, torqueNA } = this.spec;
@@ -662,6 +664,8 @@ export class Car {
     const wy = -this.omega;
     const vcx = this.vx + wy * pz, vcz = this.vz - wy * px;
     const vn = vcx * n1 + vcz * n2;
+    const sv = Math.hypot(vcx, vcz);
+    if (sv > this.scrapeV) { this.scrapeV = sv; this.scrapeX = this.x + px; this.scrapeZ = this.z + pz; this.scrapeY = NaN; }
     if (vn >= 0) return 0;
     const rn = pz * n1 - px * n2;
     const e = 0.2;

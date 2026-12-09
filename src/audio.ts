@@ -30,6 +30,10 @@ export interface AudioState {
   speed: number;          // 車速 [m/s] (符号付き)
   slip: number;           // タイヤの滑り 0..1
   offroad: number;        // 路外 0/1
+  /** タイヤが 路面に 付いている 度合い 0..1 (浮けば 0: ロードノイズ・砂利が 消える) */
+  ground?: number;
+  /** 車体が 壁・路面を 擦る 速さ [m/s] (0 = 擦っていない) */
+  scrape?: number;
   gear: number;
   limiter: boolean;
   shifting: boolean;
@@ -149,6 +153,7 @@ export class EngineAudio {
   private windGain!: GainNode; private roadGain!: GainNode; private roadFilter!: BiquadFilterNode;
   private squealGain!: GainNode; private squealFilter!: BiquadFilterNode; private squeal2Filter!: BiquadFilterNode;
   private gravelGain!: GainNode;
+  private scrapeGain!: GainNode; private scrapeFilter!: BiquadFilterNode; private grindGain!: GainNode; private grindFilter!: BiquadFilterNode;
   private whineOsc!: OscillatorNode; private whineGain!: GainNode;
   private starterOsc!: OscillatorNode; private starterGain!: GainNode;
   private cabin = true;
@@ -207,6 +212,13 @@ export class EngineAudio {
     this.gravelGain = ctx.createGain(); this.gravelGain.gain.value = 0;
     noiseSrc().connect(gf).connect(this.gravelGain).connect(this.viewFilter);
     void gmod;
+    // 擦れ (P4): 金属が 擦れる 高い ザー + ガリガリ (低めの 帯域を 細かく 揺らす)
+    this.scrapeFilter = ctx.createBiquadFilter(); this.scrapeFilter.type = 'bandpass'; this.scrapeFilter.frequency.value = 2600; this.scrapeFilter.Q.value = 1.4;
+    this.scrapeGain = ctx.createGain(); this.scrapeGain.gain.value = 0;
+    noiseSrc().connect(this.scrapeFilter).connect(this.scrapeGain).connect(this.viewFilter);
+    this.grindFilter = ctx.createBiquadFilter(); this.grindFilter.type = 'bandpass'; this.grindFilter.frequency.value = 700; this.grindFilter.Q.value = 2.2;
+    this.grindGain = ctx.createGain(); this.grindGain.gain.value = 0;
+    noiseSrc().connect(this.grindFilter).connect(this.grindGain).connect(this.viewFilter);
 
     // タイヤの鳴き: 帯域の狭いノイズ2本 (音程を滑りに合わせて動かす)
     this.squealFilter = ctx.createBiquadFilter(); this.squealFilter.type = 'bandpass'; this.squealFilter.frequency.value = 1000; this.squealFilter.Q.value = 14;
@@ -389,6 +401,24 @@ export class EngineAudio {
     o.connect(og).connect(this.viewFilter); o.start(t); o.stop(t + 0.35);
   }
 
+  /**
+   * 着地・底づき (P4)。v = 上下の 速さ [m/s]。ドスン (低い サイン 2 本 + こもった ノイズ)、強いと サスペンションの ガツン (短い 中域) も。
+   * 衝突音 (impact) より 低く 柔らかい
+   */
+  land(v: number) {
+    const ctx = this.ctx;
+    if (!ctx || !this.ready) return;
+    const t = ctx.currentTime, s = clamp((v - 0.8) / 5, 0, 1);
+    if (s <= 0) return;
+    for (const [f0, f1, a] of [[85, 38, 0.5], [55, 30, 0.35]] as const) {
+      const o = ctx.createOscillator(); o.type = 'sine'; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + 0.22);
+      const g = ctx.createGain(); g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(a * s + 0.04, t + 0.008); g.gain.exponentialRampToValueAtTime(0.001, t + 0.32);
+      o.connect(g).connect(this.viewFilter); o.start(t); o.stop(t + 0.36);
+    }
+    this.burst(t, 320, 0.7, 0.22 * s + 0.03, 0.18, 'lowpass');
+    if (s > 0.45) this.burst(t + 0.01, 1300, 3, 0.12 * s, 0.07);            // 底づきの ガツン
+  }
+
   private burst(t: number, freq: number, q: number, amp: number, dur: number, type: BiquadFilterType = 'bandpass') {
     const ctx = this.ctx!;
     const s = ctx.createBufferSource(); s.buffer = this.noise;
@@ -484,9 +514,17 @@ export class EngineAudio {
     // ---- 走行音 ----
     const v = clamp(spd / 60, 0, 1.4);
     this.windGain.gain.setTargetAtTime(Math.min(0.3, v ** 2 * 0.2 + v * 0.01), t, 0.1);
-    this.roadGain.gain.setTargetAtTime(Math.min(0.2, v * 0.1 + v ** 2 * 0.06) * (st.offroad ? 0.5 : 1), t, 0.1);
+    const gr = clamp(st.ground ?? 1, 0, 1);
+    this.roadGain.gain.setTargetAtTime(Math.min(0.2, v * 0.1 + v ** 2 * 0.06) * (st.offroad ? 0.5 : 1) * gr, t, gr < 0.5 ? 0.03 : 0.1);
     this.roadFilter.frequency.setTargetAtTime(220 + spd * 9, t, 0.15);
-    this.gravelGain.gain.setTargetAtTime(st.offroad ? Math.min(0.18, spd * 0.012) : 0, t, 0.1);
+    this.gravelGain.gain.setTargetAtTime(st.offroad ? Math.min(0.18, spd * 0.012) * gr : 0, t, 0.1);
+    // 擦れ: 速いほど 大きく 高く。ガリガリは 不規則に 揺らす
+    const sc = st.scrape ?? 0, sk = clamp((sc - 1) / 20, 0, 1);
+    const jit = 0.6 + 0.4 * Math.random();
+    this.scrapeGain.gain.setTargetAtTime(sk > 0 ? (0.05 + 0.16 * sk) * jit : 0, t, sk > 0 ? 0.015 : 0.06);
+    this.scrapeFilter.frequency.setTargetAtTime(1800 + 2600 * sk + 600 * Math.random(), t, 0.02);
+    this.grindGain.gain.setTargetAtTime(sk > 0 ? (0.08 + 0.2 * sk) * (0.3 + 0.7 * Math.random()) : 0, t, sk > 0 ? 0.01 : 0.06);
+    this.grindFilter.frequency.setTargetAtTime(420 + 500 * sk + 300 * Math.random(), t, 0.02);
     this.whineOsc.frequency.setTargetAtTime(Math.max(60, spd * 28 * (st.gear > 0 ? 1 : 0.6)), t, 0.1);
     this.whineGain.gain.setTargetAtTime(spd > 3 ? 0.004 + 0.003 * clamp(st.load, 0, 1) : 0, t, 0.1);
 

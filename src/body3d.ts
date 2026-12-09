@@ -231,6 +231,8 @@ export class Body3D {
           const p = Math.min(pen, 0.05) / inv;
           this.y += p / m; this.pitch += (p * Jp) / Ip; this.roll += (p * Jr) / Ir;
           any = true;
+          const sv = Math.hypot(c.vx, c.vz);                           // 擦れの 音・火花 (P4)
+          if (sv > c.scrapeV) { c.scrapeV = sv; c.scrapeX = x; c.scrapeZ = z; c.scrapeY = g.y; }
         }
       }
       if (!any) break;

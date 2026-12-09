@@ -3,6 +3,8 @@ import { Track } from './track';
 import { World } from './world';
 import { Car } from './car';
 import { Body3D } from './body3d';
+import { Sparks } from './sparks';
+import { WheelTravel } from './wheel-travel';
 import { CARS, carById } from './cars';
 import type { Stage } from './stage/stage';
 import { newGround } from './stage/stage';
@@ -135,6 +137,10 @@ let body: BodyLike = makeBody(carSpec.id);
 const hasCockpit = true;
 chassis.add(body.group);
 carRoot.add(body.wheels);
+// P4: 車輪の 上下 (サスペンションの 縮み)・擦れの 火花
+const wheelTravel = new WheelTravel();
+const sparks = new Sparks();
+world.scene.add(sparks.points);
 
 // ---------- 視点 (車内 / 車外追従) ----------
 type View = 'cockpit' | 'chase';
@@ -308,6 +314,7 @@ function snapGround() {
   stage.ground(car.x, car.z, gndView);
   susp.snap(stage);
   carY = susp.y; groundPitch = susp.pitch; groundRoll = susp.roll; waterT = 0; flipT = 0;
+  camSnap = true; sparks.clear(); car.scrapeV = 0;
 }
 function respawn() {
   // 峠アタック中は最初からやり直す
@@ -586,7 +593,9 @@ function waitDeparture() {
 const PHYS_DT = 1 / 240;
 let physAcc = 0;
 let impact = 0;
-let lastImpactSound = 0;
+let lastImpactSound = 0, lastLandSound = 0;
+let landMax = 0;             // この フレームの 物理ステップの 中で いちばん 強い 着地 [m/s]
+let scrapeLvl = 0;           // 擦れの 速さ (音・火花。少し 尾を 引く)
 
 function stepPhysics() {
   stage.setLevel?.(susp.y);          // 立体交差・壁の 高さは いまの 車体の 高さで (飛び越え・落下)
@@ -598,7 +607,10 @@ function stepPhysics() {
   }
   let hit = stage.collide(car);
   susp.step(PHYS_DT, stage);
-  if (susp.landing > 3) hit = Math.max(hit, susp.landing * 0.8);   // 強い 着地・底づき
+  // 着地・底づき: 揺れと 着地音 (衝突音では ない)。ひどい 着地 (6 m/s 超) だけ 衝突あつかい (ドリフトの 失敗など)
+  landMax = Math.max(landMax, susp.landing);
+  if (susp.landing > 0.8) impact = Math.max(impact, Math.min(0.8, (susp.landing - 0.8) / 7));
+  if (susp.landing > 6) hit = Math.max(hit, susp.landing * 0.5);
   hit = Math.max(hit, susp.cliff);                                   // 地形の 崖
   if (hit > 0) impact = Math.max(impact, Math.min(1, hit / 12));
   if (hit > 2.5) driftCrash = true;
@@ -668,6 +680,8 @@ function updateTraffic(dt: number, now: number) {
 // ---------- frame ----------
 let debugCam: number[] | null = null;
 let headX = 0, headPitch = 0, shakeT = 0, dist = 0, roll = 0, pitch = 0;
+// P4: 頭の 上下 (着地で 沈み、浮くと 少し 浮く)・車外カメラの 上下の 追従 (ばね)
+let headY = 0, headV = 0, vyPrev = 0, camY = 0, camV = 0, camSnap = true, carYPrev = 0;
 let hudT = 0;
 let last = performance.now();
 const camWorld = new THREE.Vector3();
@@ -704,6 +718,12 @@ function frame(now: number) {
     stage.setLevel?.(carY);
     physAcc = Math.min(physAcc + dt, 0.1);
     while (physAcc >= PHYS_DT) { stepPhysics(); physAcc -= PHYS_DT; }
+    // 着地音 (0.2 秒に 1 回まで)・擦れ (音・火花)
+    if (landMax > 1 && now - lastLandSound > 200) { lastLandSound = now; audio.land(landMax); }
+    landMax = 0;
+    scrapeLvl = Math.max(car.scrapeV, scrapeLvl * Math.exp(-dt * 12));
+    if (car.scrapeV > 0) sparks.emit(dt, car.scrapeX, Number.isNaN(car.scrapeY) ? susp.y + 0.25 : car.scrapeY, car.scrapeZ, car.scrapeV, car.vx, car.vz);
+    car.scrapeV = 0;
     updateLap(dt);
     updateTouge(dt);
     // 海に落ちたら少し待って道路へ戻す
@@ -731,6 +751,7 @@ function frame(now: number) {
       throttle: state === 'countdown' ? input.throttle : car.gear === -1 ? input.brake : input.throttle,
       load: car.load, boost: car.boost, speed: car.speed, slip: car.slip,
       offroad: gnd.onRoad ? 0 : 1,
+      ground: Math.min(1, car.support * 1.5), scrape: scrapeLvl,
       gear: car.gear, limiter: car.limiter, shifting: car.shifting,
     });
   }
@@ -741,6 +762,18 @@ function frame(now: number) {
   carRoot.position.set(car.x, carY, car.z);
   carRoot.rotation.order = 'YXZ';
   carRoot.rotation.set(groundPitch, car.heading, groundRoll);
+  wheelTravel.attach(body.wheels);
+  wheelTravel.update(dt, susp);
+  sparks.update(dt);
+  // 頭: 座席の ばねに 乗った おもり。車体の 上下の 加速度で 振られる (浮くと 軽く 浮き、着地で 沈んで 戻る)
+  {
+    const ay = THREE.MathUtils.clamp((susp.vy - vyPrev) / Math.max(dt, 1e-3), -200, 200);
+    vyPrev = susp.vy;
+    const n = Math.ceil(dt / 0.01), h = dt / n, w = 2 * Math.PI * 1.8;
+    for (let k = 0; k < n; k++) { headV += (-w * w * headY - 2 * 0.6 * w * headV - ay * 0.35) * h; headY += headV * h; }
+    if (Math.abs(headY) > 0.06) { headY = Math.sign(headY) * 0.06; headV *= 0.3; }
+    if (camSnap) { headY = headV = 0; }
+  }
 
   // 頭の動き (加速度で振られる) + 路面振動
   const offroad = gndView.onRoad ? 0 : 1;
@@ -762,8 +795,9 @@ function frame(now: number) {
   body.setLights(settings.tod === 'night', state === 'run' && car.gear !== -1 ? input.brake : 0);
 
   if (view === 'cockpit') {
-    camera.position.set(cockpit.eye.x + headX + sx, cockpit.eye.y + sy + impact * 0.03 * Math.sin(now * 0.05), cockpit.eye.z - headPitch * 1.2);
-    camera.rotation.set(BASE_PITCH + input.lookPitch + headPitch + sy * 0.6 + impact * 0.04, input.lookYaw + sx * 0.5, -headX * 0.25);
+    camY = carY; camV = 0;
+    camera.position.set(cockpit.eye.x + headX + sx, cockpit.eye.y + sy + headY + impact * 0.03 * Math.sin(now * 0.05), cockpit.eye.z - headPitch * 1.2);
+    camera.rotation.set(BASE_PITCH + input.lookPitch + headPitch + headY * 0.5 + sy * 0.6 + impact * 0.04, input.lookYaw + sx * 0.5, -headX * 0.25);
   } else {
     // 車外: 少し遅れて車の後ろへ回り込む。ドラッグで周囲を見回せる
     const want = car.heading + input.lookYaw;
@@ -774,9 +808,20 @@ function frame(now: number) {
     const cx = car.x + bx * D, cz = car.z + bz * D;
     // 坂の下から見上げても地面に潜らないように
     const floor = stage.ground(cx, cz, gndCam).y + 0.5;
-    camera.position.set(cx, Math.max(floor, carY + THREE.MathUtils.clamp((carSpec.VIEW.chaseHeight - input.lookPitch * 3) * Math.sqrt(input.zoom), 0.5, 9)), cz);
-    camera.lookAt(car.x - bx * carSpec.VIEW.lookAhead, carY + carSpec.VIEW.lookHeight, car.z - bz * carSpec.VIEW.lookAhead);
+    // 上下は ばねで 追う: 坂は ぴたりと 追い (速さも 合わせる)、跳ねた・着地した 時だけ 少し 遅れて 沈む・戻る
+    const vyCar = (carY - carYPrev) / Math.max(dt, 1e-3);   // 車の 上下の 速さ (このフレームの 動きから: 坂は ずれなく 追う)
+    if (camSnap || Math.abs(carY - camY) > 4) { camY = carY; camV = vyCar; }
+    else {
+      const n = Math.ceil(dt / 0.01), h = dt / n, w = 2 * Math.PI * 2;
+      for (let k = 0; k < n; k++) { camV += (w * w * (carY - camY) + 2 * 0.7 * w * (vyCar - camV)) * h; camY += camV * h; }
+      camY = THREE.MathUtils.clamp(camY, carY - 0.3, carY + 0.3);
+    }
+    const ish = impact * 0.12;
+    const ix = noise(now * 0.031) * ish, iy = noise(now * 0.027 + 5) * ish;
+    camera.position.set(cx + ix * bz, Math.max(floor, camY + iy + THREE.MathUtils.clamp((carSpec.VIEW.chaseHeight - input.lookPitch * 3) * Math.sqrt(input.zoom), 0.5, 9)), cz - ix * bx);
+    camera.lookAt(car.x - bx * carSpec.VIEW.lookAhead, (carY + camY) / 2 + carSpec.VIEW.lookHeight, car.z - bz * carSpec.VIEW.lookAhead);
   }
+  camSnap = false; carYPrev = carY;
   if (debugCam) {      // 検証用の自由なカメラ (window.__game.setDebugCam)
     if (camera.parent !== world.scene) world.scene.add(camera);
     camera.position.set(debugCam[0], debugCam[1], debugCam[2]);
@@ -877,5 +922,5 @@ QualityManager.calibrate().then((hz) => {
   setDebugCam: (c: number[] | null) => { debugCam = c; if (!c) setView(view); else { body.setCockpitView(false); cockpit.setExteriorView?.(!!body.hasInterior); } },
   place: (x: number, z: number, heading: number, y: number) => { car.reset(x, z, heading); stage.setLevel?.(y); snapGround(); },
   get touge() { return touge; }, traffic: town?.traffic,
-  get susp() { return susp; },
+  get susp() { return susp; }, sparks, wheelTravel, get headY() { return headY; }, get camY() { return camY; },
   launch: (v: number) => car.launch(v), get travelling() { return travelling; }, arrival, arriveGate };
