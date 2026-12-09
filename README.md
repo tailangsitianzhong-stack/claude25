@@ -499,4 +499,24 @@ npm run check:stage     # 潮見ステージの検査(幅員・半径・勾配�
 - Blender は `sh tools/blender/setup.sh` で入る (`bpy` 5.3.1・Python 3.13)。`tools/blender/smoke.py` が 最小の確認 (細分割の面 + クリアコート塗装 + 名前つきのホイール → glTF)。
 - 圧縮は `npx @gltf-transform/cli optimize in.glb out.glb --compress meshopt --texture-compress false` (62.8 KB → 16.5 KB)。
 - three.js 側は `GLTFLoader` + `MeshoptDecoder` (three 同梱) で読める。クリアコートは `MeshPhysicalMaterial` になり、ノード名もそのまま残る (ゲーム側が名前でステアリングや目を動かせる)。
-- 次: P1 (試す 1 台 = R33 の図面・写真と主要寸法)。
+- P1: R33 の諸元と出典は `docs/ref-r33.md`。
+
+### P2: R33 の外装 (`tools/blender/r33/`)
+
+写真 3 枚 (真横・斜め前・斜め後ろ、手元の参考写真) に合わせた外装を Blender で作り、glTF に書き出す。**写真とそこから作ったマスクはリポジトリに入れない** (入っているのは 写真から測った数値だけ)。
+
+| ファイル | 中身 |
+|---|---|
+| `shape.py` | 車体の断面の表 (Y ごとの 7 点の高さ・幅、角の丸み、ふくらみ) と ロフト。ウイング・ミラー・車輪の簡易形 |
+| `masks.py` | 写真から 車の切り抜き (GrabCut、影は除外の多角形) |
+| `fit.py` | ピンホールカメラで シルエットを描き、写真と IoU・輪郭のずれを測る。カメラを合わせる |
+| `opt.py` | 形の 14 個のずらし量と カメラを 交互に合わせる → `fit_result.json`・`cams.json` |
+| `features.json` | 写真上の 灯火・グリル・開口・ナンバーなどの 画素位置 (カメラの光線を 車体へ 逆投影して 3D にする) |
+| `build.py` | Blender で 車体 (細かい断面の ロフト) → ブーリアンで 開口・凹み → ガラス・灯火・ナンバー・隙間の帯・ウイング・ミラー・17 インチ ホイール → glTF。`PHOTOCAMS=cams.json` で 写真と同じ向きの絵、`VIEWS` で 好きな向きの絵 (Cycles) |
+
+- 使い方: `.blender-venv/bin/python tools/blender/r33/build.py out.glb [render.png]` → `npx @gltf-transform/cli optimize out.glb out.opt.glb --compress meshopt --texture-compress false --palette false --simplify false --join false --instance false --flatten false` (既定のままだと 材質が 1 枚の色テクスチャに まとめられ、形が 間引かれ、車輪が 別の部品で なくなるため 切る)。
+- 出来: 部品 52 (車輪 4 つ・キャリパー 4 つは 名前つきで 別) / 三角形 7.6 万 / 材質 22 / 1.73 MB → 圧縮 405 KB。three.js の `GLTFLoader` + `MeshoptDecoder` で 読めることを確認。
+- 写真との ずれ (シルエット): 真横 IoU 0.930・平均 2.7 px (約 2.5 cm)、斜め前 0.897・6.9 px (約 4.6 cm)、斜め後ろ 0.928・4.4 px (約 3.7 cm)。**目標の 1 cm には 届いていない**: 写真が 横 549 px (1 px ≒ 7〜9 mm)、写真の車は 社外の前バンパー・ホイール、シルエットだけでは 決まらない量 (鼻先の高さ など) が あるため。鼻先の高さは 真横の写真の ボンネット先端の 実測で 固定した。
+- 大きさ: 車体 4.715 m (諸元 4,675、+4 cm)・幅 1.79 m (ミラー込み 1.97)・高さ 1.36 m。
+- 残り (P3 以降): 前照灯の中が 空を映して 白く見える、塗装・ガラス・灯火の 材質が 素朴、ウイングの形、後ろバンパーの 段、ボンネット先端と 灯火の帯。
+- 次: P3 (材質: 塗装・ガラス・灯火、AO などの 焼き込み)。
