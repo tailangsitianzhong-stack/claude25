@@ -18,6 +18,27 @@ export const SUSP = { hz: 1.6, zeta: 0.42, bump: 0.09, rest: 0.15, climb: 0.7 };
 
 const g = newGround();
 
+/** 格子の 値ノイズ (-1..1)。同じ 場所は いつも 同じ 凸凹 */
+function hash(i: number, j: number) {
+  let h = (i * 374761393 + j * 668265263) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) & 0xffff) / 32767.5 - 1;
+}
+function vnoise(x: number, z: number) {
+  const i = Math.floor(x), j = Math.floor(z), fx = x - i, fz = z - j;
+  const u = fx * fx * (3 - 2 * fx), v = fz * fz * (3 - 2 * fz);
+  const a = hash(i, j), b = hash(i + 1, j), c = hash(i, j + 1), d = hash(i + 1, j + 1);
+  return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+}
+/**
+ * 路面の 細かい 凸凹 [m]: 舗装 2 mm、路外は 転がり抵抗の 大きい 面ほど 粗い (草地 約 2.4 cm、砂利・線路 3.6〜4.2 cm)。
+ * 波長 1.6 m と 0.7 m の 2 段。タイヤ (サスペンション) が 拾って 揺れ、支える力が ゆれて グリップも 少し 落ちる
+ */
+export function roughness(x: number, z: number, onRoad: boolean, rolling: number) {
+  const amp = onRoad ? 0.002 : 0.006 + 0.012 * rolling;
+  return amp * (0.7 * vnoise(x / 1.6, z / 1.6) + 0.3 * vnoise(x / 0.7 + 31.7, z / 0.7 - 17.3));
+}
+
 export class Body3D {
   y = 0; vy = 0;
   pitch = 0; wp = 0;     // ピッチ [rad] と その速さ
@@ -86,7 +107,8 @@ export class Body3D {
       const prev = this.he[i];
       const attach = this.y + a[i] * tp + side[i] * tr;
       // 取り付け点より ずっと 上の 路面 (落ちていく 車の 上に 残った 高架の 床 など) は 頭上の もの: 触れない
-      const gy = g.y > attach + 0.5 ? Math.min(prev, attach - sag - 0.05) : g.y;
+      const gy0 = g.y + (g.water ? 0 : roughness(x, z, g.onRoad, g.rolling));
+      const gy = gy0 > attach + 0.5 ? Math.min(prev, attach - sag - 0.05) : gy0;
       const up = Math.max(1.0, spd * SUSP.climb) * dt;
       this.he[i] = gy > prev ? Math.min(gy, prev + up) : gy;
       this.hv[i] = (this.he[i] - prev) / dt;

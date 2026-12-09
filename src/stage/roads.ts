@@ -66,7 +66,9 @@ export class Road {
       raw.push(-Math.sign(kR) * e);
     }
     const st = this.length / Math.max(1, n - 1);
-    const sm = movingAverage(raw, Math.max(1, Math.round(15 / st)));
+    // 片勾配の すりつけ: 高速道路・大通りは 90 m かけて 変える (S 字で 外側の 車線が 急に 0.6 m 上下して 車が 浮かないように)
+    const runoff = this.type === 'expressway' || this.type === 'boulevard' || this.type === 'avenue' ? 90 : 15;
+    const sm = movingAverage(raw, Math.max(1, Math.round(runoff / st)));
     for (let i = 0; i < n; i++) this.bank[i] = sm[i];
   }
 
@@ -146,6 +148,8 @@ export class RoadNetwork {
   walls: Wall[] = [];
   private wallGrid: SegGrid | null = null;
   maxHw = 0;
+  /** 縦断曲線で 動かした 高さの 最大 [m] と その道路 (検査用) */
+  profileShift = { max: 0, road: '' };
 
   constructor(defs: RoadDef[], readonly bounds: { x0: number; x1: number; z0: number; z1: number }) {
     this.roads = defs.map((d, i) => new Road(d, i));
@@ -260,7 +264,8 @@ export class RoadNetwork {
     const best = new Map<string, X>();
     for (const o of this.roads) for (let i = 0; i < o.n; i++) {
       this.forEachNear(o.x[i], o.z[i], this.maxHw + 1, (r, k, t, d) => {
-        if (r.pri <= o.pri || d > r.hw || Math.abs(r.level(k, t) - o.h0[i]) > LEVEL_SEP) return;
+        // 高速道路は 平面交差が ない (ランプは conformJunctions で 本線に 合わせる): 本線を 平らに すると 200 km/h で 跳ねる
+        if (r.type === 'expressway' || r.pri <= o.pri || d > r.hw || Math.abs(r.level(k, t) - o.h0[i]) > LEVEL_SEP) return;
         const j = Math.min(k + 1, r.n - 1);
         let tx = r.tx[k] + (r.tx[j] - r.tx[k]) * t, tz = r.tz[k] + (r.tz[j] - r.tz[k]) * t;
         const tl = Math.hypot(tx, tz) || 1; tx /= tl; tz /= tl;
@@ -300,7 +305,7 @@ export class RoadNetwork {
         });
         if (!Number.isNaN(best)) { pin[i] = best; any = true; }
       }
-      if (!any) continue;
+      if (!any) { this.smoothProfile(r, pin); continue; }
       // 最寄りの固定点までの距離と、その点でのずれ
       const near = new Float64Array(r.n).fill(Infinity), delta = new Float64Array(r.n);
       let lastI = -1;
@@ -318,7 +323,39 @@ export class RoadNetwork {
         if (near[i] < BLEND) r.h[i] += delta[i] * (1 - sstep(0, BLEND, near[i]));
       }
       for (let i = 0; i < r.n; i++) if (!Number.isNaN(pin[i])) r.h[i] = pin[i];
+      this.smoothProfile(r, pin);
     }
+  }
+
+  /**
+   * 縦断曲線: 勾配の 折れ (2 m で 数 % 変わる 所) を なめらかな 曲線に する。
+   * 縦の 曲率を 頂上 (凸) で g / (f v)²、谷 (凹) で 1.44 倍までに 抑える (v = 設計速度、最低 50 km/h)。
+   * → 設計速度の f 倍で 頂上から 浮く。上位の 道路に 合わせた 点 (pin) と 両端は 動かさない。
+   * 動く量は ふつう 数 cm (折れを 数 m の 曲線へ 均すだけ)
+   */
+  private smoothProfile(r: Road, pin: Float64Array) {
+    const n = r.n; if (n < 3) return;
+    // 高速道路・大通りは ゆったり (設計速度の 2.6 倍まで 浮かない)、峠・街路は 1.7 倍 (勢いよく 越えれば 飛ぶ)
+    const f = r.type === 'expressway' || r.type === 'boulevard' || r.type === 'avenue' ? 2.6 : 1.7;
+    const v = (Math.max(50, r.sec.designSpeed) / 3.6) * f, kC = 9.81 / (v * v), kS = (1.44 * 9.81) / (v * v);
+    const h = r.h, s = r.s, before = h.slice();
+    for (let it = 0; it < 600; it++) {
+      let worst = 0;
+      for (let i = 1; i < n - 1; i++) {
+        if (!Number.isNaN(pin[i])) continue;
+        const d0 = s[i] - s[i - 1], d1 = s[i + 1] - s[i];
+        if (d0 < 1e-6 || d1 < 1e-6) continue;
+        const d2 = (h[i + 1] - h[i]) / d1 - (h[i] - h[i - 1]) / d0;     // 勾配の 変化
+        const k = (2 * d2) / (d0 + d1), lim = k < 0 ? kC : kS;
+        const ex = Math.abs(k) - lim;
+        if (ex <= 0) continue;
+        worst = Math.max(worst, ex);
+        // h[i] を dh 動かすと d2 は -dh (1/d0 + 1/d1) 変わる。超えたぶんの 半分だけ 戻す (ゆっくり 広げる)
+        h[i] += (0.5 * Math.sign(d2) * ex * (d0 + d1)) / 2 / (1 / d0 + 1 / d1);
+      }
+      if (worst < 1e-4) break;
+    }
+    for (let i = 0; i < n; i++) if (Math.abs(h[i] - before[i]) > this.profileShift.max) this.profileShift = { max: Math.abs(h[i] - before[i]), road: r.name };
   }
 
   /**

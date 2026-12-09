@@ -215,6 +215,7 @@ for (const { key, st } of stages) {
   for (const c of slow.slice(0, 10)) console.log(`  ${c.road.padEnd(14)} (${c.x.toFixed(0)}, ${c.z.toFixed(0)}) ${(c.vLift * 3.6).toFixed(0)} km/h で 浮く`);
   console.log(`== ${key}: 路面の 段差 (>8 cm/1 m) ${a.steps.length} か所`);
   for (const s of a.steps.slice(0, 6)) console.log(`  ${s.road.padEnd(14)} (${s.x.toFixed(0)}, ${s.z.toFixed(0)}) ${(s.dy * 100).toFixed(0)} cm`);
+  console.log(`== ${key}: 縦断曲線で 動いた 高さ 最大 ${(st.net.profileShift.max * 100).toFixed(1)} cm (${st.net.profileShift.road})`);
   console.log(`== ${key}: 負荷 ground ${pf.groundUs.toFixed(2)} µs / update ${pf.updateUs.toFixed(2)} µs / collide ${pf.collideUs.toFixed(2)} µs`);
 }
 
@@ -245,14 +246,24 @@ for (const { key, st } of stages) {
     console.log('\n== ふつうに 流す (支える力 / 重さ: 平均・最小・最大、0.7 未満の 割合、浮いた 合計)');
     for (const [label, r, v] of runs) {
       if (!r) continue;
-      const car = new Car(carById('r33')); place(car, poseAt(r, 20), v);
-      const tr = drive(st, car, Math.min(40, (r.length - 60) / (v / 3.6)), follower(r, v / 3.6, 25));
+      const lane0 = r.type === 'expressway' ? -r.hw / 2 : 0;
+      const car = new Car(carById('r33')); place(car, poseAt(r, 20, lane0), v);
+      const lane = r.type === 'expressway' ? -r.hw / 2 : 0;   // 高速は 中央分離帯が あるので 左の 車線
+      const tr = drive(st, car, Math.min(40, (r.length - 60) / (v / 3.6)), follower(r, v / 3.6, 25, lane));
       const c = tr.contact.slice(60);
+      { const k = 60 + c.indexOf(Math.min(...c)); if (process.env.LAB_DEBUG) for (let q = k - 40; q < k + 20; q += 4) { st.setLevel?.(tr.y[q]); const near = (st as Town).net.query(tr.x[q], tr.z[q], 3, tr.y[q]); console.log('   ', label, (q / 60).toFixed(2), tr.x[q].toFixed(1), tr.z[q].toFixed(1), 'y', tr.y[q].toFixed(2), 'g', tr.ground[q].toFixed(2), 'sup', tr.contact[q].toFixed(2), near ? `${near.road.name} off ${near.off.toFixed(1)} edge ${near.edge.toFixed(1)}` : '-'); } }
       const mean = c.reduce((a, b) => a + b, 0) / c.length, lo = c.filter((x) => x < 0.7).length / c.length;
       const airSum = tr.air.slice(60).filter((x) => x > 0).length / 60;
-      console.log(`  ${label.padEnd(4)} ${r.name.padEnd(12)} ${v} km/h  平均 ${mean.toFixed(2)}  最小 ${Math.min(...c).toFixed(2)}  最大 ${Math.max(...c).toFixed(2)}  <0.7: ${(lo * 100).toFixed(1)}%  浮き 計 ${airSum.toFixed(2)} s  終速 ${(tr.v[tr.v.length - 1] * 3.6).toFixed(0)}`);
+      console.log(`  ${label.padEnd(4)} ${r.name.padEnd(12)} ${v} km/h  平均 ${mean.toFixed(2)}  最小 ${Math.min(...c).toFixed(2)}  最大 ${Math.max(...c).toFixed(2)}  <0.7: ${(lo * 100).toFixed(1)}%  浮き 計 ${airSum.toFixed(2)} s  終速 ${(tr.v[tr.v.length - 1] * 3.6).toFixed(0)}  (最小の とき ${(60 + c.indexOf(Math.min(...c))) / 60} s・衝突 ${Math.max(...tr.hit).toFixed(1)} m/s・最初の 衝突 ${(tr.hit.findIndex((h) => h > 1) / 60).toFixed(1)} s)`);
     }
   }
+  // (1d) 路外 (草地) を 60 km/h で まっすぐ: 凸凹で 揺れる
+  { const r = st.net.roads.find((q) => isRoad(q) && q.type === 'collector' && q.length > 300)!;
+    const p = poseAt(r, r.length / 2), side = 1;
+    const car = new Car(carById('r33')); place(car, { ...p, x: p.x - r.tz[p.i] * side * (r.hw + 15), z: p.z + r.tx[p.i] * side * (r.hw + 15) }, 60);
+    const tr = drive(st, car, 4, (c) => ({ throttle: Math.hypot(c.vx, c.vz) < 60 / 3.6 ? 0.6 : 0, brake: 0, steer: 0 }));
+    const c = tr.contact.slice(30), sm = summarize(tr);
+    console.log(`\n== 路外 (草地) 60 km/h: 支える力 ${Math.min(...c).toFixed(2)}〜${Math.max(...c).toFixed(2)}  ピッチ ${sm.maxPitchRate.toFixed(2)} rad/s  ロール ${sm.maxRollRate.toFixed(2)} rad/s  浮き ${sm.airTime.toFixed(2)} s`); }
   // (2) 壁のない 縁から 落ちる: 落差の 大きい 区間の 真ん中へ、端の 車線から 外向き 20° で 50 km/h
   const dp = [...rep.drops].filter((d) => d.len >= 30).sort((p, q) => q.drop - p.drop)[0];
   { const r = roadByName(dp.road), p = poseAt(r, dp.s0 + dp.len / 2 - 12, dp.side * (r.hw - 1.5));
