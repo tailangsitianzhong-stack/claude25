@@ -142,7 +142,7 @@ type View = 'cockpit' | 'chase';
 let view: View = hasCockpit ? 'cockpit' : 'chase';
 let chaseYaw = 0;
 function setView(v: View) {
-  view = v;
+  view = v; input.resetLook();
   if (v === 'chase') { world.scene.add(camera); chaseYaw = car.heading; } else { chassis.add(camera); camera.rotation.set(0, 0, 0); }
   cockpit.head.visible = v === 'chase';
   body.setCockpitView(v === 'cockpit');
@@ -758,11 +758,11 @@ function frame(now: number) {
     // 追従の速さ: 向きのずれが大きいほど速く追う。離したあとも画面が回り続けて 勝手に曲がっているように見えるのを避ける
     const dyaw = Math.atan2(Math.sin(want - chaseYaw), Math.cos(want - chaseYaw));
     chaseYaw += dyaw * Math.min(1, dt * (4.5 + 5 * Math.min(1, Math.abs(dyaw) / 0.25)));
-    const bx = Math.sin(chaseYaw), bz = Math.cos(chaseYaw), D = carSpec.VIEW.chaseDist;
+    const bx = Math.sin(chaseYaw), bz = Math.cos(chaseYaw), D = carSpec.VIEW.chaseDist * input.zoom;
     const cx = car.x + bx * D, cz = car.z + bz * D;
     // 坂の下から見上げても地面に潜らないように
     const floor = stage.ground(cx, cz, gndCam).y + 0.5;
-    camera.position.set(cx, Math.max(floor, carY + THREE.MathUtils.clamp(carSpec.VIEW.chaseHeight - input.lookPitch * 3, 0.5, 4.5)), cz);
+    camera.position.set(cx, Math.max(floor, carY + THREE.MathUtils.clamp((carSpec.VIEW.chaseHeight - input.lookPitch * 3) * Math.sqrt(input.zoom), 0.5, 9)), cz);
     camera.lookAt(car.x - bx * carSpec.VIEW.lookAhead, carY + carSpec.VIEW.lookHeight, car.z - bz * carSpec.VIEW.lookAhead);
   }
   if (debugCam) {      // 検証用の自由なカメラ (window.__game.setDebugCam)

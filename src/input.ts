@@ -6,6 +6,8 @@ const expo = (v: number, p: number) => Math.sign(v) * Math.abs(v) ** p;
 export class Input {
   throttle = 0; brake = 0; steer = 0; handbrake = 0; kick = 0;
   lookYaw = 0; lookPitch = 0;
+  /** 車外視点の 距離の 倍率 (ホイール / ピンチ) */
+  zoom = 1;
   resetRequested = false;
   pauseRequested = false;
   viewRequested = false;
@@ -38,6 +40,7 @@ export class Input {
       if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' '].includes(e.key)) e.preventDefault();
       this.keys.add(e.code);
       if (e.code === 'KeyR') this.resetRequested = true;
+      if (e.code === 'KeyB') this.resetLook();
       if ((e.code === 'KeyC' || e.code === 'KeyV') && !e.repeat) this.viewRequested = true;
       if (e.code === 'KeyM' && !e.repeat) this.modeRequested = true;
       if (e.code === 'KeyL' && !e.repeat) this.eyesPress();
@@ -57,21 +60,37 @@ export class Input {
     addEventListener('touchend', (e) => { if (e.touches.length === 0) { down.clear(); this.releaseAll(false); } }, true);
     addEventListener('touchcancel', () => { down.clear(); this.releaseAll(false); }, true);
 
-    // 見回し (キャンバスをドラッグ)
+    // 見回し (キャンバスをドラッグ。ぐるっと 一周でき、離しても そのまま。ホイール / 2 本指で 車外の 距離。ダブルクリック / B で 正面へ)
+    const ptrs = new Map<number, { x: number; y: number }>();
+    let pinch = 0;
+    const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
     canvas.addEventListener('pointerdown', (e) => {
-      if (this.lookActive) return;
-      this.lookActive = true; this.lookX = e.clientX; this.lookY = e.clientY;
+      ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
       canvas.setPointerCapture(e.pointerId);
+      if (ptrs.size === 1) { this.lookActive = true; this.lookX = e.clientX; this.lookY = e.clientY; }
+      else { this.lookActive = false; const [a, b] = [...ptrs.values()]; pinch = Math.hypot(a.x - b.x, a.y - b.y); }
     });
     canvas.addEventListener('pointermove', (e) => {
+      const p = ptrs.get(e.pointerId); if (!p) return;
+      p.x = e.clientX; p.y = e.clientY;
+      if (ptrs.size >= 2) {
+        const [a, b] = [...ptrs.values()]; const d = Math.hypot(a.x - b.x, a.y - b.y);
+        if (pinch > 0 && d > 0) this.zoom = clamp(this.zoom * pinch / d, 0.5, 2.5);
+        pinch = d; return;
+      }
       if (!this.lookActive) return;
-      this.lookYaw = clamp(this.lookYaw - (e.clientX - this.lookX) * 0.006, -2.0, 2.0);
-      this.lookPitch = clamp(this.lookPitch - (e.clientY - this.lookY) * 0.006, -0.55, 0.6);
+      this.lookYaw = wrap(this.lookYaw - (e.clientX - this.lookX) * 0.006);
+      this.lookPitch = clamp(this.lookPitch - (e.clientY - this.lookY) * 0.006, -0.9, 1.2);
       this.lookX = e.clientX; this.lookY = e.clientY;
     });
-    const endLook = () => { this.lookActive = false; };
+    const endLook = (e: PointerEvent) => {
+      ptrs.delete(e.pointerId); this.lookActive = false; pinch = 0;
+      if (ptrs.size === 1) { const [r] = [...ptrs.values()]; this.lookActive = true; this.lookX = r.x; this.lookY = r.y; }
+    };
     canvas.addEventListener('pointerup', endLook);
     canvas.addEventListener('pointercancel', endLook);
+    canvas.addEventListener('dblclick', () => this.resetLook());
+    canvas.addEventListener('wheel', (e) => { e.preventDefault(); this.zoom = clamp(this.zoom * Math.exp(e.deltaY * 0.0012), 0.5, 2.5); }, { passive: false });
 
     // タッチUI
     this.wheelEl = document.getElementById('wheelsvg') as HTMLElement;
@@ -182,11 +201,10 @@ export class Input {
     const parts = [this.kbSteer, touchSteer, this.padSteer];
     this.steer = clamp(parts.reduce((m, v) => (Math.abs(v) > Math.abs(m) ? v : m), 0), -1, 1);
 
-    if (!this.lookActive && !this.padLooking) {
-      this.lookYaw = this.approach(this.lookYaw, 0, dt * 3);
-      this.lookPitch = this.approach(this.lookPitch, 0, dt * 3);
-    }
   }
+
+  /** 見回しを 正面へ (距離も 元に) */
+  resetLook() { this.lookYaw = 0; this.lookPitch = 0; this.zoom = 1; }
 
   /** 全部の入力を離す (画面が隠れた・中断されたとき)。keys = キーボードの押下も消す */
   releaseAll(keys: boolean) {
@@ -214,8 +232,8 @@ export class Input {
     const rx = gp.axes[2] ?? 0, ry = gp.axes[3] ?? 0;
     this.padLooking = Math.abs(rx) > 0.15 || Math.abs(ry) > 0.15;
     if (this.padLooking) {
-      this.lookYaw = clamp(this.lookYaw - expo(rx, 2) * 0.05, -2.0, 2.0);
-      this.lookPitch = clamp(this.lookPitch - expo(ry, 2) * 0.03, -0.55, 0.6);
+      this.lookYaw = Math.atan2(Math.sin(this.lookYaw - expo(rx, 2) * 0.05), Math.cos(this.lookYaw - expo(rx, 2) * 0.05));
+      this.lookPitch = clamp(this.lookPitch - expo(ry, 2) * 0.03, -0.9, 1.2);
     }
     return out;
   }
