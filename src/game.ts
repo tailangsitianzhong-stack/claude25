@@ -4,6 +4,7 @@ import { World } from './world';
 import { Car } from './car';
 import { Body3D } from './body3d';
 import { Sparks } from './sparks';
+import { Damage } from './damage';
 import { WheelTravel } from './wheel-travel';
 import { CARS, carById } from './cars';
 import type { Stage } from './stage/stage';
@@ -141,6 +142,12 @@ carRoot.add(body.wheels);
 const wheelTravel = new WheelTravel();
 const sparks = new Sparks();
 world.scene.add(sparks.points);
+// P5: へこみ・割れ (車体ごと。乗り換えで 戻した 車は 直して 出す)
+const damages = new WeakMap<BodyLike, Damage>();
+const damageOf = (b: BodyLike) => { let d = damages.get(b); if (!d) { d = new Damage(b.group, cockpit.group); damages.set(b, d); } return d; };
+const dmgP = new THREE.Vector3(), dmgN = new THREE.Vector3();
+let lastDent = 0;
+let dent: { v: number; x: number; y: number; f: number; nx: number; nf: number; up: boolean } | null = null;
 
 // ---------- 視点 (車内 / 車外追従) ----------
 type View = 'cockpit' | 'chase';
@@ -303,6 +310,7 @@ function resetCar() {
     snapGround();
     return;
   }
+  damageOf(body).reset();
   if (touge) stage.setLevel?.(null);
   const p = touge ? touge.startPose() : stage.start();
   car.reset(p.x, p.z, p.heading);
@@ -314,9 +322,10 @@ function snapGround() {
   stage.ground(car.x, car.z, gndView);
   susp.snap(stage);
   carY = susp.y; groundPitch = susp.pitch; groundRoll = susp.roll; waterT = 0; flipT = 0;
-  camSnap = true; sparks.clear(); car.scrapeV = 0;
+  camSnap = true; sparks.clear(); car.scrapeV = 0; car.dmgV = 0; dent = null;
 }
 function respawn() {
+  damageOf(body).reset();
   // 峠アタック中は最初からやり直す
   if (touge && state !== 'menu') { resetGame(); return; }
   const p = stage.respawn(car.x, car.z, car.heading);
@@ -408,6 +417,7 @@ function applyCar(id: string): boolean {
   const old = car;
   chassis.remove(cockpit.group); chassis.remove(body.group); carRoot.remove(body.wheels);
   carSpec = spec; cockpit = next.cockpit; body = next.body;
+  damageOf(body).reset();
   chassis.add(cockpit.group); chassis.add(body.group); carRoot.add(body.wheels);
   // 物理: 新しい車に 位置・向き・速度 (横滑りも) を移す。ギアと回転は 速さに合う段へ
   const nc = new Car(spec);
@@ -724,6 +734,12 @@ function frame(now: number) {
     scrapeLvl = Math.max(car.scrapeV, scrapeLvl * Math.exp(-dt * 12));
     if (car.scrapeV > 0) sparks.emit(dt, car.scrapeX, Number.isNaN(car.scrapeY) ? susp.y + 0.25 : car.scrapeY, car.scrapeZ, car.scrapeV, car.vx, car.vz);
     car.scrapeV = 0;
+    // へこみ: この フレームで いちばん 強い 当たり (車から 見た 点で 取っておき、車体を 置いてから 渡す)
+    if (car.dmgV > 3 && now - lastDent > 100) {
+      lastDent = now;
+      dent = { v: car.dmgV, x: car.dmgX, y: Number.isNaN(car.dmgY) ? 0.5 : car.dmgY, f: car.dmgF, nx: car.dmgNX, nf: car.dmgNF, up: car.dmgUp };
+    }
+    car.dmgV = 0;
     updateLap(dt);
     updateTouge(dt);
     // 海に落ちたら少し待って道路へ戻す
@@ -762,6 +778,14 @@ function frame(now: number) {
   carRoot.position.set(car.x, carY, car.z);
   carRoot.rotation.order = 'YXZ';
   carRoot.rotation.set(groundPitch, car.heading, groundRoll);
+  // へこみ: 車体の 座標 (右 +x・上 +y・前 −z) で 当たった 点を 世界へ
+  if (dent) {
+    carRoot.updateMatrixWorld(true);
+    dmgP.set(dent.x, dent.y, -dent.f).applyMatrix4(carRoot.matrixWorld);
+    if (dent.up) dmgN.set(0, 1, 0); else dmgN.set(dent.nx, 0, -dent.nf).transformDirection(carRoot.matrixWorld);
+    damageOf(body).hit(dmgP, dmgN, dent.v);
+    dent = null;
+  }
   wheelTravel.attach(body.wheels);
   wheelTravel.update(dt, susp);
   sparks.update(dt);
@@ -871,7 +895,9 @@ function frame(now: number) {
   world.headlight.target.position.set(car.x + fx * 30, carY + Math.tan(groundPitch) * 30, car.z + fz * 30);
   world.headlight.target.updateMatrixWorld();
   // 目を閉じている (リトラクタブルが寝ている) あいだは 前を照らさない
-  world.headlight.intensity = world.headlightBase * (body.popup ? THREE.MathUtils.smoothstep(body.popup.amount, 0.75, 1) : 1);
+  const dmg = damageOf(body);
+  dmg.update();
+  world.headlight.intensity = world.headlightBase * (body.popup ? THREE.MathUtils.smoothstep(body.popup.amount, 0.75, 1) : 1) * dmg.headlight;
 
   // ---- 描画 ----
   updateTraffic(dt, now);
@@ -922,5 +948,5 @@ QualityManager.calibrate().then((hz) => {
   setDebugCam: (c: number[] | null) => { debugCam = c; if (!c) setView(view); else { body.setCockpitView(false); cockpit.setExteriorView?.(!!body.hasInterior); } },
   place: (x: number, z: number, heading: number, y: number) => { car.reset(x, z, heading); stage.setLevel?.(y); snapGround(); },
   get touge() { return touge; }, traffic: town?.traffic,
-  get susp() { return susp; }, sparks, wheelTravel, get headY() { return headY; }, get camY() { return camY; },
+  get susp() { return susp; }, get damage() { return damageOf(body); }, sparks, wheelTravel, get headY() { return headY; }, get camY() { return camY; },
   launch: (v: number) => car.launch(v), get travelling() { return travelling; }, arrival, arriveGate };

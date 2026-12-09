@@ -136,6 +136,11 @@ export class Car {
   support = 1; supportF = 1; supportR = 1;
   /** 擦れ (P4 の 音・火花用。物理には 使わない): 壁・車体が 擦れた 速さ [m/s] の 最大と その 点 (世界座標)。読む側が 0 に 戻す */
   scrapeV = 0; scrapeX = 0; scrapeZ = 0; scrapeY = NaN;
+  /**
+   * 当たり (P5 の へこみ用。物理には 使わない): いちばん 強い 当たりの 速さ [m/s] と、当たった 瞬間の 車から 見た 点
+   * (右 dmgX・上 dmgY (NaN = 腰の 高さ)・前 dmgF) と 押された 向き (右 dmgNX・前 dmgNF、dmgUp = 下から 上へ (車体の 箱))。読む側が 0 に 戻す
+   */
+  dmgV = 0; dmgX = 0; dmgY = NaN; dmgF = 0; dmgNX = 0; dmgNF = 0; dmgUp = false;
 
   reset(x: number, z: number, heading: number) {
     const { MASS, CG_FRONT, CG_REAR, CG_HEIGHT, IZ, WHEEL_R, FINAL, GEARS, REVERSE_RATIO, EFF, IDLE, REDLINE, SHIFT_UP, AERO, C_RR, TIRE_B_FRONT, TIRE_B_REAR, I_ENGINE, I_WHEELS, HALF_WIDTH, HALF_LENGTH, WHEELBASE, LOCK_SLIP, TURBO, GRIP, DOWNFORCE, DF_FRONT, FRONT_BASE, FRONT_EXTRA, torqueFull, torqueNA } = this.spec;
@@ -667,6 +672,11 @@ export class Car {
     const sv = Math.hypot(vcx, vcz);
     if (sv > this.scrapeV) { this.scrapeV = sv; this.scrapeX = this.x + px; this.scrapeZ = this.z + pz; this.scrapeY = NaN; }
     if (vn >= 0) return 0;
+    if (-vn > this.dmgV) {
+      const sh = Math.sin(this.heading), ch = Math.cos(this.heading);   // 前 (−sh, −ch)・右 (ch, −sh)
+      this.dmgV = -vn; this.dmgX = px * ch - pz * sh; this.dmgF = -px * sh - pz * ch; this.dmgY = NaN;
+      this.dmgNX = n1 * ch - n2 * sh; this.dmgNF = -n1 * sh - n2 * ch; this.dmgUp = false;
+    }
     const rn = pz * n1 - px * n2;
     const e = 0.2;
     const j = (-(1 + e) * vn) / (1 / MASS + (rn * rn) / IZ);

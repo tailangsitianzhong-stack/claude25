@@ -227,6 +227,8 @@ export class Body3D {
             const j = (-vRel * 1.2) / inv;
             this.vy += j / m; this.wp += (j * Jp) / Ip; this.wr += (j * Jr) / Ir;
             this.landing = Math.max(this.landing, -vRel);
+            // へこみ (P5): 屋根・横 (転がった とき)、または 底の 強い 当たり
+            if ((u !== 0.18 || -vRel > 6) && -vRel > c.dmgV) { c.dmgV = -vRel; c.dmgX = sd; c.dmgY = u; c.dmgF = a; c.dmgUp = true; }
           }
           const p = Math.min(pen, 0.05) / inv;
           this.y += p / m; this.pitch += (p * Jp) / Ip; this.roll += (p * Jr) / Ir;
