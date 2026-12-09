@@ -23,7 +23,15 @@ export async function loadR33Model(): Promise<THREE.Group | null> {
     const l = new GLTFLoader(); l.setMeshoptDecoder(MeshoptDecoder);
     // 公開先が .glb を 配れないので data URL として 別の JS (チャンク) に 入れて 読む
     const r33Url = (await import('./assets/r33.glb?inline')).default as string;
-    return (await l.loadAsync(r33Url)).scene;
+    // fetch を 使わない (公開先は connect-src で data: の 取得を 止めることが ある): base64 を 自分で 戻して parse する
+    const bin = atob(r33Url.slice(r33Url.indexOf(',') + 1));
+    const buf = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+    // 画像 (AO) も fetch を 避ける: GLTFLoader は createImageBitmap が あると blob: を fetch する。ない扱いに して <img> 経由で 読ませる
+    const cib = (globalThis as { createImageBitmap?: unknown }).createImageBitmap;
+    (globalThis as { createImageBitmap?: unknown }).createImageBitmap = undefined;
+    try { return (await l.parseAsync(buf.buffer, '')).scene; }
+    finally { (globalThis as { createImageBitmap?: unknown }).createImageBitmap = cib; }
   } catch (e) {
     console.warn('R33 の glTF が 読めなかったので 今までの 車体を 使う', e);
     return null;
