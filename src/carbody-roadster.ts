@@ -79,7 +79,7 @@ export class RoadsterBody implements BodyLike {
   private frontParts: THREE.Mesh[] = [];
   private glass: THREE.MeshStandardMaterial;
   /** 目 (左右のポッド): 閉じた姿勢と 開いた姿勢 */
-  private pods: { unit: THREE.Group; q0: THREE.Quaternion; q1: THREE.Quaternion; p0: THREE.Vector3; p1: THREE.Vector3; amt: number; delay: number }[] = [];
+  private pods: { unit: THREE.Group; q0: THREE.Quaternion; q1: THREE.Quaternion; p0: THREE.Vector3; p1: THREE.Vector3; amt: number; delay: number; wink: number }[] = [];
   private podWant = false;
   private headOn = false;
 
@@ -391,7 +391,7 @@ export class RoadsterBody implements BodyLike {
         unit.position.copy(p0); unit.quaternion.copy(q0);
         side.add(unit);
         this.group.add(side);
-        this.pods.push({ unit, q0: q0.clone(), q1: q1.clone(), p0: p0.clone(), p1: p1.clone(), amt: 0, delay: 0 });
+        this.pods.push({ unit, q0: q0.clone(), q1: q1.clone(), p0: p0.clone(), p1: p1.clone(), amt: 0, delay: 0, wink: 0 });
       }
     }
 
@@ -425,12 +425,14 @@ export class RoadsterBody implements BodyLike {
     this.popup = {
       get open() { return self.podWant; },
       get amount() { return Math.min(...self.pods.map((p) => p.amt)); },
+      get moving() { const w = self.podWant ? 1 : 0; return self.pods.some((p) => p.delay > 0 || p.wink > 0 || p.amt !== w); },
+      wink() { if (!this.moving) self.pods[0].wink = 0.55 + 0.14; },
       toggle() { this.set(!self.podWant); },
       set(open: boolean, instant = false) {
         if (open === self.podWant && !instant) return;
         self.podWant = open;
         // 左右は わずかに ずれて動く (右が先)
-        self.pods.forEach((p, i) => { p.delay = i * 0.07; if (instant) { p.amt = open ? 1 : 0; p.delay = 0; } });
+        self.pods.forEach((p, i) => { p.delay = i * 0.07; p.wink = 0; if (instant) { p.amt = open ? 1 : 0; p.delay = 0; } });
         self.placePods();
       },
     };
@@ -533,7 +535,8 @@ export class RoadsterBody implements BodyLike {
     let moving = false;
     for (const p of this.pods) {
       if (p.delay > 0) { p.delay -= dt; moving = true; continue; }
-      const want = this.podWant ? 1 : 0;
+      let want = this.podWant ? 1 : 0;
+      if (p.wink > 0) { p.wink -= dt; want = 1 - want; moving = true; }   // ウィンク中は 逆へ動いて (少し止まって) 戻る
       if (p.amt !== want) { p.amt = want > p.amt ? Math.min(1, p.amt + dt / 0.55) : Math.max(0, p.amt - dt / 0.55); moving = true; }
     }
     if (moving) this.placePods();

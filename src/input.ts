@@ -12,6 +12,9 @@ export class Input {
   modeRequested = false;
   /** 目 (リトラクタブルヘッドライト) の開閉 (L キー / 目ボタン) */
   eyesRequested = false;
+  /** 目のボタン / L の 長押し (0.4 秒) = ウィンク */
+  winkRequested = false;
+  private eyesHold: { timer: number; fired: boolean } | null = null;
 
   private keys = new Set<string>();
   private padL = false; private padR = false;
@@ -37,10 +40,10 @@ export class Input {
       if (e.code === 'KeyR') this.resetRequested = true;
       if ((e.code === 'KeyC' || e.code === 'KeyV') && !e.repeat) this.viewRequested = true;
       if (e.code === 'KeyM' && !e.repeat) this.modeRequested = true;
-      if (e.code === 'KeyL' && !e.repeat) this.eyesRequested = true;
+      if (e.code === 'KeyL' && !e.repeat) this.eyesPress();
       if (e.code === 'Escape' || e.code === 'KeyP') this.pauseRequested = true;
     });
-    addEventListener('keyup', (e) => this.keys.delete(e.code));
+    addEventListener('keyup', (e) => { this.keys.delete(e.code); if (e.code === 'KeyL') this.eyesRelease(); });
     addEventListener('blur', () => this.releaseAll(true));
     // 離しの取りこぼし対策: 画面が隠れた・ページを離れた・長押しメニューが出た・システムジェスチャで中断したら、全部の入力を離す
     document.addEventListener('visibilitychange', () => { if (document.hidden) this.releaseAll(true); });
@@ -105,7 +108,25 @@ export class Input {
     document.getElementById('reset')!.addEventListener('click', () => (this.resetRequested = true));
     document.getElementById('pause')!.addEventListener('click', () => (this.pauseRequested = true));
     document.getElementById('view')!.addEventListener('click', () => (this.viewRequested = true));
-    document.getElementById('eyes')?.addEventListener('click', () => (this.eyesRequested = true));
+    const eyes = document.getElementById('eyes');
+    eyes?.addEventListener('pointerdown', (e) => { e.preventDefault(); eyes.setPointerCapture(e.pointerId); this.eyesPress(); });
+    eyes?.addEventListener('pointerup', () => this.eyesRelease());
+    eyes?.addEventListener('pointercancel', () => this.eyesRelease(true));
+  }
+
+  /** 目: 押して すぐ離せば 開閉、0.4 秒 押し続ければ ウィンク */
+  private eyesPress() {
+    if (this.eyesHold) return;
+    const h = { timer: 0, fired: false };
+    h.timer = window.setTimeout(() => { h.fired = true; this.winkRequested = true; }, 400);
+    this.eyesHold = h;
+  }
+  private eyesRelease(cancel = false) {
+    const h = this.eyesHold;
+    if (!h) return;
+    clearTimeout(h.timer);
+    if (!h.fired && !cancel) this.eyesRequested = true;
+    this.eyesHold = null;
   }
 
   /**
@@ -171,6 +192,7 @@ export class Input {
   releaseAll(keys: boolean) {
     for (const h of this.holds.values()) { h.set(false); h.el.classList.remove('on'); }
     this.holds.clear();
+    this.eyesRelease(true);
     this.wheelActive = false; this.lookActive = false;
     if (keys) this.keys.clear();
   }

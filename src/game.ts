@@ -664,7 +664,10 @@ function frame(now: number) {
 
   if (input.pauseRequested) { input.pauseRequested = false; openMenu(); }
   if (input.modeRequested) { input.modeRequested = false; cycleDriveMode(); }
-  if (input.eyesRequested) { input.eyesRequested = false; if (body.popup) { body.popup.toggle(); syncEyes(); } }
+  // 目: 動いている途中の 押しは 受けつけない。開閉は モーター音つき、長押しは ウィンク
+  if (input.eyesRequested) { input.eyesRequested = false; if (body.popup && !body.popup.moving) { body.popup.toggle(); audio.popupMotor([0, 0.07]); syncEyes(); } }
+  if (input.winkRequested) { input.winkRequested = false; if (body.popup && !body.popup.moving) { body.popup.wink(); audio.popupMotor([0, 0.69]); } }
+  car.aeroMul = body.popup ? 1 + 0.03 * body.popup.amount : 1;
   if (input.viewRequested) { input.viewRequested = false; if (hasCockpit) setView(view === 'cockpit' ? 'chase' : 'cockpit'); }
   if (input.resetRequested) {
     input.resetRequested = false;

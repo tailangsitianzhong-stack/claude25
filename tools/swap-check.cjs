@@ -108,6 +108,39 @@ const { chromium } = require('playwright');
   }
   console.log('資源 (geometries/textures):', rounds.map((r) => `${r.geo}/${r.tex}`).join('  '));
   ok('資源が増え続けない', rounds[3].geo <= rounds[1].geo + 2 && rounds[3].tex <= rounds[1].tex + 2);
+  // D. リトラクタブルライト (目) を持つ車: ボタン / L キーで 開閉・動作中の押しは無視・長押しで ウィンク・閉じていると 夜でも照らさない
+  for (const id of IDS) {
+    if (!(await p.evaluate((i) => { window.__game.applyCar(i); return !!window.__game.body.popup; }, id))) continue;
+    await p.evaluate(() => { window.__game.launch(0); window.__game.body.popup.set(false, true); }); await frames(3);
+    const pod = () => p.evaluate(() => { const g = window.__game, b = g.body, ps = b.pods; const ang = (q, r) => q.angleTo(r);
+      return { open: b.popup.open, amt: b.popup.amount, a0: ps.map((x) => x.amt), toOpen: ang(ps[0].unit.quaternion, ps[0].q1), toClosed: ang(ps[0].unit.quaternion, ps[0].q0), lift: ps[0].unit.position.distanceTo(ps[0].p0), aero: g.car.aeroMul, light: g.world.headlight.intensity, btn: getComputedStyle(document.getElementById('eyes')).display, on: document.getElementById('eyes').classList.contains('on') }; });
+    // 低画質の重いページでは 1 フレームが長いので、決まった時間ではなく 動き終わるまで待つ
+    const settle = () => p.waitForFunction(() => !window.__game.body.popup.moving, null, { timeout: 10000 });
+    let q = await pod();
+    ok(`目 ${id}: ボタンが出る・閉じている`, q.btn !== 'none' && !q.open && q.amt === 0 && q.toClosed < 1e-3, `表示 ${q.btn}`);
+    await p.tap('#eyes'); await p.waitForFunction(() => window.__game.body.popup.moving, null, { timeout: 5000 });
+    // 動作中の 2 回目の押し: 押しの合図を 直接立てて 次のフレームで 無視されることを見る (タップの速さに左右されないように)
+    await p.evaluate(() => { window.__game.body.pods.forEach((x) => { x.amt = Math.min(x.amt, 0.3); }); window.__game.input.eyesRequested = true; }); await frames(2);
+    const still = await p.evaluate(() => window.__game.body.popup.open);
+    await settle(); q = await pod(); q.open = q.open && still;
+    ok(`目 ${id}: 押すと開く (途中の押しは無視)`, q.open && q.amt === 1 && q.toOpen < 1e-3 && q.toClosed > 0.03 && q.lift > 0.12 && q.on && Math.abs(q.aero - 1.03) < 1e-6, `起き上がり ${q.lift.toFixed(3)}m 回転 ${(q.toClosed * 180 / Math.PI).toFixed(1)}° 空気抵抗 ×${q.aero.toFixed(3)}`);
+    await p.keyboard.press('KeyL'); await p.waitForFunction(() => window.__game.body.popup.moving, null, { timeout: 5000 });
+    await settle(); q = await pod();
+    ok(`目 ${id}: L で閉じる`, !q.open && q.amt === 0 && q.toClosed < 1e-3 && q.lift < 1e-4 && !q.on && Math.abs(q.aero - 1) < 1e-6);
+    await p.keyboard.down('KeyL'); await p.waitForFunction(() => window.__game.body.pods[0].amt > 0.3, null, { timeout: 5000 }).catch(() => {});
+    const w = await pod();
+    await p.keyboard.up('KeyL'); await settle(); await frames(2);
+    q = await pod();
+    ok(`目 ${id}: 長押しで ウィンク (片目だけ 開いて戻る)`, w.a0[0] > 0.2 && w.a0[1] === 0 && !w.open && !q.open && q.a0.every((v) => v === 0), `途中の開き 右 ${w.a0[0].toFixed(2)} / 左 ${w.a0[1].toFixed(2)}`);
+    // 夜 (ライトの基準の明るさあり): 閉じている間は 照らさない、開けば 照らす
+    const base = await p.evaluate(() => { const g = window.__game, b0 = g.world.headlightBase; g.world.headlightBase = 2; return b0; });
+    await frames(3); const lc = (await pod()).light;
+    await p.evaluate(() => window.__game.body.popup.set(true)); await settle(); await frames(2); const lo = (await pod()).light;
+    await p.evaluate((b0) => { const g = window.__game; g.world.headlightBase = b0; g.body.popup.set(false, true); }, base);
+    ok(`目 ${id}: 夜は 閉じていると照らさない・開くと照らす`, lc === 0 && lo > 1.9, `閉 ${lc.toFixed(2)} / 開 ${lo.toFixed(2)}`);
+  }
+  await p.evaluate((i) => window.__game.applyCar(i), IDS[0]); await frames(2);
+  ok('目のボタンは 目のない車では 隠れる', (await p.evaluate(() => getComputedStyle(document.getElementById('eyes')).display)) === 'none');
   ok('同じ車への差し替えは何もしない', (await p.evaluate(() => window.__game.applyCar(window.__game.car.spec.id))) === false);
   ok('エラーなし', errs.length === 0, errs.slice(0, 3).join(' | '));
   await b.close();

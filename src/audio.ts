@@ -352,6 +352,27 @@ export class EngineAudio {
     this.startTime = this.ctx.currentTime;
   }
 
+  /**
+   * リトラクタブルライトの モーター音。starts = 動き出す時刻 (今からの秒) の並び (ウィンクは 2 回)。
+   * 小さなモーターの うなり (のこぎり波 → 帯域) + ギアの こすれ (ノイズ) + 止まるときの コトッ
+   */
+  popupMotor(starts: number[], dur = 0.55) {
+    const ctx = this.ctx;
+    if (!ctx || !this.ready) return;
+    const lvl = this.cabin ? 0.05 : 0.08;
+    for (const st of starts) {
+      const t = ctx.currentTime + st;
+      const o = ctx.createOscillator(); o.type = 'sawtooth';
+      o.frequency.setValueAtTime(150, t); o.frequency.linearRampToValueAtTime(215, t + 0.12); o.frequency.linearRampToValueAtTime(190, t + dur);
+      const f = ctx.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = 850; f.Q.value = 1.4;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(lvl, t + 0.04); g.gain.setValueAtTime(lvl, t + dur - 0.06); g.gain.linearRampToValueAtTime(0.0001, t + dur);
+      o.connect(f).connect(g).connect(this.viewFilter); o.start(t); o.stop(t + dur + 0.02);
+      this.burst(t, 3200, 1.5, lvl * 0.25, dur, 'bandpass');
+      this.burst(t + dur, 1800, 2.5, lvl * 1.6, 0.06);
+    }
+  }
+
   /** 衝突音。strength 0..1 */
   impact(strength: number) {
     const ctx = this.ctx;

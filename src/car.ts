@@ -76,6 +76,8 @@ export class Car {
 
   // 状態
   x = 0; z = 0; heading = 0;
+  /** 空気抵抗の倍率 (リトラクタブルライトを 開くと わずかに増える) */
+  aeroMul = 1;
   vx = 0; vz = 0;
   omega = 0;            // 右回り正 [rad/s]
   gear = 1;             // 1..5, 0=N, -1=R
@@ -436,7 +438,7 @@ export class Car {
 
     // ---------- 運動方程式 ----------
     const FxActive = FxR + Fdf * cd - Fyf * sd + MASS * gF;   // 駆動 + 舵角による抵抗 + 坂
-    const resist = Bf + Br + (C_RR * W + surf.rolling * MASS) + AERO * vf * vf;
+    const resist = Bf + Br + (C_RR * W + surf.rolling * MASS) + AERO * this.aeroMul * vf * vf;
     const FyBody = Fyf * cd + Fyr + Fdf * sd;           // 前輪駆動は切った方向へ横力も出す
     const yawTorque = CG_FRONT * (Fyf * cd + Fdf * sd) - CG_REAR * Fyr;
 

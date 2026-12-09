@@ -14,7 +14,11 @@ export const v3 = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z
 export interface PopupLights {
   readonly open: boolean;
   readonly amount: number;
+  /** 動いている途中 (このあいだは 次の指示を 受けつけない) */
+  readonly moving: boolean;
   toggle(): void;
+  /** ウィンク: 片目 (運転席側) だけ 一度 開いて閉じる (開いているときは 閉じて開く) */
+  wink(): void;
   set(open: boolean, instant?: boolean): void;
 }
 
