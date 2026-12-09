@@ -81,11 +81,13 @@ COUNTS = [5, 3, 7, 8, 10, 12]     # 区間ごとの 分割数 (全断面で同�
 END = dict(
     front=dict(y0=1.98, zc=0.42, n=3.0, sx_end=0.80, sz_end=0.94,
                side=[(0.10, 0.02), (0.18, 0.025), (0.30, 0.0), (0.45, 0.0), (0.58, -0.03), (0.68, -0.08), (0.80, -0.16)],
-               plan=0.13),
+               plan=0.13, push0=1.70),
     rear=dict(y0=-2.24, zc=0.62, n=3.0, sx_end=0.86, sz_end=0.95,
               side=[(0.20, -0.05), (0.30, 0.0), (0.45, 0.02), (0.62, 0.0), (0.80, -0.015), (0.95, -0.035), (1.05, -0.06)],
-              plan=0.10),
+              plan=0.10, push0=-2.05),
 )
+# push0: 端の 押し引きを 始める 位置。すぼめ (y0) より 手前から 始めて 勾配を 緩める
+# (押し引きの 勾配が 断面の 間隔より 急だと 断面が 前後に 折り重なって 角に しわが 出る)
 
 
 def _q(a, c, b, t):  # quadratic bezier
@@ -199,7 +201,8 @@ def build(params=None, n_st=150, counts=COUNTS, keys=()):
         e = END[key]
         yend = Y_FRONT if sgn > 0 else Y_REAR
         side = tab(e['side'])
-        w = np.clip((allR[..., 1] - e['y0']) / (yend - e['y0']), 0, 1)
+        y0 = e.get('push0', e['y0'])
+        w = np.clip((allR[..., 1] - y0) / (yend - y0), 0, 1)
         w = w * w * (3 - 2 * w)
         x = allR[..., 0]
         allR[..., 1] += w * sgn * (side(allR[..., 2]) - e['plan'] * (x / 0.85) ** 2)
@@ -253,30 +256,51 @@ def _box_loft(sections):
     return V, F
 
 
-WING = dict(span=0.71, y_le=-2.08, y_te=-2.43, z_le=1.045, z_te=1.125, t=0.035,
-            fin=[(-1.72, 1.00), (-2.00, 1.03), (-2.30, 1.08), (-2.44, 1.105)], fin_x=0.69, fin_t=0.05)
+WING = dict(span=0.71, y_le=-2.08, y_te=-2.43, z_le=1.045, z_te=1.125, t=0.034, tip=0.10, tip_up=0.045,
+            fin=[(-1.80, 0.990), (-1.95, 1.012), (-2.08, 1.030)], fin_x=0.585, fin_t=0.055, fin_z0=0.975)
+
+
+def _airfoil(le, te, t, n=12, camber=0.012):
+    """前縁 le から 後縁 te の 翼断面 (上面 → 下面 の 閉じた 多角形、YZ 平面)。厚さの 分布は NACA 4 桁"""
+    s = (1 - np.cos(np.linspace(0, np.pi, n))) / 2
+    th = 5 * t * (0.2969 * np.sqrt(s) - 0.126 * s - 0.3516 * s ** 2 + 0.2843 * s ** 3 - 0.1036 * s ** 4)
+    cb = camber * 4 * s * (1 - s)
+    c = te - le; L = np.linalg.norm(c); u = c / L; nrm = np.array([-u[1], u[0]])
+    if nrm[1] < 0: nrm = -nrm
+    up = [le + u * L * si + nrm * (cbi + ti) for si, ti, cbi in zip(s, th, cb)]
+    lo = [le + u * L * si + nrm * (cbi - ti) for si, ti, cbi in zip(s, th, cb)]
+    return up[:-1] + lo[::-1][:-1]             # 後縁は 上下の 間 (閉じる)
+
+
 MIRROR = dict(x0=0.80, x1=0.985, y0=0.26, y1=0.44, z0=0.905, z1=1.03)
 
 
+def wing_lower(w, y):
+    """翼の 下面の 高さ (翼弦の 範囲の Y で)"""
+    t = (y - w['y_le']) / (w['y_te'] - w['y_le'])
+    return w['z_le'] + (w['z_te'] - w['z_le']) * t - 0.004
+
+
 def wing():
+    """翼 (先端 tip の 幅で 上へ 反る) と 支柱 2 本 (トランクの 上から 後ろへ 立ち上がり 翼の 下面に 付く)"""
     w = WING; secs = []
-    for x in np.linspace(-w['span'], w['span'], 9):
-        # 翼断面 (前縁 丸め・後縁 薄く): 6 点
-        le = np.array([x, w['y_le'], w['z_le']]); te = np.array([x, w['y_te'], w['z_te']])
-        c = te - le; nz = np.array([0, -c[2], c[1]]) / np.linalg.norm(c[1:]) * -1   # 上向きの法線
-        if nz[2] < 0: nz = -nz
-        pts = [le, le + c * 0.25 + nz * w['t'], le + c * 0.7 + nz * w['t'] * 0.8, te + nz * 0.006,
-               te - nz * 0.004, le + c * 0.5 - nz * w['t'] * 0.35, le + c * 0.12 - nz * w['t'] * 0.3]
-        secs.append(pts)
+    for x in np.linspace(-w['span'], w['span'], 31):
+        k = max(0.0, (abs(x) - (w['span'] - w['tip'])) / w['tip'])
+        dz = w['tip_up'] * k * k
+        le = np.array([w['y_le'] - 0.01 * k, w['z_le'] + dz]); te = np.array([w['y_te'], w['z_te'] + dz])
+        secs.append([np.array([x, p[0], p[1]]) for p in _airfoil(le, te, w['t'])])
     parts = [('wing', *_box_loft(secs))]
-    for sx in (1, -1):   # 翼を支える ひれ (トランクの角から 斜め上へ)
-        fin = w['fin']; xo = sx * w['fin_x']
-        top = [np.array([xo, y, z]) for y, z in fin]
-        bot = [np.array([xo, y, 0.99 if y > -2.3 else 0.985]) for y, z in fin]
+    # 支柱: 横から 見た 上の線 (翼の 前は fin、翼の 下は 下面) と 一定の 下の線 (車体に 埋まる)。断面は 角の丸い 板
+    ys = np.linspace(w['fin'][0][0], w['y_te'] + 0.01, 18)
+    top_f = tab(w['fin'] + [(w['y_le'] + 0.005, wing_lower(w, w['y_le'] + 0.005))])
+    for sx in (1, -1):
         secs = []
-        for k in range(len(fin)):
-            secs.append([top[k] + [-w['fin_t'] / 2, 0, 0], top[k] + [w['fin_t'] / 2, 0, 0],
-                         bot[k] + [w['fin_t'] / 2, 0, 0], bot[k] + [-w['fin_t'] / 2, 0, 0]])
+        for y in ys:
+            zt = float(top_f(y)) if y > w['y_le'] else wing_lower(w, y) + 0.01
+            h = (w['fin_t'] / 2) * (0.75 + 0.25 * min(1, (zt - w['fin_z0']) / 0.12))
+            a = np.linspace(0, 2 * np.pi, 10, endpoint=False)
+            zc, hz = (zt + w['fin_z0']) / 2, (zt - w['fin_z0']) / 2
+            secs.append([np.array([sx * w['fin_x'] + h * np.cos(q), y, zc + hz * np.clip(np.sin(q) * 1.6, -1, 1)]) for q in a])
         parts.append(('wing_fin', *_box_loft(secs)))
     return parts
 

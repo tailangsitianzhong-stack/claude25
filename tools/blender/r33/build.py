@@ -71,13 +71,14 @@ M = dict(
     trim=mat('trim', srgb(0x0b0c0d), 0, 0.45),
     black=mat('black', srgb(0x08090a), 0, 0.7),
     plastic=mat('plastic', srgb(0x17181a), 0, 0.6),
-    grille=mat('grille', srgb(0x0a0b0c), 0.2, 0.55),
+    grille=mat('grille', srgb(0x0a0b0c), 0.1, 0.75),
+    intercooler=mat('intercooler', srgb(0x6a6e74), 0.8, 0.5),   # バンパーの 開口の 奥の 熱交換器 (銀の 網)
     gap=mat('gap', srgb(0x020203), 0, 0.9),
     glass=mat('glass', srgb(0x0d1418), 0.2, 0.04, alpha=0.40),     # 内装が 透けて 見える 濃さ
     frit=mat('frit', srgb(0x050505), 0, 0.25),
     chrome=mat('chrome', srgb(0xc9ced4), 1.0, 0.12),
     darkchrome=mat('darkchrome', srgb(0x55595f), 0.9, 0.25),
-    headlamp=mat('headlamp', srgb(0x7a8188), 1.0, 0.32, emit=srgb(0xfff3dc)),
+    headlamp=mat('headlamp', srgb(0xaab1b8), 0.8, 0.28, emit=srgb(0xfff3dc)),   # 反射鏡 (銀)
     hl_lens=mat('hl_lens', srgb(0xffffff), 0, 0.02, alpha=0.18),
     foglamp=mat('foglamp', srgb(0x39434b), 0.7, 0.04, emit=srgb(0xfff0c8)),
     taillamp=mat('taillamp', srgb(0xa3140f), 0.1, 0.18, emit=srgb(0xff1a0e)),
@@ -406,6 +407,7 @@ HL = bp_poly('front34', 'hl')
 PROJ = bp_round('front34', 'proj')
 gx0, gz0, gx1, gz1 = bp_center('front34', 'grille')
 GR = [(gx0, gz0), (gx1, gz0), (gx1 + 0.01, (gz0 + gz1) / 2), (gx1, gz1), (0.0, gz1 + 0.006), (gx0, gz1), (gx0 - 0.01, (gz0 + gz1) / 2)]
+HL = [(max(x, gx1 + 0.012), z) for x, z in HL]   # 前照灯は グリルの 端で 終わる (重なると レンズが グリルに かぶる)
 ix0, iz0, ix1, iz1 = bp_center('front34', 'intake')
 INT = rrect(ix0, iz0, ix1, iz1, 0.03)
 px0, pz0, px1, pz1 = bp_center('front34', 'plate')
@@ -425,7 +427,10 @@ for uv, d, c0 in views('front', SIDE): add_cutter(uv, d, c0, 0.06, 'grille')
 for uv, d, c0 in views('front', LIP): add_cutter(uv, d, c0, 0.04, 'black', K=1)
 for uv, d, c0 in views('front', SLOT): add_cutter(uv, d, c0, 0.035, 'black', K=1)
 # 背面
-for uv, d, c0 in views('rear', LAMP_H): add_cutter(uv, d, c0, 0.018, 'black')
+# 尾灯の 凹み: 2 つの 丸を 包む 角丸 (実車は 周りが 車体色。黒いのは 灯火の すぐ周り だけ)
+_m = 0.014; _r = max(LO[2], LI[2]) + _m
+LAMP_BOX = rrect(LI[0] - LI[2] - _m, min(LO[1], LI[1]) - _r, LO[0] + LO[2] + _m, max(LO[1], LI[1]) + _r, _r - 0.002, n_=10)
+for uv, d, c0 in views('rear', LAMP_BOX): add_cutter(uv, d, c0, 0.018, 'black')
 for uv, d, c0 in views('rear', rrect(qx0 - 0.01, qz0 - 0.01, qx1 + 0.01, qz1 + 0.01, 0.008), sym=False): add_cutter(uv, d, c0, 0.014, 'black', K=1)
 # 横
 for uv, d, c0 in views('side', rrect(-0.62, 0.745, -0.45, 0.772, 0.01)): add_cutter(uv, d, c0, 0.014, 'black', K=1)
@@ -496,11 +501,13 @@ def put(kind, name, poly, rings, fill, depth=0.0, dome=0.0, sym=True, **kw):
 patch('windshield', WS, ws_n, ws_c0, [(0, 0.004, ''), (0.07, 0.004, 'frit')], 'glass', fill_depth=0.004, N=96, bvh=BVH0)
 patch('rear_window', RW, rw_n, rw_c0, [(0, 0.004, ''), (0.06, 0.004, 'frit')], 'glass', fill_depth=0.004, N=96, bvh=BVH0)
 # 前照灯: 凹み (底は 反射鏡) に 丸い プロジェクター 2 つ、表に 透明な レンズ
-for cx in (PROJ[0], PROJ[0] - 0.13):
-    put('front', 'projector', circle(cx, PROJ[1], PROJ[2] * 0.9), [(0, 0.002, ''), (0.006, 0.0, 'darkchrome')], 'foglamp',
+for cx, k, ring in ((PROJ[0], 0.75, 'chrome'), (PROJ[0] - 0.13, 1.15, 'darkchrome')):
+    put('front', 'projector', circle(cx, PROJ[1], PROJ[2] * k), [(0, 0.002, ''), (0.008, 0.0, ring)], 'foglamp',
         0.004, 0.008, K=2)
 put('front', 'hl_lens', HL, [(0, 0.002, '')], 'hl_lens', 0.002, K=2, bvh=BVH0)
 put('front', 'foglamp', circle(FOG[0], FOG[1], FOG[2]), [(0, 0.004, ''), (0.006, 0.002, 'chrome')], 'foglamp', 0.004, 0.008, K=2)
+put('front', 'intercooler', rrect(ix0 + 0.015, iz0 + 0.015, ix1 - 0.015, iz1 - 0.015, 0.02), [(0, 0.003, '')], 'intercooler',
+    sym=False, K=1)
 # 前の ナンバーは 開口の 前に ステーで 付くので くり抜く前の 面 (BVH0) から 1.2 cm 浮かせる
 put('front', 'plate_f', rrect(px0, pz0, px1, pz1, 0.006), [(0, 0.012, '')], 'plate', 0.012, sym=False, K=1, bvh=BVH0)
 # 背面: 丸 4 灯 (枠は クローム)・下の 帯・ナンバー・反射板
@@ -514,13 +521,13 @@ put('side', 'door_handle', rrect(-0.60, 0.752, -0.47, 0.765, 0.005), [(0, 0.006,
 
 
 # ------------------------------------------------------------------ パネルの隙間 (面に沿う 細い帯)
-def ribbon(name, pts3, d, width=0.0035, lift=0.0008):
+def ribbon(name, pts3, d, width=0.0035, lift=0.0008, bvh=None):
     """pts3 の 近くの 面の点 (d の向きに 投影) を つなぐ 細い帯"""
-    d = Vector(d).normalized()
+    d = Vector(d).normalized(); bvh = bvh or BVH
     bm = bmesh.new(); prev = None; rows = []
     P3 = [Vector(p) for p in pts3]
     for i, p in enumerate(P3):
-        loc, nor, _, _ = BVH.ray_cast(p - d * 2.0, d, 4.0)
+        loc, nor, _, _ = bvh.ray_cast(p - d * 2.0, d, 4.0)
         if loc is None: rows.append(None); continue
         t = (P3[min(i + 1, len(P3) - 1)] - P3[max(i - 1, 0)]).normalized()
         side_ = nor.cross(t).normalized() * width / 2
@@ -551,9 +558,29 @@ gaps.append(ribbon('gap_hood', [(x, yh0 + 0.02 * (1 - (x / 0.7) ** 2), 2) for x 
 for sx in (1, -1):
     gaps.append(ribbon('gap', [(sx * (0.70 - 0.10 * max(0, (y - 1.6) / 0.5)), y, 2) for y in np.linspace(yh0, 2.12, 40)],
                        (0, 0, -1)))
+# カウル (前窓と ボンネットの 間): 黒い 樹脂の 板 (上から 貼る。後ろの 端は ガラスの 下へ 1 cm)
+def cowl_panel(nx=40, nr=4, lift=0.0025):
+    """前窓の 下端 (ガラスの 下へ 1 cm) と ボンネットの 後ろの 線の 間の 帯。上から くり抜く前の 面へ 落とす"""
+    bm_c = bmesh.new(); rows = []
+    for x in np.linspace(-0.66, 0.66, nx):
+        y_ws = ycowl - 0.08 * (x / 0.55) ** 2 - 0.01; y_h = yh0 + 0.02 * (1 - (x / 0.7) ** 2) - 0.004
+        col = []
+        for t in np.linspace(0, 1, nr):
+            loc, nor, _, _ = BVH0.ray_cast(Vector((x, y_ws + (y_h - y_ws) * t, 3.0)), Vector((0, 0, -1)), 6.0)
+            col.append(bm_c.verts.new(loc + nor * lift))
+        rows.append(col)
+    for c0, c1 in zip(rows, rows[1:]):
+        for k in range(nr - 1):
+            f = bm_c.faces.new([c0[k], c1[k], c1[k + 1], c0[k + 1]]); f.material_index = MI['trim']
+            f.normal_update()
+            if f.normal.z < 0: f.normal_flip()
+    return new_obj('cowl', bm_c)
+
+
+cowl_panel()
 # トランク: 前の線 と 両脇 (上から)、後ろの端 (後ろから)
 yt0 = y_rb - 0.04
-gaps.append(ribbon('gap', [(x, yt0, 2) for x in np.linspace(-0.62, 0.62, 30)], (0, 0, -1)))
+gaps.append(ribbon('gap', [(x, yt0, 2) for x in np.linspace(-0.62, 0.62, 30)], (0, 0, -1), bvh=BVH0))   # 後ろ窓の 穴に 落ちない
 for sx in (1, -1):
     gaps.append(ribbon('gap', [(sx * 0.64, y, 2) for y in np.linspace(yt0, -2.36, 30)], (0, 0, -1)))
 gaps.append(ribbon('gap', [(x, -3, 0.962) for x in np.linspace(-0.66, 0.66, 30)], (0, 1, 0)))
@@ -749,6 +776,9 @@ def bake_ao(ob, size, dist, samples, suffix, ground=True, alone=False):
 
 
 # ------------------------------------------------------------------ 内装 (窓ごしに 見える 部分。寸法は ゲームの 運転席と 同じ)
+SHELL_FIX = [0]
+
+
 def inner_shell(inset=0.025):
     """内張り: 車体の ロフトの 四角形を 内側へ inset ずらした 面。窓 (ガラスの 帯)・前後の 窓の 穴・床下は 空ける。
     ロフトの 線に 沿うので 窓の 縁と ぴったり そろう"""
@@ -757,7 +787,12 @@ def inner_shell(inset=0.025):
     def vin(k):
         if k not in vmap:
             p = Vector(V[k]); loc, nor, _, _ = BVH0.find_nearest(p)
-            vmap[k] = bm_i.verts.new(p - nor * inset)
+            q = p - nor * inset
+            for _ in range(4):        # 角の 近くで 隣の 面の 外へ 出たら その面の 内側へ 戻す
+                l2, n2, _, _ = BVH0.find_nearest(q)
+                if (q - l2).dot(n2) > -0.5 * inset: q = l2 - n2 * inset; SHELL_FIX[0] += 1
+                else: break
+            vmap[k] = bm_i.verts.new(q)
         return vmap[k]
     for (i, j), (ids, mi) in LOFT.items():
         if not (interior.Y_REAR <= Ys[i] <= interior.Y_FRONT) or mi in (MI['glass'], MI['under']): continue
@@ -773,7 +808,8 @@ def inner_shell(inset=0.025):
     return bm_i
 
 
-SHELL = new_obj('interior_shell', inner_shell())       # 内張りは 運転席視点でも 使う (車体の 裏を 隠す) ので 別の 部品
+SHELL = new_obj('interior_shell', inner_shell())
+print('SHELL fixed', SHELL_FIX[0])       # 内張りは 運転席視点でも 使う (車体の 裏を 隠す) ので 別の 部品
 _ibm, _sw = interior.build(interior.Ctx(MI, BVH, BVH_BM), bmesh.new())
 INTERIOR = new_obj('interior', _ibm)
 STEERING = new_obj('steering', _sw)

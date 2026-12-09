@@ -89,7 +89,10 @@ export class GltfBody implements BodyLike {
       mesh.castShadow = !mat.transparent; mesh.receiveShadow = true;
       this.register(mat);
       const bb = mesh.geometry.boundingBox!;
-      if (node === 'gap_hood') cowl = bb.max.z;      // ボンネットの 後ろの 線 (この後ろは 前窓へ 上がる カウル)
+      if (node === 'gap_hood') {     // ボンネットの 後ろの 線 (この後ろは 前窓へ 上がる カウル)。線は 両端ほど 後ろなので 中ほど (|x| < 0.4) で 測る
+        const pa = mesh.geometry.getAttribute('position'); cowl = -Infinity;
+        for (let i = 0; i < pa.count; i++) if (Math.abs(pa.getX(i)) < 0.4) cowl = Math.max(cowl, pa.getZ(i));
+      }
       if (node === 'interior') { this.interior.add(mesh); continue; }
       this.group.add(mesh);
       if ((bb.min.z + bb.max.z) / 2 < frontZ + 0.3 && node !== 'body') this.frontParts.push(mesh);
