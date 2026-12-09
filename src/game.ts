@@ -14,6 +14,7 @@ import { Cockpit, type CockpitLike } from './cockpit';
 import { AventadorCockpit } from './cockpit-avent';
 import { LfaCockpit } from './cockpit-lfa';
 import { ChallengerCockpit } from './cockpit-challenger';
+import { RoadsterCockpit } from './cockpit-roadster';
 import { CarBody } from './carbody';
 import { AventadorBody } from './carbody-avent';
 import { LfaBody } from './carbody-lfa';
@@ -122,7 +123,7 @@ chassis.add(mirrorCam);
 
 // 車まわり (外装・内装・諸元・物理) は applyCar() で 読み込み直しなしに 差し替えられる
 let carSpec = carById(settings.car);
-const makeCockpit = (id: string): CockpitLike => id === 'aventador' ? new AventadorCockpit(mirrorRT.texture) : id === 'lfa' ? new LfaCockpit(mirrorRT.texture) : id === 'challenger' ? new ChallengerCockpit(mirrorRT.texture) : new Cockpit(mirrorRT.texture);
+const makeCockpit = (id: string): CockpitLike => id === 'aventador' ? new AventadorCockpit(mirrorRT.texture) : id === 'lfa' ? new LfaCockpit(mirrorRT.texture) : id === 'challenger' ? new ChallengerCockpit(mirrorRT.texture) : id === 'roadster' ? new RoadsterCockpit(mirrorRT.texture) : new Cockpit(mirrorRT.texture);
 const makeBody = (id: string): BodyLike => id === 'aventador' ? new AventadorBody() : id === 'lfa' ? new LfaBody() : id === 'challenger' ? new ChallengerBody() : id === 'roadster' ? new RoadsterBody() : new CarBody();
 let cockpit: CockpitLike = makeCockpit(carSpec.id);
 chassis.add(cockpit.group);

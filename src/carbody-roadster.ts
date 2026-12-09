@@ -7,8 +7,8 @@
  * 作り方は carbody-lfa.ts と同じ (断面の数表のロフト + 開口 + デカール + 材質ごとの結合)。違うところ:
  * - **屋根がない**: キャビンのロフトは使わず、下半身の上面に 室内の開口を抜く (縁は 寄せてから三角形を間引く)。
  *   開口の内側に 黒い内壁と床、縁に ゴムの見切り。フロントガラスは 黒い枠 (ピラー・上枠) と ガラスの面を 別に作る
- * - 屋根がないので 外から室内が見える: 簡易版の ダッシュ・シート・ステアリング・運転手を 外装側に持つ (室内視点では隠す。
- *   室内視点の作り込みは cockpit 側)
+ * - 屋根がないので 外から室内が見える: 外装側は 開口の内壁と床だけを持ち、ダッシュ・シート・ステアリング・運転手は
+ *   cockpit-roadster.ts のもの (どの視点でも表示) が そのまま見える。ルームミラーも cockpit 側
  * - **リトラクタブルヘッドライト (目)**: ボンネット前の左右の角に ポッドの穴を抜き (中は暗い収納部)、
  *   蓋 (ボディ同色・閉じると面に揃う) と 灯体 (黒いハウジング + 丸いレンズ) が 一体で 起き上がる。`popup` で開閉
  * - 楕円の口 (バンパー下の開口)、角の橙色の灯火、横長の角の丸いテールランプ (橙 / 赤 / 白)、右に 1 本の排気管
@@ -77,8 +77,7 @@ export class RoadsterBody implements BodyLike {
   private headLamp: THREE.MeshStandardMaterial;
   private tailLamp: THREE.MeshStandardMaterial;
   private frontParts: THREE.Mesh[] = [];
-  /** 外から見える簡易版の室内 (室内視点では隠す) */
-  private interior = new THREE.Group();
+  private glass: THREE.MeshStandardMaterial;
   /** 目 (左右のポッド): 閉じた姿勢と 開いた姿勢 */
   private pods: { unit: THREE.Group; q0: THREE.Quaternion; q1: THREE.Quaternion; p0: THREE.Vector3; p1: THREE.Vector3; amt: number; delay: number }[] = [];
   private podWant = false;
@@ -86,7 +85,6 @@ export class RoadsterBody implements BodyLike {
 
   constructor() {
     const B = new Batcher();
-    const BI = new Batcher();   // 簡易版の室内
 
     // ---------------- 材質 (クラシックレッド = 澄んだソリッドの赤) ----------------
     const paint = new THREE.MeshPhysicalMaterial({ color: 0xb4141a, metalness: 0.04, roughness: 0.3, clearcoat: 1, clearcoatRoughness: 0.05 });
@@ -96,6 +94,7 @@ export class RoadsterBody implements BodyLike {
     const frameMat = new THREE.MeshStandardMaterial({ color: 0x0c0d0f, roughness: 0.45 });
     const plastic = new THREE.MeshStandardMaterial({ color: 0x15171a, roughness: 0.6 });
     const glass = new THREE.MeshStandardMaterial({ color: 0x0b1216, roughness: 0.03, metalness: 0.2, transparent: true, opacity: 0.32, depthWrite: false, side: THREE.DoubleSide });
+    this.glass = glass;
     const chrome = new THREE.MeshStandardMaterial({ color: 0xc9ced4, roughness: 0.12, metalness: 1 });
     const steel = new THREE.MeshStandardMaterial({ color: 0x8a8d92, roughness: 0.3, metalness: 0.95 });
     this.headLamp = new THREE.MeshStandardMaterial({ color: 0xbfc6cc, roughness: 0.25, metalness: 0.6, emissive: 0xfff1d6, emissiveIntensity: 0 });
@@ -106,14 +105,9 @@ export class RoadsterBody implements BodyLike {
     const plate = new THREE.MeshStandardMaterial({ color: 0xd9d9d2, roughness: 0.5 });
     const cavity = new THREE.MeshStandardMaterial({ color: 0x050506, roughness: 0.95, side: THREE.DoubleSide });
     const housing = new THREE.MeshStandardMaterial({ color: 0x0b0c0e, roughness: 0.5, metalness: 0.2 });
-    // 室内 (黒のビニール・カーペット・布のシート)
+    // 室内の壁と床 (室内の作り込みは cockpit-roadster.ts。屋根がないので 外からも そちらが見える)
     const vinyl = new THREE.MeshStandardMaterial({ color: 0x18191b, roughness: 0.7, side: THREE.DoubleSide });
     const carpet = new THREE.MeshStandardMaterial({ color: 0x111113, roughness: 1 });
-    const seatMat = new THREE.MeshStandardMaterial({ color: 0x1e1f22, roughness: 0.9 });
-    const jacket = new THREE.MeshStandardMaterial({ color: 0x4f5766, roughness: 0.85 });
-    const skin = new THREE.MeshStandardMaterial({ color: 0xc89a7c, roughness: 0.7 });
-    const hair = new THREE.MeshStandardMaterial({ color: 0x1c1712, roughness: 0.8 });
-    const glove = new THREE.MeshStandardMaterial({ color: 0x3a2619, roughness: 0.5 });
     this.envMats.push(paint, glass, chrome, steel, this.headLamp, lens, this.tailLamp, frameMat);
 
     // ---------------- 下半身 (ロフト)。室内の開口と ライトの穴を抜く ----------------
@@ -213,10 +207,10 @@ export class RoadsterBody implements BodyLike {
     // ---------------- 室内の開口: 内壁・床・縁のゴム ----------------
     {
       const surf = (x: number, z: number, off = 0) => topPoint(Math.abs(x), z, off).p.setX(x);
-      BI.add(polyWall(COCKPIT, (x, z) => surf(x, z, -0.002), (x, z) => v3(x * 0.985, FLOOR_Y, z)), vinyl);
+      B.add(polyWall(COCKPIT, (x, z) => surf(x, z, -0.002), (x, z) => v3(x * 0.985, FLOOR_Y, z)), vinyl);
       const fl = new THREE.ShapeGeometry(new THREE.Shape(COCKPIT.map(([x, z]) => new THREE.Vector2(x, -z))));
       fl.rotateX(-Math.PI / 2); fl.translate(0, FLOOR_Y, 0);
-      BI.add(fl, carpet);
+      B.add(fl, carpet);
       // 縁のゴム (開口の縁を一周する細い管。前はフロントガラスの枠に隠れる)
       const n = COCKPIT.length, behind = (i: number) => COCKPIT[(i + n) % n][1] > Z_COWL + 0.02;
       let i0 = 0; while (!(behind(i0) && !behind(i0 - 1))) i0++;
@@ -248,15 +242,11 @@ export class RoadsterBody implements BodyLike {
       const along = (f: (t: number) => THREE.Vector3, n = 16) => Array.from({ length: n + 1 }, (_, k) => f(k / n));
       tube(along((t) => ws(1, t)), 0.02, frameMat);                         // 右の A ピラー
       tube(along((t) => ws(-1, t)), 0.02, frameMat);                        // 左
-      tube(along((t) => ws(-1 + 2 * t, 1), 24), 0.024, frameMat);           // 上枠
+      tube(along((t) => ws(-1 + 2 * t, 1), 24), 0.02, frameMat);           // 上枠
       tube(along((t) => ws(-1 + 2 * t, 0), 24), 0.012, frameMat);           // 下の見切り
       // 上枠の角の 丸いふくらみ (ピラーとつながる)
-      for (const s of [-1, 1]) B.add(new THREE.SphereGeometry(0.026, 12, 8), frameMat, mat4(ws(s, 1).toArray() as [number, number, number]));
-      // ルームミラー (上枠の中央から下がる)
-      const top = ws(0, 1);
-      B.add(new THREE.CylinderGeometry(0.008, 0.008, 0.06, 8), frameMat, mat4([top.x, top.y - 0.04, top.z + 0.02]));
-      B.add(rbox(0.2, 0.055, 0.03, 0.012), frameMat, mat4([top.x, top.y - 0.085, top.z + 0.045], [0.1, 0, 0]));
-      B.add(roundRect(0.18, 0.04, 0.01), new THREE.MeshStandardMaterial({ color: 0x5a6672, roughness: 0.05, metalness: 1 }), mat4([top.x, top.y - 0.085, top.z + 0.062], [0.1, 0, 0]));
+      for (const s of [-1, 1]) B.add(new THREE.SphereGeometry(0.023, 12, 8), frameMat, mat4(ws(s, 1).toArray() as [number, number, number]));
+      // ルームミラーと サンバイザーは 室内 (cockpit-roadster.ts) に
       // ワイパー (2 本・寝ている)
       for (const x of [-0.05, 0.42]) B.add(new THREE.BoxGeometry(0.46, 0.008, 0.012), black, mat4([x - 0.15, topY(Z_COWL - 0.06, Math.abs(x)) + 0.012, Z_COWL - 0.06], [0, 0.12, 0]));
     }
@@ -359,49 +349,6 @@ export class RoadsterBody implements BodyLike {
     B.add(new THREE.CylinderGeometry(0.034, 0.034, 0.18, 20, 1, true).rotateX(Math.PI / 2), chrome, mat4([0.46, 0.27, Z_REAR - 0.03]));
     B.add(new THREE.TorusGeometry(0.034, 0.004, 8, 20), steel, mat4([0.46, 0.27, Z_REAR + 0.06]));
     B.add(new THREE.CircleGeometry(0.031, 16), black, mat4([0.46, 0.27, Z_REAR + 0.01]));
-
-    // ---------------- 外から見える簡易版の室内 ----------------
-    {
-      // ダッシュ (フロントガラスの下) と 計器のフード
-      BI.add(extrudeZY([[Z_COWL + 0.01, 0.79], [-0.2, 0.85], [-0.12, 0.84], [-0.13, 0.62], [-0.3, 0.52], [Z_COWL + 0.01, 0.52]], -0.63, 0.63, 0.01), vinyl);
-      BI.add(extrudeZY([[-0.24, 0.86], [-0.12, 0.885], [-0.08, 0.86], [-0.1, 0.8], [-0.24, 0.8]], EYE_RS.x - 0.17, EYE_RS.x + 0.17, 0.012), vinyl);
-      // センターコンソールと シフトレバー
-      BI.add(rbox(0.2, 0.18, 0.7, 0.04), vinyl, mat4([0, FLOOR_Y + 0.09, 0.05]));
-      BI.add(new THREE.CylinderGeometry(0.008, 0.01, 0.16, 8), black, mat4([0, FLOOR_Y + 0.25, 0.1], [0.25, 0, 0]));
-      BI.add(new THREE.SphereGeometry(0.025, 12, 8), black, mat4([0, FLOOR_Y + 0.33, 0.12]));
-      // シート (左右): 座面・背もたれ・ヘッドレスト
-      for (const s of [-1, 1]) {
-        const x = s * EYE_RS.x;
-        BI.add(rbox(0.46, 0.12, 0.48, 0.05, 3), seatMat, mat4([x, FLOOR_Y + 0.12, 0.36], [-0.1, 0, 0]));
-        BI.add(rbox(0.46, 0.56, 0.12, 0.05, 3), seatMat, mat4([x, FLOOR_Y + 0.46, 0.63], [0.22, 0, 0]));
-        BI.add(rbox(0.26, 0.17, 0.1, 0.04, 3), seatMat, mat4([x, FLOOR_Y + 0.8, 0.71], [0.15, 0, 0]));
-      }
-      // ステアリング (右) と コラム
-      const wheelPos = v3(EYE_RS.x, 0.79, 0.04);
-      BI.add(new THREE.TorusGeometry(0.18, 0.015, 8, 32), black, mat4(wheelPos.toArray() as [number, number, number], [0.5, 0, 0]));
-      BI.add(new THREE.CylinderGeometry(0.035, 0.035, 0.2, 10).rotateX(Math.PI / 2 - 0.5), black, mat4([wheelPos.x, wheelPos.y + 0.04, wheelPos.z - 0.1]));
-      BI.add(rbox(0.12, 0.06, 0.03, 0.01), black, mat4(wheelPos.toArray() as [number, number, number], [0.5, 0, 0]));
-      BI.build(this.interior);
-      // 運転手 (右の席): 胴・頭・髪・腕
-      const drv = new THREE.Group();
-      const part = (g: THREE.BufferGeometry, m: THREE.Material, p: THREE.Vector3, r: [number, number, number] = [0, 0, 0]) => { const o = new THREE.Mesh(g, m); o.position.copy(p); o.rotation.set(...r); o.castShadow = true; drv.add(o); return o; };
-      part(rbox(0.38, 0.5, 0.21, 0.08, 3), jacket, v3(EYE_RS.x, 0.58, 0.52), [0.3, 0, 0]);
-      part(new THREE.CylinderGeometry(0.05, 0.056, 0.12, 12), skin, v3(EYE_RS.x, 0.92, 0.5));
-      part(new THREE.SphereGeometry(0.1, 20, 14).scale(0.82, 1.06, 1), skin, v3(EYE_RS.x, 1.06, 0.48));
-      part(new THREE.SphereGeometry(0.104, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.55).scale(0.84, 1.06, 1.04), hair, v3(EYE_RS.x, 1.068, 0.488), [-0.25, 0, 0]);
-      const limb = (a: THREE.Vector3, b: THREE.Vector3, r: number, m: THREE.Material) => {
-        const len = a.distanceTo(b);
-        const o = part(new THREE.CylinderGeometry(r * 0.85, r, len, 10), m, a.clone().add(b).multiplyScalar(0.5));
-        o.quaternion.setFromUnitVectors(v3(0, 1, 0), b.clone().sub(a).normalize());
-      };
-      for (const s of [-1, 1]) {
-        const sh = v3(EYE_RS.x + s * 0.19, 0.8, 0.5), el = v3(EYE_RS.x + s * 0.21, 0.66, 0.3), hd = v3(EYE_RS.x + s * 0.16, 0.8, 0.06);
-        limb(sh, el, 0.05, jacket); limb(el, hd, 0.042, jacket);
-        part(new THREE.SphereGeometry(0.035, 10, 8), glove, hd);
-      }
-      this.interior.add(drv);
-      this.group.add(this.interior);
-    }
 
     // ---------------- リトラクタブルヘッドライト (目) ----------------
     {
@@ -568,7 +515,8 @@ export class RoadsterBody implements BodyLike {
 
   setCockpitView(v: boolean) {
     for (const m of this.frontParts) m.visible = !v;
-    this.interior.visible = !v;
+    // 室内からは ガラスを ほぼ透明に (外からの 黒い映り込みの濃さのままだと 前が暗い)
+    this.glass.opacity = v ? 0.07 : 0.32;
   }
 
   setLights(head: boolean, brake: number) {

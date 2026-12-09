@@ -118,8 +118,8 @@ export function noiseTex(seed: number, base: number, amp: number, size = 256, pa
   return t;
 }
 
-/** 静的メッシュを材質ごとにまとめて 1 メッシュにする */
-class Batcher {
+/** 静的メッシュを材質ごとにまとめて 1 メッシュにする (UV を残す。織り目などのテクスチャ用) */
+export class Batcher {
   private buckets = new Map<THREE.Material, THREE.BufferGeometry[]>();
   add(geo: THREE.BufferGeometry, material: THREE.Material, m?: THREE.Matrix4) {
     const g = geo.index ? geo.toNonIndexed() : geo.clone();
@@ -188,9 +188,9 @@ export function placeSegment(o: THREE.Object3D, A: THREE.Vector3, B: THREE.Vecto
 }
 
 // ---------- 計器 ----------
-interface DialSpec { cx: number; cy: number; r: number; start: number; sweep: number; max: number }
+export interface DialSpec { cx: number; cy: number; r: number; start: number; sweep: number; max: number }
 
-function drawDial(ctx: CanvasRenderingContext2D, d: DialSpec, o: { major: number; minor: number; label: (v: number) => string; red?: number; title?: string; sub?: string; font: number }) {
+export function drawDial(ctx: CanvasRenderingContext2D, d: DialSpec, o: { major: number; minor: number; label: (v: number) => string; red?: number; title?: string; sub?: string; font: number }) {
   const { cx, cy, r } = d;
   ctx.save(); ctx.translate(cx, cy);
   const g = ctx.createRadialGradient(0, 0, r * 0.2, 0, 0, r);
@@ -220,7 +220,7 @@ function drawDial(ctx: CanvasRenderingContext2D, d: DialSpec, o: { major: number
   ctx.restore();
 }
 
-class Needle {
+export class Needle {
   private mesh: THREE.Mesh;
   constructor(parent: THREE.Object3D, private spec: DialSpec, W: number, H: number, PW: number, PH: number, color = 0xff6a1a) {
     const len = (spec.r / W) * PW * 0.9;
