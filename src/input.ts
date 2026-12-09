@@ -10,6 +10,8 @@ export class Input {
   pauseRequested = false;
   viewRequested = false;
   modeRequested = false;
+  /** 目 (リトラクタブルヘッドライト) の開閉 (L キー / 目ボタン) */
+  eyesRequested = false;
 
   private keys = new Set<string>();
   private padL = false; private padR = false;
@@ -35,6 +37,7 @@ export class Input {
       if (e.code === 'KeyR') this.resetRequested = true;
       if ((e.code === 'KeyC' || e.code === 'KeyV') && !e.repeat) this.viewRequested = true;
       if (e.code === 'KeyM' && !e.repeat) this.modeRequested = true;
+      if (e.code === 'KeyL' && !e.repeat) this.eyesRequested = true;
       if (e.code === 'Escape' || e.code === 'KeyP') this.pauseRequested = true;
     });
     addEventListener('keyup', (e) => this.keys.delete(e.code));
@@ -102,6 +105,7 @@ export class Input {
     document.getElementById('reset')!.addEventListener('click', () => (this.resetRequested = true));
     document.getElementById('pause')!.addEventListener('click', () => (this.pauseRequested = true));
     document.getElementById('view')!.addEventListener('click', () => (this.viewRequested = true));
+    document.getElementById('eyes')?.addEventListener('click', () => (this.eyesRequested = true));
   }
 
   /**

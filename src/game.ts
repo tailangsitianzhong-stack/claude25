@@ -18,6 +18,7 @@ import { CarBody } from './carbody';
 import { AventadorBody } from './carbody-avent';
 import { LfaBody } from './carbody-lfa';
 import { ChallengerBody } from './carbody-challenger';
+import { RoadsterBody } from './carbody-roadster';
 import type { BodyLike } from './body-kit';
 import { Input } from './input';
 import { EngineAudio } from './audio';
@@ -122,7 +123,7 @@ chassis.add(mirrorCam);
 // 車まわり (外装・内装・諸元・物理) は applyCar() で 読み込み直しなしに 差し替えられる
 let carSpec = carById(settings.car);
 const makeCockpit = (id: string): CockpitLike => id === 'aventador' ? new AventadorCockpit(mirrorRT.texture) : id === 'lfa' ? new LfaCockpit(mirrorRT.texture) : id === 'challenger' ? new ChallengerCockpit(mirrorRT.texture) : new Cockpit(mirrorRT.texture);
-const makeBody = (id: string): BodyLike => id === 'aventador' ? new AventadorBody() : id === 'lfa' ? new LfaBody() : id === 'challenger' ? new ChallengerBody() : new CarBody();
+const makeBody = (id: string): BodyLike => id === 'aventador' ? new AventadorBody() : id === 'lfa' ? new LfaBody() : id === 'challenger' ? new ChallengerBody() : id === 'roadster' ? new RoadsterBody() : new CarBody();
 let cockpit: CockpitLike = makeCockpit(carSpec.id);
 chassis.add(cockpit.group);
 let body: BodyLike = makeBody(carSpec.id);
@@ -189,6 +190,12 @@ function updatePixelRatio() {
   renderer.setPixelRatio(Math.min(devicePixelRatio, tier.pixelRatio));
   renderer.setSize(innerWidth, innerHeight, false);
 }
+/** 目 (リトラクタブルヘッドライト) のボタン: その車にあるときだけ出す。夜は 開いた状態で始める */
+function syncEyes(openForNight = false) {
+  const el = document.getElementById('eyes');
+  if (el) { el.style.display = body.popup ? '' : 'none'; el.classList.toggle('on', !!body.popup?.open); }
+  if (openForNight && body.popup && settings.tod === 'night' && !body.popup.open) { body.popup.set(true, true); syncEyes(); }
+}
 function applyTod() {
   world.applyTimeOfDay(settings.tod);
   cockpit.setLight({ day: 0.22, sunset: 0.15, night: 0.06 }[settings.tod]);
@@ -196,6 +203,7 @@ function applyTod() {
   body.setEnvMap(world.envMap);
   trafficScene?.setNight(settings.tod === 'night');
   trafficScene?.setEnvMap(world.envMap);
+  syncEyes(true);
 }
 function resize() {
   updatePixelRatio();
@@ -326,6 +334,7 @@ function resetGame() {
   needsReset = false;
   drift.reset();
   if (mode() === 'attack') { state = 'countdown'; countdown = 3.99; } else state = 'run';
+  syncEyes(true);
 }
 function showMsg(text: string, ms = 1200, warn = false, small = false) {
   const el = $('msg'); el.textContent = text; el.className = warn ? 'warn' : small ? 'small' : ''; msgTimer = ms / 1000;
@@ -400,6 +409,7 @@ function applyCar(id: string): boolean {
   cockpit.head.visible = view === 'chase';
   body.setCockpitView(view === 'cockpit');
   cockpit.group.visible = hasCockpit;
+  syncEyes();
   sizeMirror();
   resize();
   return true;
@@ -653,6 +663,7 @@ function frame(now: number) {
 
   if (input.pauseRequested) { input.pauseRequested = false; openMenu(); }
   if (input.modeRequested) { input.modeRequested = false; cycleDriveMode(); }
+  if (input.eyesRequested) { input.eyesRequested = false; if (body.popup) { body.popup.toggle(); syncEyes(); } }
   if (input.viewRequested) { input.viewRequested = false; if (hasCockpit) setView(view === 'cockpit' ? 'chase' : 'cockpit'); }
   if (input.resetRequested) {
     input.resetRequested = false;
@@ -789,6 +800,8 @@ function frame(now: number) {
   world.headlight.position.set(car.x + fx * 2.32, carY + 0.66, car.z + fz * 2.32);   // ノーズの少し前 (車体の内側を照らさない)
   world.headlight.target.position.set(car.x + fx * 30, carY + Math.tan(groundPitch) * 30, car.z + fz * 30);
   world.headlight.target.updateMatrixWorld();
+  // 目を閉じている (リトラクタブルが寝ている) あいだは 前を照らさない
+  world.headlight.intensity = world.headlightBase * (body.popup ? THREE.MathUtils.smoothstep(body.popup.amount, 0.75, 1) : 1);
 
   // ---- 描画 ----
   updateTraffic(dt, now);

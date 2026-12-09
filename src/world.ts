@@ -42,6 +42,8 @@ export class World {
   readonly hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 1);
   readonly sky: THREE.Mesh;
   readonly headlight = new THREE.SpotLight(0xfff0d0, 0, 140, 0.62, 0.55, 1);
+  /** 時間帯で決まる前照灯の明るさ (車側の事情で 毎フレーム 絞る前の値) */
+  headlightBase = 0;
   private skyMat: THREE.ShaderMaterial;
   private scenery: Scenery | null = null;
   private tod: TimeOfDay = 'day';
@@ -134,7 +136,7 @@ export class World {
     this.hemi.color.set(p.hemiSky); this.hemi.groundColor.set(p.hemiGround); this.hemi.intensity = p.hemiIntensity;
     this.renderer.toneMappingExposure = p.exposure;
     this.scenery?.applyTod(p.windows, p.lamps);
-    this.headlight.intensity = p.headlights ? 1100 : 0;
+    this.headlightBase = this.headlight.intensity = p.headlights ? 1100 : 0;
     this.envGround.color.set(p.hemiGround).multiplyScalar(p.hemiIntensity * 0.5);
     const old = this.envMap;
     this.envMap = this.pmrem.fromScene(this.envScene, 0, 0.1, 600).texture;

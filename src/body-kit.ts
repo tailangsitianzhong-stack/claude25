@@ -10,11 +10,21 @@ export type V2 = [number, number];
 export const v3 = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 
 /** 車体の外装クラスの共通の形 */
+/** リトラクタブルヘッドライト: 開閉の指示と いまの開き具合 (0 = 閉 .. 1 = 開) */
+export interface PopupLights {
+  readonly open: boolean;
+  readonly amount: number;
+  toggle(): void;
+  set(open: boolean, instant?: boolean): void;
+}
+
 export interface BodyLike {
   readonly group: THREE.Group;
   readonly wheels: THREE.Group;
   /** ボンネット後端 (= フロントガラス下端) の z。室内から ボンネットが見えるかの検査が使う */
   readonly cowlZ?: number;
+  /** 開閉する前照灯 (リトラクタブルヘッドライト)。ない車は省略 */
+  readonly popup?: PopupLights;
   setEnvMap(tex: THREE.Texture | null): void;
   setCockpitView(v: boolean): void;
   setLights(head: boolean, brake: number): void;
