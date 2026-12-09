@@ -15,7 +15,7 @@ from mathutils.bvhtree import BVHTree
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import shape, opt
+import shape, opt, interior
 
 argv = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else sys.argv[1:]
 OUT = argv[0] if argv else '/tmp/r33.glb'
@@ -73,7 +73,7 @@ M = dict(
     plastic=mat('plastic', srgb(0x17181a), 0, 0.6),
     grille=mat('grille', srgb(0x0a0b0c), 0.2, 0.55),
     gap=mat('gap', srgb(0x020203), 0, 0.9),
-    glass=mat('glass', srgb(0x0d1418), 0.2, 0.04, alpha=0.55),
+    glass=mat('glass', srgb(0x0d1418), 0.2, 0.04, alpha=0.40),     # 内装が 透けて 見える 濃さ
     frit=mat('frit', srgb(0x050505), 0, 0.25),
     chrome=mat('chrome', srgb(0xc9ced4), 1.0, 0.12),
     darkchrome=mat('darkchrome', srgb(0x55595f), 0.9, 0.25),
@@ -88,6 +88,15 @@ M = dict(
     rim=mat('rim', srgb(0xc9cdd2), 0.55, 0.33),          # 銀の 塗装 (鏡の 金属だと 真横で 地面だけ 映って 黒く見える)
     disc=mat('disc', srgb(0x6a6d72), 0.9, 0.45),
     caliper=mat('caliper', srgb(0x2a2c30), 0.3, 0.5),
+    # 内装 (色は ゲームの 運転席 cockpit.ts に 近づける)
+    carpet=mat('carpet', srgb(0x161718), 0, 0.95),
+    dash=mat('dash', srgb(0x2a2b2e), 0, 0.82),
+    door_card=mat('door_card', srgb(0x2e2f33), 0, 0.85),
+    headliner=mat('headliner', srgb(0x86878a), 0, 0.95),
+    fabric=mat('fabric', srgb(0x303237), 0, 0.92),
+    bolster=mat('bolster', srgb(0x1d1e21), 0, 0.8),
+    gauge=mat('gauge', srgb(0x060607), 0, 0.3),
+    hole=mat('hole', (1, 0, 1), 0, 1),              # 消す 面の しるし (書き出しには 残らない)
 )
 MI = {k: i for i, k in enumerate(M)}
 
@@ -136,6 +145,7 @@ def band(j):
 
 
 bm = bmesh.new()
+LOFT = {}                            # (断面の番号 i, 周の番号 j) → (頂点, 材質): 内装の 内張りが 使う
 vs = [bm.verts.new(v) for v in V]
 bm.verts.ensure_lookup_table()
 for (a, b, c, d) in Fq:
@@ -156,6 +166,7 @@ for (a, b, c, d) in Fq:
             if B_PIL[0] <= yc <= B_PIL[1]: f.material_index = MI['trim']
             elif jj == first or jj == last: f.material_index = MI['trim']     # 窓の 上下の 黒いモール
             else: f.material_index = MI['glass']
+        LOFT[(i, j)] = (ids, f.material_index)
 bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-6)
 bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
 body = new_obj('body', bm)
@@ -349,8 +360,8 @@ rw_pts = [(0.50, y_rt, 1.3), (0.0, y_rt - 0.01, 1.32), (-0.50, y_rt, 1.3), (-0.6
           (0.60, y_rb, 1.0)]
 rw_c0 = (0, (y_rt + y_rb) / 2, 1.15)
 RW = plane_outline(rw_pts, rw_n, rw_c0)
-add_cutter(WS, ws_n, ws_c0, 0.03, 'black', N=96)
-add_cutter(RW, rw_n, rw_c0, 0.03, 'black', N=96)
+add_cutter(WS, ws_n, ws_c0, 0.03, 'hole', N=96)     # 前後の 窓は 穴 (くり抜いた 後で 壁と 底を 消す → 内装が 見える)
+add_cutter(RW, rw_n, rw_c0, 0.03, 'hole', N=96)
 
 # 正面・背面の 部品の 位置: 写真の 画素 (features.json) を カメラ (cams.json) から 外板へ 逆投影
 CAMS = json.load(open(os.path.join(HERE, 'cams.json')))
@@ -432,8 +443,11 @@ mod.solver = 'EXACT'; mod.material_mode = 'TRANSFER'; mod.use_self = True
 with bpy.context.temp_override(object=body, active_object=body, selected_objects=[body]):
     bpy.ops.object.modifier_apply(modifier=mod.name)
 bpy.data.objects.remove(cut_ob)
+bm_ = bmesh.new(); bm_.from_mesh(body.data)
+bmesh.ops.delete(bm_, geom=[f for f in bm_.faces if f.material_index == MI['hole']], context='FACES')
+bm_.to_mesh(body.data); bm_.free()
 print('AFTER CUT faces', len(body.data.polygons))
-BVH, _ = bvh_of(body)       # くり抜いた後 (凹みの 底に 置く部品)
+BVH, BVH_BM = bvh_of(body)       # くり抜いた後 (凹みの 底に 置く部品・内装の 内張り)
 
 
 # ------------------------------------------------------------------ 面に貼る 部品 (レンズ・灯火・ナンバー・ガラス)
@@ -734,11 +748,35 @@ def bake_ao(ob, size, dist, samples, suffix, ground=True, alone=False):
     print('AO', ob.name, size, 'mean', round(float(a[0::4].mean()), 3), 'min', round(float(a[0::4].min()), 3))
 
 
+# ------------------------------------------------------------------ 内装 (窓ごしに 見える 部分。寸法は ゲームの 運転席と 同じ)
+def inner_shell(inset=0.025):
+    """内張り: 車体の ロフトの 四角形を 内側へ inset ずらした 面。窓 (ガラスの 帯)・前後の 窓の 穴・床下は 空ける。
+    ロフトの 線に 沿うので 窓の 縁と ぴったり そろう"""
+    bm_i = bmesh.new(); vmap = {}
+
+    def vin(k):
+        if k not in vmap:
+            p = Vector(V[k]); loc, nor, _, _ = BVH0.find_nearest(p)
+            vmap[k] = bm_i.verts.new(p - nor * inset)
+        return vmap[k]
+    for (i, j), (ids, mi) in LOFT.items():
+        if not (interior.Y_REAR <= Ys[i] <= interior.Y_FRONT) or mi in (MI['glass'], MI['under']): continue
+        if any(BVH.find_nearest(Vector(V[k]))[3] > 0.002 for k in ids): continue      # 前後の 窓の 穴
+        zc = float(np.mean([V[k][2] for k in ids]))
+        if zc < interior.FLOOR_Z + 0.03: continue
+        f = bm_i.faces.new([vin(k) for k in ids][::-1])           # 内向き
+        f.material_index = MI['headliner' if (band(j) == 5 or zc > 1.06) else 'door_card']
+    return bm_i
+
+
+INTERIOR = new_obj('interior', interior.build(interior.Ctx(MI, BVH, BVH_BM), inner_shell()))
+
+
 def facing_check():
     """面の 向きの 点検: 車体の 近く (5 cm 以内) の 面が 車体の 面と 逆を 向いている 割合 (部品ごと)"""
     bad = []
     for ob in bpy.context.scene.objects:
-        if ob.type != 'MESH' or ob.name.startswith(('body', 'wheel', 'caliper')): continue
+        if ob.type != 'MESH' or ob.name.startswith(('body', 'wheel', 'caliper', 'interior')): continue
         mw = ob.matrix_world; n_in = n_all = 0
         for p_ in ob.data.polygons:
             c = mw @ p_.center
@@ -754,6 +792,7 @@ facing_check()
 AO = int(os.environ.get('AO', '1024'))
 if AO:
     bake_ao(body, AO, 0.6, int(os.environ.get('AO_SAMPLES', '48')), '_body')
+    bake_ao(INTERIOR, AO // 2, 0.3, int(os.environ.get('AO_SAMPLES', '48')), '_int', ground=False)
     bake_ao(WHEEL0, AO // 2, 0.15, int(os.environ.get('AO_SAMPLES', '48')), '_wheel', ground=False, alone=True)
 
 stats = {ob.name: len(ob.data.polygons) for ob in bpy.context.scene.objects if ob.type == 'MESH'}

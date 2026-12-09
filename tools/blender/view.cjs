@@ -4,7 +4,7 @@
  *   node tools/blender/view.cjs <model.glb> <出力の頭> <views.json> [which=glb|old] [tod=day|night] [zebra]
  *   zebra: 全部を 鏡にして 横縞を 映す (面の うねりを 見る)
  * views.json: { 名前: [位置 x,y,z, 注視点 x,y,z, 焦点距離 px (幅 549 の 写真の カメラ) , 回転] } (fit.py の cams.json と 同じ形)
- *   または { 名前: { pos, tgt, hfov(度), roll } }。座標は Blender (X 右・Y 前・Z 上)。
+ *   または { 名前: { pos, tgt, hfov(度), roll, hide: [名前の頭…] } }。座標は Blender (X 右・Y 前・Z 上)。
  * 出力: <出力の頭>_<名前>.png (1098×728)
  */
 const fs = require('fs');

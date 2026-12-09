@@ -64,7 +64,7 @@ function setEnv(tod: TimeOfDay) {
   old?.setLights(night, night ? 0.3 : 0);
 }
 
-interface View { which: 'glb' | 'old'; pos: number[]; tgt: number[]; hfov: number; roll?: number; w: number; h: number; tod?: TimeOfDay; zebra?: boolean }
+interface View { which: 'glb' | 'old'; pos: number[]; tgt: number[]; hfov: number; roll?: number; w: number; h: number; tod?: TimeOfDay; zebra?: boolean; hide?: string[] }
 
 /** 縞の 映り込み (面の なめらかさを 見る)。全部の 材質を 白い 鏡に して 横縞の 空を 映す */
 let zebraEnv: THREE.Texture | null = null;
@@ -98,6 +98,8 @@ function zebra(on: boolean, root: THREE.Object3D[]) {
   for (const o of shown) scene.add(o);
   setEnv(v.tod ?? 'day');
   zebra(!!v.zebra, shown);
+  // hide: 名前が これで 始まる 部品を 隠す (例: 車体を 外して 内装を 見る)
+  if (glb) glb.traverse((o) => { if (o !== glb && o.parent === glb) o.visible = !(v.hide ?? []).some((h) => o.name.startsWith(h)); });
   renderer.setPixelRatio(1);
   renderer.setSize(v.w, v.h, false);
   canvas.style.width = v.w + 'px'; canvas.style.height = v.h + 'px';
