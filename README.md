@@ -493,3 +493,10 @@ npm run check:stage     # 潮見ステージの検査(幅員・半径・勾配�
 - `check:physics` `check:swap` ともすべて OK (全組み合わせの入れ替え・メニューからの音の準備・目・N-BOX の D 表示と夜の画面)。
 - 資源 (geometries/textures) は 4 周目以降 622/68 で頭打ち (リークなし)。`swap-check` の判定は 事前生成が 1〜2 周目に かかる分を 避け、3 周目と 4 周目を比べるようにした。
 - 低画質・夜・町の 1 画面あたり: 描画 219〜250 回・三角形 32 万〜39 万 (6 台とも同程度、N-BOX は最も軽い側)。夜の外観は 6 台とも崩れなし。
+
+## 実車に近づける計画 (Blender 経由) — P0: 環境の確認 (完了)
+
+- Blender は `sh tools/blender/setup.sh` で入る (`bpy` 5.3.1・Python 3.13)。`tools/blender/smoke.py` が 最小の確認 (細分割の面 + クリアコート塗装 + 名前つきのホイール → glTF)。
+- 圧縮は `npx @gltf-transform/cli optimize in.glb out.glb --compress meshopt --texture-compress false` (62.8 KB → 16.5 KB)。
+- three.js 側は `GLTFLoader` + `MeshoptDecoder` (three 同梱) で読める。クリアコートは `MeshPhysicalMaterial` になり、ノード名もそのまま残る (ゲーム側が名前でステアリングや目を動かせる)。
+- 次: P1 (試す 1 台 = R33 の図面・写真と主要寸法)。
