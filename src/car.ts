@@ -78,6 +78,8 @@ export class Car {
   x = 0; z = 0; heading = 0;
   /** 空気抵抗の倍率 (リトラクタブルライトを 開くと わずかに増える) */
   aeroMul = 1;
+  /** 前輪駆動で 前輪が 空転している度合い (0..1) */
+  frontSpin = 0;
   vx = 0; vz = 0;
   omega = 0;            // 右回り正 [rad/s]
   gear = 1;             // 1..5, 0=N, -1=R
@@ -336,7 +338,8 @@ export class Car {
     // ただし車体が大きく横を向いているとき (ドリフト中) は前への配分を絞る: 前輪が引っ張って車をまっすぐに戻してしまうため。
     // ドリフトアシストは角度が深すぎるとき (≈25°〜40°) だけ前を戻してスピンを防ぐ
     const aB = Math.abs(beta);
-    const slide = this.driftAssist * clamp((aB - 0.12) / 0.15, 0, 1) * (1 - clamp((aB - 0.45) / 0.25, 0, 1)) * (reverse ? 0 : 1) * (0.1 + 0.9 * clamp(Math.abs(this.steer) / 0.2, 0, 1));
+    const ff = FRONT_BASE >= 1;                              // 前輪駆動: 駆動は すべて前輪。後輪へは 回さない
+    const slide = (ff ? 0 : 1) * this.driftAssist * clamp((aB - 0.12) / 0.15, 0, 1) * (1 - clamp((aB - 0.45) / 0.25, 0, 1)) * (reverse ? 0 : 1) * (0.1 + 0.9 * clamp(Math.abs(this.steer) / 0.2, 0, 1));
     const kapR = this.rearSlip / vref;
     // 舵を離したら「まっすぐに戻したい」とみなす: ドリフト維持の駆動力は抜き、後輪のグリップを戻す。
     // (離しても角度を保ち続けると「ボタンを離したのに勝手に曲がり続ける」ように感じる)
@@ -352,12 +355,16 @@ export class Car {
     let Fdf = 0;
     if (Fdrive !== 0) {
       const want = Math.max(clamp((Math.abs(Fdrive) * 0.85 / Dr0 - 0.55) / 0.45, 0, 1), clamp((Math.abs(kapR) - 0.04) / 0.12, 0, 1));
-      const cut = Math.max(slide, clamp((aB - 0.25) / 0.2, 0, 1) * 0.6 * (1 - clamp((aB - 0.8) / 0.3, 0, 1)));
+      const cut = ff ? 0 : Math.max(slide, clamp((aB - 0.25) / 0.2, 0, 1) * 0.6 * (1 - clamp((aB - 0.8) / 0.3, 0, 1)));
       Fdf = Fdrive * (FRONT_BASE + FRONT_EXTRA * want) * (1 - cut);
       Fdrive -= Fdf;                                         // 以降 Fdrive は後輪の分
       // 前輪: 旋回に使っている横力を除いた余裕の範囲だけ駆動できる
       const capF = Math.max(0.1 * Df0, Math.sqrt(Math.max(0, (0.95 * Df0) ** 2 - Fyf0 * Fyf0)));
-      if (Math.abs(Fdf) > capF) { Fdrive += Fdf - Math.sign(Fdf) * capF; Fdf = Math.sign(Fdf) * capF; }
+      if (Math.abs(Fdf) > capF) {
+        // 4WD は 前に入りきらない分を 後ろへ戻す。前輪駆動は 前輪が空転して 失われる
+        if (ff) this.frontSpin = clamp((Math.abs(Fdf) - capF) / Math.max(capF, 1), 0, 1); else Fdrive += Fdf - Math.sign(Fdf) * capF;
+        Fdf = Math.sign(Fdf) * capF;
+      } else if (ff) this.frontSpin = 0;
       // TCS (アシスト): いまの旋回に必要な横力を残す範囲まで後輪の駆動を絞り、空転し始めたらさらに絞る
       if (assistE > 0 && kickK === 0 && drive > 0.02) {
         const tcCap = Math.max(0.15 * Dr0, Math.sqrt(Math.max(0, (0.95 * Dr0) ** 2 - Fyr0 * Fyr0)));
@@ -376,7 +383,7 @@ export class Car {
       Fdrive = Math.min(Fdrive, Dr0 * this.spec.TRACTION * (1 - 0.06 * straightK));
       Fdrive *= 1 - 0.95 * straightK * clamp((Math.abs(kapR) - 0.08) / 0.1, 0, 1);   // 空転し始めたら 一気に絞って 食い付かせる
     }
-    if (kickK > 0 && !reverse) Fdrive = Math.max(Fdrive, Dr0 * (0.6 + 0.25 * kickK));   // キック直後はつながったクラッチで押し続ける
+    if (kickK > 0 && !reverse && !ff) Fdrive = Math.max(Fdrive, Dr0 * (0.6 + 0.25 * kickK));   // キック直後はつながったクラッチで押し続ける
 
     // ---------- 後輪: 空転/ロックを含む複合スリップ ----------
     // 後輪の周速を状態として持ち、(駆動トルク - タイヤの前後力) で加減速させる。
@@ -402,7 +409,7 @@ export class Car {
     const [FxR0, FyR0] = combined(alphaR, this.rearSlip / vref, TIRE_B_REAR, Dr0);
     const FxR = FxR0 > fxCap ? fxCap * TR : FxR0 > 0 ? FxR0 * TR : FxR0;
     const spinK = clamp((this.rearSlip / vref - 0.1) / 0.3, 0, 1) * (Math.abs(vf) > 1 ? 1 : 0);
-    this.wheelspin += (spinK - this.wheelspin) * Math.min(1, dt * 8);
+    this.wheelspin += (Math.max(spinK, this.frontSpin) - this.wheelspin) * Math.min(1, dt * 8);
 
     // ---------- ブレーキ (ABS) ----------
     // ブレーキのフェード: 温度が 0.7 を超えると効きが落ちる (最大 -35%)

@@ -362,8 +362,37 @@ for (const spec of CARS) {
   check('ロードスター: 定常円の 最大横 G は 細いタイヤ相応 (0.85〜1.05 G)', g1 > 0.85 && g1 < 1.05, `${g1.toFixed(2)} G`);
 }
 
+// ---- N-BOX (背の高い 軽の 前輪駆動・ターボ) の性格 ----
+{
+  const spec = CARS.find((c) => c.id === 'nbox')!;
+  const run = (assist: number, init: (c: Car) => void, inp: (t: number) => Partial<typeof none>, T: number, probe: (c: Car, t: number) => void) => {
+    const c = new Car(spec); c.assist = assist; c.reset(0, 0, 0); init(c);
+    for (let t = 0; t < T; t += DT) { c.update(DT, { ...none, ...inp(t) }, ROAD); probe(c, t); } return c;
+  };
+  let t100 = 0; run(1, () => {}, () => ({ throttle: 1 }), 20, (c, t) => { if (!t100 && kmh(c) >= 100) t100 = t; });
+  check('N-BOX: 0→100 は 軽ターボらしく 遅い (11.5〜15 s)', t100 > 11.5 && t100 < 15, `${t100.toFixed(2)} s`);
+  // 舵なし 全開発進: 前輪駆動でも 向きがずれない・後輪は 空転しない
+  let hd = 0, rs = 0; const cs = run(0, () => {}, () => ({ throttle: 1 }), 6, (c) => { hd = Math.max(hd, Math.abs(c.heading)); rs = Math.max(rs, Math.abs(c.rearSlip)); });
+  check('N-BOX: 舵なし全開発進で 向きがずれない・後輪は転がるだけ', hd < 0.01 && rs < 0.3 && finite(cs), `向き ${(hd * 57.3).toFixed(2)}° / 後輪の滑り ${rs.toFixed(2)} m/s`);
+  const d1 = (() => { const c = new Car(spec); c.assist = 1; c.reset(0, 0, 0); c.vz = -100 / 3.6; let d = 0, t = 0; while (kmh(c) > 3 && t < 10) { const z = c.z; c.update(DT, { ...none, brake: 1 }, ROAD); d += Math.abs(c.z - z); t += DT; } return d; })();
+  check('N-BOX: 制動 100→0 (38〜50 m)', d1 > 38 && d1 < 50, `${d1.toFixed(1)} m`);
+  // 旋回中 (50 km/h・舵 0.5) に 全開: 前輪が 駆動に力を取られて 外へふくらむ (アンダー)。半径が 一定アクセルより 大きい。尻は出ない
+  const turn = (thr: number) => { let b = 0; const c = run(0, (c) => { c.vz = -50 / 3.6; c.gear = 2; }, () => ({ throttle: thr, steer: 0.5 }), 3, (c) => { b = Math.max(b, Math.abs(c.beta)); }); return { r: Math.hypot(c.vx, c.vz) / Math.max(Math.abs(c.omega), 1e-3), b: b * 57.3 }; };
+  const part = turn(0.25), full = turn(1);
+  check('N-BOX: 旋回中に全開で 外へふくらむ (半径が 1.1 倍以上)・尻は出ない (5° 未満)', full.r > part.r * 1.1 && full.b < 5, `半径 一定 ${part.r.toFixed(1)} m → 全開 ${full.r.toFixed(1)} m / スリップ角 ${full.b.toFixed(1)}°`);
+  // 全開で 曲がっている途中で アクセルを離すと 内へ 巻き込む (タックイン): ヨーレートが 増える
+  let w0 = 0, w1 = 0;
+  run(0, (c) => { c.vz = -60 / 3.6; c.gear = 3; }, (t) => ({ throttle: t < 2 ? 1 : 0, steer: 0.45 }), 2.6, (c, t) => { if (t < 2 && t > 1.9) w0 = Math.abs(c.omega); if (t > 2.1 && t < 2.6) w1 = Math.max(w1, Math.abs(c.omega)); });
+  check('N-BOX: アクセルオフで 内へ入る (ヨーレートが 1.1 倍以上)', w1 > w0 * 1.1, `${w0.toFixed(3)} → ${w1.toFixed(3)} rad/s`);
+  // キック・ドリフトアシストでも 前輪駆動は ドリフトに入らない (後ろを押す力がない)
+  let kb = 0; run(0, (c) => { c.vz = -45 / 3.6; c.gear = 2; c.driftAssist = 1; }, (t) => ({ throttle: 1, steer: 0.5, kick: t < 0.3 ? 1 : 0 }), 3, (c, t) => { if (t > 2.5) kb = Math.max(kb, Math.abs(c.beta)); });
+  check('N-BOX: キックでも ドリフトに入らない (終盤 10° 未満)', kb * 57.3 < 10, `${(kb * 57.3).toFixed(1)}°`);
+  let g = 0; run(0, (c) => { c.vz = -60 / 3.6; c.gear = 3; }, () => ({ throttle: 0.3, steer: 0.8 }), 4, (c) => { g = Math.max(g, Math.abs(c.latAcc) / 9.81); });
+  check('N-BOX: 定常円の 最大横 G は 細いタイヤ・高い重心 相応 (0.7〜0.95 G)', g > 0.7 && g < 0.95, `${g.toFixed(2)} G`);
+}
+
 // ---- コースを自動操縦で2周 ----
-for (const [carSpec, assist] of [[CARS[0], 1], [CARS[0], 0.45], [CARS[0], 0], [CARS[1], 1], [CARS[1], 0.45], [CARS[2], 1], [CARS[2], 0.45], [CARS[3], 1], [CARS[3], 0.45], [CARS[4], 1], [CARS[4], 0.45]] as const) {
+for (const [carSpec, assist] of [[CARS[0], 1], [CARS[0], 0.45], [CARS[0], 0], [CARS[1], 1], [CARS[1], 0.45], [CARS[2], 1], [CARS[2], 0.45], [CARS[3], 1], [CARS[3], 0.45], [CARS[4], 1], [CARS[4], 0.45], [CARS[5], 1], [CARS[5], 0.45]] as const) {
   const tr = new Track(); const c = new Car(carSpec); c.assist = assist;
   const p = tr.startPose(3); c.reset(p.x, p.z, p.heading);
   const N = tr.N, curv: number[] = [];
@@ -405,7 +434,8 @@ for (const c of CARS) {
   const car = new Car(c); car.reset(0, 0, 0); car.gear = 1;
   let t = 0, t100 = 0, vmax = 0;
   for (let i = 0; i < 240 * 90; i++) { car.update(1 / 240, { throttle: 1, brake: 0, steer: 0, handbrake: 0 }, { mu: 1.1, rolling: 0 }); t += 1 / 240; if (!t100 && car.speed * 3.6 >= 100) t100 = t; vmax = Math.max(vmax, car.speed * 3.6); }
-  check(`車の諸元 ${c.id}: 全開加速の目安`, t100 > 2 && t100 < 12 && vmax > 150, `0→100 km/h ${t100.toFixed(1)} 秒、最高速 ${vmax.toFixed(0)} km/h`);
+  const kei = c.id === 'nbox';   // 軽自動車 (64 PS) は 遅い: 0→100 は 15 s まで・最高速 130 km/h 以上
+  check(`車の諸元 ${c.id}: 全開加速の目安`, t100 > 2 && t100 < (kei ? 15 : 12) && vmax > (kei ? 130 : 150), `0→100 km/h ${t100.toFixed(1)} 秒、最高速 ${vmax.toFixed(0)} km/h`);
 }
 
 // ---- チャレンジャーの 8 速 AT: 全開加速の変速と、巡航の落ち着き ----

@@ -2,7 +2,7 @@
  * 車ごとの諸元 (CarSpec)。物理 (car.ts) が これを読む。車を足すときは `defineCar` で 1 台ぶん作って CARS に並べる。
  * 名前の大文字は 物理の式と 同じ記号 (式を そのまま読めるように)。エンブレム・ロゴ類は 入れない。
  */
-export type CarId = 'r33' | 'aventador' | 'lfa' | 'challenger' | 'roadster';
+export type CarId = 'r33' | 'aventador' | 'lfa' | 'challenger' | 'roadster' | 'nbox';
 
 /** ドライブモード: 変速の速さ・変速点・走行アシスト (トラクション/スタビリティ制御) の強さ */
 export interface DriveMode {
@@ -243,5 +243,25 @@ export const ROADSTER = defineCar({
   sound: { cyl: 4, anchors: [850, 1300, 2000, 3000, 4200, 5400, 6900], pipeHz: 150, rough: 0.6, drive: 0.8, turbo: false },
 });
 
-export const CARS: CarSpec[] = [R33, AVENTADOR, LFA, CHALLENGER, ROADSTER];
+export const NBOX = defineCar({
+  id: 'nbox', name: 'ホンダ N-BOX (緑)', blurb: '660cc 3 気筒ターボ・前輪駆動・CVT (7 段で近似)。背が高く 室内が広い軽自動車。右ハンドル。',
+  MASS: 930, CG_FRONT: 1.0, CG_REAR: 1.52, CG_HEIGHT: 0.62, IZ: 1000,
+  WHEEL_R: 0.279, FINAL: 5.4, GEARS: [2.6, 1.85, 1.38, 1.07, 0.84, 0.66, 0.52], REVERSE_RATIO: 2.6, EFF: 0.82,
+  IDLE: 800, REDLINE: 7000, SHIFT_UP: 6000, AERO: 0.56, C_RR: 0.013,
+  TIRE_B_FRONT: 12, TIRE_B_REAR: 13, I_ENGINE: 0.08, I_WHEELS: 1.3,
+  HALF_WIDTH: 0.74, HALF_LENGTH: 1.70,
+  VIEW: { chaseDist: 5.2, chaseHeight: 1.9, lookHeight: 0.9, lookAhead: 1.0, chaseFov: 74, cockpitFov: 88 },
+  T_RPM: [800, 1500, 2000, 2600, 3500, 4500, 5500, 6000, 6500, 7000, 7300],
+  T_NM: [55, 80, 98, 104, 104, 96, 82, 75, 64, 48, 30],
+  TURBO: true, NA_FRAC: 0.62,
+  GRIP: 0.85, DOWNFORCE: 0, DF_FRONT: 0.5, FRONT_BASE: 1, FRONT_EXTRA: 0,
+  TRACK: 1.30, LSD: 1, ROLL_FRONT: 0.66,
+  MODES: [
+    { id: 'normal', name: 'ノーマル', shiftUp: 0.22, shiftDown: 0.15, upBase: 3000, upSpan: 3000, assistScale: 1 },
+    { id: 'sport', name: 'S モード', shiftUp: 0.12, shiftDown: 0.09, upBase: 4000, upSpan: 2400, assistScale: 0.8 },
+  ],
+  sound: { cyl: 3, anchors: [800, 1300, 2000, 3000, 4200, 5400, 6900], pipeHz: 190, rough: 0.8, drive: 0.75, turbo: true },
+});
+
+export const CARS: CarSpec[] = [R33, AVENTADOR, LFA, CHALLENGER, ROADSTER, NBOX];
 export const carById = (id: string): CarSpec => CARS.find((c) => c.id === id) ?? R33;
