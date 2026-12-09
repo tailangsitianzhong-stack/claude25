@@ -142,6 +142,14 @@ const { chromium } = require('playwright');
   }
   await p.evaluate((i) => window.__game.applyCar(i), IDS[0]); await frames(2);
   ok('目のボタンは 目のない車では 隠れる', (await p.evaluate(() => getComputedStyle(document.getElementById('eyes')).display)) === 'none');
+  // N-BOX (CVT): 表示は 段の数字でなく D、夜は 中央の画面が 夜の配色
+  if (IDS.includes('nbox')) {
+    await swap('nbox'); await frames(3);
+    const hud = await p.evaluate(() => document.getElementById('speed').textContent);
+    const nt = await p.evaluate(() => { const c = window.__game.cockpit; c.setLight(0.06); const a = c.night; c.setLight(0.22); return [a, c.night]; });
+    ok('N-BOX: 速度表示の段は D (CVT)・夜は 画面が夜の配色', /^D /.test(hud) && nt[0] === true && nt[1] === false, `表示 "${hud}" / 夜 ${nt[0]} → 昼 ${nt[1]}`);
+    await p.evaluate((i) => window.__game.applyCar(i), IDS[0]); await frames(2);
+  }
   ok('同じ車への差し替えは何もしない', (await p.evaluate(() => window.__game.applyCar(window.__game.car.spec.id))) === false);
   ok('エラーなし', errs.length === 0, errs.slice(0, 3).join(' | '));
   await b.close();

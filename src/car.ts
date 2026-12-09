@@ -104,6 +104,8 @@ export class Car {
   wheelspin = 0;
 
   private shiftTimer = 0;
+  /** CVT の いまの変速比 (最終減速を除く)。0 = 未設定 (次の更新で 車速から決める) */
+  cvtRatio = 0;
   private kickTimer = 0;
   private kickCooldown = 0;
   private kickPrev = 0;
@@ -139,6 +141,7 @@ export class Car {
     this.pitchA = this.pitchV = this.rollA = this.rollV = this.rearSlip = this.slideHold = this.relT = 0;
     this.shiftTimer = this.revTimer = this.sinceShift = this.driveSlow = this.kickTimer = this.kickCooldown = 0;
     this.boost = this.load = 0; this.limiter = this.shifting = false;
+    this.cvtRatio = 0;
   }
 
   /** 前へ速さ v [m/s] で走っている状態にする (マップ移動の到着)。ギアは回転数が 2,500〜6,000 rpm に入る段 */
@@ -151,6 +154,7 @@ export class Car {
     let g = 1;
     while (g < GEARS.length && rpmAt(g) > 6000) g++;
     this.gear = g; this.rpm = Math.max(IDLE, Math.min(REDLINE - 300, rpmAt(g)));
+    this.cvtRatio = this.spec.CVT ? GEARS[g - 1] : 0;
   }
 
   /** カウントダウン中: ニュートラルで空ぶかしだけできる */
@@ -237,7 +241,22 @@ export class Car {
     const ratioOf = (g: number) => (g === -1 ? REVERSE_RATIO : GEARS[g - 1]) * FINAL;
     const wheelRpm = (g: number) => (Math.abs(vf) / WHEEL_R) * ratioOf(g) * (60 / (2 * Math.PI));
     this.sinceShift += dt;
-    if (!reverse && this.shiftTimer === 0) {
+    // CVT: 踏み込み量で 目標回転を決め、変速比を 連続に動かして 回転を そこに保つ (加速中は 回転が ほぼ一定のまま 速度だけ伸びる)
+    const cvt = this.spec.CVT && mode.cvt && !reverse ? mode.cvt : null;
+    let cvtTarget = 0;
+    if (cvt) {
+      const per = (Math.abs(vf) / WHEEL_R) * FINAL * (60 / (2 * Math.PI));     // 変速比 1 あたりの回転
+      const lo = GEARS[GEARS.length - 1], hi = GEARS[0];
+      cvtTarget = drive > 0.02 ? cvt[0] + (cvt[1] - cvt[0]) * drive ** 1.3 : IDLE + 400;
+      const want = clamp(cvtTarget / Math.max(per, 1e-3), lo, hi);
+      if (this.cvtRatio <= 0) this.cvtRatio = want;
+      // 車速の伸びには すぐ追従する (回転が 目標の上へ 行きすぎない)。アクセルを戻したときだけ ゆっくり (回転が すとんと落ちない)
+      const easing = this.driveSlow > drive + 0.15;
+      this.cvtRatio += (want - this.cvtRatio) * Math.min(1, dt / (easing ? 0.7 : 0.12));
+      let g = 1;
+      for (let i = 1; i < GEARS.length; i++) if (Math.abs(GEARS[i] - this.cvtRatio) < Math.abs(GEARS[g - 1] - this.cvtRatio)) g = i + 1;
+      this.gear = g;                                                            // 表示・音のための いちばん近い段
+    } else if (!reverse && this.shiftTimer === 0) {
       const r = wheelRpm(this.gear);
       // AT: 踏んでいるほど高回転まで引っ張る / 緩めると早めにシフトアップ
       const upAt = drive > 0.9 ? SHIFT_UP : mode.upBase + drive * mode.upSpan;
@@ -251,7 +270,7 @@ export class Car {
       // ドリフトアシスト: 滑りながら踏んでいるのに回転が低い → 1段落としてパワーバンドに入れる
       else if (this.driftAssist > 0 && Math.abs(beta) > 0.15 && drive > 0.5 && this.gear > 1 && r < 4600 && this.sinceShift > 0.4 && wheelRpm(this.gear - 1) < 6900) { this.gear--; this.shiftTimer = 0.12; this.sinceShift = 0; }
     }
-    const ratio = ratioOf(this.gear);
+    const ratio = cvt ? this.cvtRatio * FINAL : ratioOf(this.gear);
 
     // ---------- 荷重 ----------
     // 前後・左右とも、サスペンションの遅れ (ばね+ダンパー) を通した加速度で荷重移動させる。
@@ -292,9 +311,10 @@ export class Car {
     // ---------- エンジン ----------
     // 後輪は空転できる: rearSlip = 後輪の周速 - 車速 [m/s]。エンジン回転は後輪の周速から決まる
     const vref = Math.max(spd0, 3);
-    const wr = wheelRpm(this.gear);                                         // 車速ぶん (シフト判断用)
+    const wr = (Math.abs(vf) / WHEEL_R) * ratio * (60 / (2 * Math.PI));     // 車速ぶん (シフト判断用)
     const wrW = (Math.abs(vf + this.rearSlip) / WHEEL_R) * ratio * (60 / (2 * Math.PI));   // 後輪の実回転ぶん
-    const clutchRpm = drive > 0.05 ? 1500 + drive * 2300 : IDLE;           // 低速は半クラッチ
+    // 低速は半クラッチ。CVT は トルクコンバーターで 発進から 目標回転の近くまで 回る
+    const clutchRpm = drive > 0.05 ? (cvt ? Math.max(1500 + drive * 2300, cvtTarget - 700) : 1500 + drive * 2300) : IDLE;
     let engineRpm = Math.max(wrW, clutchRpm);
     const coupled = this.shiftTimer === 0 && hb < 0.5 && wrW >= clutchRpm - 50;   // クラッチがつながっている
     // クラッチキック: クラッチを切って回転を上げ、つなぎ直す → エンジン+フライホイールの勢いで後輪が一気に空転する

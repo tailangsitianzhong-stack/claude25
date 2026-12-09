@@ -778,7 +778,7 @@ function frame(now: number) {
   hudT += dt;
   if (hudT > 0.1) {
     hudT = 0;
-    $('speed').textContent = `${car.gear === -1 ? 'R' : car.gear === 0 ? 'N' : car.gear}  ${Math.round(Math.abs(car.speed) * 3.6)} km/h`;
+    $('speed').textContent = `${car.gear === -1 ? 'R' : car.gear === 0 ? 'N' : car.spec.CVT ? 'D' : car.gear}  ${Math.round(Math.abs(car.speed) * 3.6)} km/h`;
     $('temps').innerHTML = `<span class="${car.tireTemp < 0.6 ? 'cold' : car.tireTemp > 1.3 ? 'hot' : ''}">TIRE ${tempBar(car.tireTemp / 1.6)}</span> <span class="${car.brakeTemp > 0.7 ? 'hot' : ''}">BRAKE ${tempBar(car.brakeTemp / 1.6)}</span>${car.brakeLock > 0.3 ? ' <span class="hot">LOCK</span>' : ''} ${wheelsHtml(car.wheelLoad)}`;
     if (touge) {
       const st = touge.state === 'done' ? 'GOAL' : touge.state === 'dnf' ? 'DNF' : `${Math.max(0, Math.min(100, (touge.progress / touge.course.length) * 100)).toFixed(0)}%`;

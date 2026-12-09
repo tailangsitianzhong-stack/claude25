@@ -67,6 +67,7 @@ export class NboxCockpit implements CockpitLike {
   private screenTex: THREE.CanvasTexture;
   private mapImg = makeCanvas(512, 320);
   private lastInfo = '';
+  private night = false;
   private pedals = { gas: new THREE.Group(), brake: new THREE.Group() };
   private selector = new THREE.Group();
   private arm: Record<'L' | 'R', Limb>;
@@ -387,7 +388,12 @@ export class NboxCockpit implements CockpitLike {
     this.drawMeter({ kmh: 0, rpm: 800, gear: 1, mode: 'normal', fuel: this.fuel, water: this.water, redline: 7000 }, true);
   }
 
-  setLight(k: number) { for (const m of this.mats) { m.emissive.copy(m.color); m.emissiveIntensity = k; } }
+  setLight(k: number) {
+    for (const m of this.mats) { m.emissive.copy(m.color); m.emissiveIntensity = k; }
+    // 夜は 画面を 夜の配色 (暗い地図) に切り替える (昼の白い地図のままだと 眩しい)
+    const night = k < 0.1;
+    if (night !== this.night) { this.night = night; this.drawMap(); this.drawInfo(this.lastInfo.split('|'), true); }
+  }
   setEnvMap(tex: THREE.Texture | null) {
     for (const m of this.envMats) { m.envMap = tex; m.envMapIntensity = m.transparent ? 1.5 : 0.9; m.needsUpdate = true; }
   }
@@ -395,13 +401,13 @@ export class NboxCockpit implements CockpitLike {
   // ---------------- 画面 ----------------
   /** 中央の画面の 地図 (一度だけ描く。情報の帯は drawInfo が重ねる) */
   private drawMap() {
-    const { ctx } = this.mapImg, W = 512, H = 320;
-    ctx.fillStyle = '#e8e4da'; ctx.fillRect(0, 0, W, H);
-    ctx.fillStyle = '#cfe3c4'; ctx.fillRect(300, 20, 150, 110); ctx.fillRect(40, 180, 120, 60);
-    ctx.fillStyle = '#b9d6ee'; ctx.beginPath(); ctx.moveTo(0, 250); ctx.quadraticCurveTo(200, 210, 512, 280); ctx.lineTo(512, 320); ctx.lineTo(0, 320); ctx.fill();
+    const { ctx } = this.mapImg, W = 512, H = 320, n = this.night;
+    ctx.fillStyle = n ? '#1a2030' : '#e8e4da'; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = n ? '#1f2c2a' : '#cfe3c4'; ctx.fillRect(300, 20, 150, 110); ctx.fillRect(40, 180, 120, 60);
+    ctx.fillStyle = n ? '#162238' : '#b9d6ee'; ctx.beginPath(); ctx.moveTo(0, 250); ctx.quadraticCurveTo(200, 210, 512, 280); ctx.lineTo(512, 320); ctx.lineTo(0, 320); ctx.fill();
     const road = (pts: number[][], w: number, c: string) => { ctx.strokeStyle = c; ctx.lineWidth = w; ctx.lineCap = 'round'; ctx.beginPath(); pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.stroke(); };
     for (const [pts, w] of [[[[0, 120], [512, 140]], 10], [[[180, 0], [220, 320]], 10], [[[60, 0], [90, 240]], 6], [[[300, 160], [480, 0]], 6], [[[0, 60], [180, 70], [512, 40]], 5]] as [number[][], number][]) {
-      road(pts, w + 4, '#b8b2a4'); road(pts, w, '#ffffff');
+      road(pts, w + 4, n ? '#0e131c' : '#b8b2a4'); road(pts, w, n ? '#55607a' : '#ffffff');
     }
     road([[200, 330], [204, 230], [214, 132], [330, 136]], 7, '#3d7cf0');                               // 案内の道
     ctx.fillStyle = '#e0412c'; ctx.beginPath(); ctx.moveTo(204, 236); ctx.lineTo(194, 262); ctx.lineTo(204, 254); ctx.lineTo(214, 262); ctx.fill();

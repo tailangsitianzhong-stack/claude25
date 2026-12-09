@@ -394,6 +394,16 @@ for (const spec of CARS) {
   check('N-BOX: 0.7 G で 内側の前輪が ほぼ浮く (静止時の 15% 未満・ロードスターの半分未満)', inN < 0.15 && inN < inR * 0.5, `N-BOX ${inN.toFixed(2)} / ロードスター ${inR.toFixed(2)}`);
   check('N-BOX: 見た目の 車体の傾きは 他の車より 大きい (BODY_MOTION > 1.5)', spec.BODY_MOTION > 1.5 && CARS.filter((c) => c.id !== 'nbox').every((c) => c.BODY_MOTION === 1), `×${spec.BODY_MOTION}`);
   check('N-BOX: 定常円の 最大横 G は 細いタイヤ・高い重心 相応 (0.7〜0.95 G)', g > 0.7 && g < 0.95, `${g.toFixed(2)} G`);
+  // CVT: 全開加速中は 回転が ほぼ一定 (張り付き)・変速の トルク切れがない・踏み方で 回転が変わる・S モードは高め
+  const cvtRun = (thr: number, modeIdx: number) => {
+    let lo = 1e9, hi = 0, shifted = false, steps = new Set<number>();
+    run(1, (c) => { c.driveMode = modeIdx; }, () => ({ throttle: thr }), 25, (c) => { const v = kmh(c); if (v > 55 && v < 100) { lo = Math.min(lo, c.rpm); hi = Math.max(hi, c.rpm); steps.add(c.gear); } if (c.shifting) shifted = true; });
+    return { lo, hi, shifted, steps: steps.size };
+  };
+  const cf = cvtRun(1, 0), cp = cvtRun(0.4, 0), cs2 = cvtRun(1, 1);
+  check('N-BOX (CVT): 全開加速 55→100 km/h の 回転が ほぼ一定 (幅 250 rpm 未満)・トルク切れなし・比は 連続に動く (近い段が 3 つ以上 変わる)', spec.CVT && cf.hi - cf.lo < 250 && !cf.shifted && cf.steps >= 3, `${cf.lo.toFixed(0)}〜${cf.hi.toFixed(0)} rpm / 段の表示 ${cf.steps} 通り`);
+  check('N-BOX (CVT): 踏み方で 回転が変わる (4 割 < 3200 rpm < 全開)・S モードは ノーマルより 高い', cp.hi < 3200 && cf.lo > 5000 && cs2.lo > cf.lo + 200, `4 割 ${cp.lo.toFixed(0)}〜${cp.hi.toFixed(0)} / 全開 ${cf.lo.toFixed(0)}〜${cf.hi.toFixed(0)} / S ${cs2.lo.toFixed(0)}〜${cs2.hi.toFixed(0)} rpm`);
+  check('N-BOX (CVT): 他の 5 台は 段のある変速のまま', CARS.filter((c) => c.id !== 'nbox').every((c) => !c.CVT), CARS.filter((c) => c.CVT).map((c) => c.id).join(','));
 }
 
 // ---- コースを自動操縦で2周 ----

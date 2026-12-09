@@ -13,6 +13,8 @@ export interface DriveMode {
   upBase: number;       // アクセルを緩めたときの シフトアップ回転 [rpm]。踏むほど upBase + upSpan × 開度 まで引っ張る
   upSpan: number;
   assistScale: number;  // 走行アシストの強さ × (設定の強さ)
+  /** CVT の 目標回転 [rpm]: [わずかに踏んだとき, 全開のとき]。CVT の車だけ */
+  cvt?: [number, number];
 }
 
 /** エンジン音の作り (audio.ts) */
@@ -74,6 +76,7 @@ export interface CarRaw {
   TRACTION?: number;     // 発進・加速時の駆動グリップの上乗せ (縦方向は横より 食いつく)。省略 = 1
   ROLL_FRONT?: number;   // 左右の荷重移動を前軸が受け持つ割合 (大きいほど アンダー寄り)。省略 = 0.58
   BODY_MOTION?: number;  // 見た目の 車体の傾き (ロール・ピッチ) の倍率。背が高く 柔らかい車ほど 大きい。省略 = 1
+  CVT?: boolean;         // 無段変速 (GEARS の 最初と最後の比の間を 連続に動く。段は 表示・音のための いちばん近い段)
   sound: SoundSpec;
 }
 
@@ -82,6 +85,7 @@ export interface CarSpec extends CarRaw {
   LSD: number;
   ROLL_FRONT: number;
   BODY_MOTION: number;
+  CVT: boolean;
   TRACTION: number;
   WHEELBASE: number;
   FRONT_PEAK: number;
@@ -110,6 +114,7 @@ export function defineCar(r: CarRaw): CarSpec {
     LSD: r.LSD ?? 2.5,
     ROLL_FRONT: r.ROLL_FRONT ?? 0.58,
     BODY_MOTION: r.BODY_MOTION ?? 1,
+    CVT: r.CVT ?? false,
     TRACTION: r.TRACTION ?? 1,
     WHEELBASE: r.CG_FRONT + r.CG_REAR,
     FRONT_PEAK,
@@ -247,7 +252,7 @@ export const ROADSTER = defineCar({
 });
 
 export const NBOX = defineCar({
-  id: 'nbox', name: 'ホンダ N-BOX (緑)', blurb: '660cc 3 気筒ターボ・前輪駆動・CVT (7 段で近似)。背が高く 室内が広い軽自動車。右ハンドル。',
+  id: 'nbox', name: 'ホンダ N-BOX (緑)', blurb: '660cc 3 気筒ターボ・前輪駆動・CVT。背が高く 室内が広い軽自動車。右ハンドル。',
   MASS: 930, CG_FRONT: 1.0, CG_REAR: 1.52, CG_HEIGHT: 0.62, IZ: 1000,
   WHEEL_R: 0.279, FINAL: 5.4, GEARS: [2.6, 1.85, 1.38, 1.07, 0.84, 0.66, 0.52], REVERSE_RATIO: 2.6, EFF: 0.82,
   IDLE: 800, REDLINE: 7000, SHIFT_UP: 6000, AERO: 0.56, C_RR: 0.013,
@@ -258,10 +263,10 @@ export const NBOX = defineCar({
   T_NM: [55, 80, 98, 104, 104, 96, 82, 75, 64, 48, 30],
   TURBO: true, NA_FRAC: 0.62,
   GRIP: 0.85, DOWNFORCE: 0, DF_FRONT: 0.5, FRONT_BASE: 1, FRONT_EXTRA: 0,
-  TRACK: 1.30, LSD: 1, ROLL_FRONT: 0.66, BODY_MOTION: 2.2,
+  TRACK: 1.30, LSD: 1, ROLL_FRONT: 0.66, BODY_MOTION: 2.2, CVT: true,
   MODES: [
-    { id: 'normal', name: 'ノーマル', shiftUp: 0.22, shiftDown: 0.15, upBase: 3000, upSpan: 3000, assistScale: 1 },
-    { id: 'sport', name: 'S モード', shiftUp: 0.12, shiftDown: 0.09, upBase: 4000, upSpan: 2400, assistScale: 0.8 },
+    { id: 'normal', name: 'ノーマル', shiftUp: 0.22, shiftDown: 0.15, upBase: 3000, upSpan: 3000, assistScale: 1, cvt: [1500, 5500] },
+    { id: 'sport', name: 'S モード', shiftUp: 0.12, shiftDown: 0.09, upBase: 4000, upSpan: 2400, assistScale: 0.8, cvt: [2300, 5900] },
   ],
   sound: { cyl: 3, anchors: [800, 1300, 2000, 3000, 4200, 5400, 6900], pipeHz: 190, rough: 0.8, drive: 0.75, turbo: true },
 });
