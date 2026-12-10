@@ -708,7 +708,12 @@ function frame(now: number) {
   // 目: 動いている途中の 押しは 受けつけない。開閉は モーター音つき、長押しは ウィンク
   if (input.eyesRequested) { input.eyesRequested = false; if (body.popup && !body.popup.moving) { body.popup.toggle(); audio.popupMotor([0, 0.07]); syncEyes(); } }
   if (input.winkRequested) { input.winkRequested = false; if (body.popup && !body.popup.moving) { body.popup.wink(); audio.popupMotor([0, 0.69]); } }
-  car.aeroMul = body.popup ? 1 + 0.03 * body.popup.amount : 1;
+  {
+    // ダメージの 走りへの 影響 (P6, 軽め): 空気抵抗・エンジンの 力・前輪の 向き
+    const dm = damageOf(body);
+    car.aeroMul = (body.popup ? 1 + 0.03 * body.popup.amount : 1) * dm.drag;
+    car.dmgPower = dm.power; car.dmgPull = dm.pull;
+  }
   if (input.viewRequested) { input.viewRequested = false; if (hasCockpit) setView(view === 'cockpit' ? 'chase' : 'cockpit'); }
   if (input.resetRequested) {
     input.resetRequested = false;
@@ -865,7 +870,8 @@ function frame(now: number) {
   if (hudT > 0.1) {
     hudT = 0;
     $('speed').textContent = `${car.gear === -1 ? 'R' : car.gear === 0 ? 'N' : car.spec.CVT ? 'D' : car.gear}  ${Math.round(Math.abs(car.speed) * 3.6)} km/h`;
-    $('temps').innerHTML = `<span class="${car.tireTemp < 0.6 ? 'cold' : car.tireTemp > 1.3 ? 'hot' : ''}">TIRE ${tempBar(car.tireTemp / 1.6)}</span> <span class="${car.brakeTemp > 0.7 ? 'hot' : ''}">BRAKE ${tempBar(car.brakeTemp / 1.6)}</span>${car.brakeLock > 0.3 ? ' <span class="hot">LOCK</span>' : ''} ${wheelsHtml(car.wheelLoad)}`;
+    const dmgLvl = damageOf(body).level;
+    $('temps').innerHTML = `<span class="${car.tireTemp < 0.6 ? 'cold' : car.tireTemp > 1.3 ? 'hot' : ''}">TIRE ${tempBar(car.tireTemp / 1.6)}</span> <span class="${car.brakeTemp > 0.7 ? 'hot' : ''}">BRAKE ${tempBar(car.brakeTemp / 1.6)}</span>${car.brakeLock > 0.3 ? ' <span class="hot">LOCK</span>' : ''}${dmgLvl > 0.02 ? ` <span class="${dmgLvl > 0.5 ? 'hot' : ''}">DMG ${tempBar(dmgLvl)}</span>` : ''} ${wheelsHtml(car.wheelLoad)}`;
     if (touge) {
       const st = touge.state === 'done' ? 'GOAL' : touge.state === 'dnf' ? 'DNF' : `${Math.max(0, Math.min(100, (touge.progress / touge.course.length) * 100)).toFixed(0)}%`;
       $('lapinfo').innerHTML = `${touge.course.name} ・ ${st}<div class="big">${fmt(touge.time)}</div>BEST ${fmt(touge.best)}`;

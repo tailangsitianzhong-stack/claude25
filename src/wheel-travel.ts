@@ -1,5 +1,5 @@
 import type * as THREE from 'three';
-import { SUSP, type Body3D } from './body3d';
+import type { Body3D } from './body3d';
 
 /**
  * 車輪の 上下 (P4): 4 輪の 縮み (Body3D.comp) に 合わせて 車輪を 車体に 対して 上下させる。
@@ -7,7 +7,6 @@ import { SUSP, type Body3D } from './body3d';
  * 車輪は 押し上げられる ときは すぐ、伸びる ときは ばね下の 重さの ぶん 少し 遅れて 下がる (約 40 ms)。
  * どの 車体 (carbody*.ts) でも wheels の 子 = 車輪ごとの 軸 (pivot)。前後 = z の 符号 (前 = −)、左右 = x の 符号 (左 = −)
  */
-const G = 9.81;
 const UP = 0.09;      // 車体へ 入る 上限 [m] (フェンダーを 突き抜けない)
 const DOWN = 0.11;    // 垂れ下がる 下限 [m]
 
@@ -30,7 +29,7 @@ export class WheelTravel {
   }
 
   update(dt: number, s: Body3D) {
-    const w = 2 * Math.PI * SUSP.hz, sag = G / (w * w);
+    const sag = s.sag;
     const k = Math.min(1, dt * 25);
     for (let i = 0; i < 4; i++) {
       const want = Math.max(-DOWN, Math.min(UP, s.comp[i] - sag));

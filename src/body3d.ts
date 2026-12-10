@@ -13,8 +13,8 @@ import type { Car } from './car';
 import { newGround, type Stage } from './stage/stage';
 
 const G = 9.81;
-/** 乗り心地の 固有振動数 [Hz]・減衰比・底づきまでの 余裕 [m]・跳ね返り (底づき) */
-export const SUSP = { hz: 1.6, zeta: 0.42, bump: 0.09, rest: 0.15, climb: 0.7 };
+/** 跳ね返り (底づき)・段差を 上る 速さ。固有振動数・減衰比・底づきまでの 余裕は 車ごと (spec.SUSP, P6) */
+export const SUSP = { rest: 0.15, climb: 0.7 };
 
 const g = newGround();
 
@@ -62,14 +62,17 @@ export class Body3D {
 
   constructor(private car: Car) {}
 
+  /** 静止時の 沈み [m] (車ごと) */
+  get sag() { return this.geo().sag; }
+
   private geo() {
     const s = this.car.spec;
     const a = [s.CG_FRONT, s.CG_FRONT, -s.CG_REAR, -s.CG_REAR];
     const half = s.TRACK / 2, side = [-half, half, -half, half];
     const L = s.CG_FRONT + s.CG_REAR;
     const share = [s.CG_REAR / L / 2, s.CG_REAR / L / 2, s.CG_FRONT / L / 2, s.CG_FRONT / L / 2];   // 静止時の 1 輪の 荷重の 割合
-    const w = 2 * Math.PI * SUSP.hz, sag = G / (w * w);
-    return { a, side, share, w, sag, m: s.MASS, Ip: s.MASS * 1.15 * 1.15, Ir: s.MASS * 0.62 * 0.62 };
+    const w = 2 * Math.PI * s.SUSP.hz, sag = G / (w * w);
+    return { a, side, share, w, sag, zeta: s.SUSP.zeta, bump: s.SUSP.bump, m: s.MASS, Ip: s.MASS * 1.15 * 1.15, Ir: s.MASS * 0.62 * 0.62 };
   }
 
   /** 4 輪の 接地点 (x, z) */
@@ -102,7 +105,7 @@ export class Body3D {
 
   /** 1 ステップ (car.update の あと)。stage の 高さの 段 (立体交差) は 呼ぶ側が setLevel 済み */
   step(dt: number, stage: Stage) {
-    const c = this.car, { a, side, share, w, sag, m, Ip, Ir } = this.geo();
+    const c = this.car, { a, side, share, w, sag, zeta, bump, m, Ip, Ir } = this.geo();
     const dfz = c.spec.DOWNFORCE * c.vf * c.vf;
     const spd = Math.hypot(c.vx, c.vz);
     this.flipped = Math.cos(this.roll) < 0.34 || Math.cos(this.pitch) < 0.34;
@@ -134,10 +137,10 @@ export class Body3D {
       this.comp[i] = cmp;
       if (cmp <= 0) { this.cPrev[i] = cmp; this.load[i] = 0; continue; }
       const k = m * share[i] * w * w;                                  // 1 輪の ばね (静止時に sag だけ 沈む)
-      const cc = 2 * SUSP.zeta * Math.sqrt(k * m * share[i]);
+      const cc = 2 * zeta * Math.sqrt(k * m * share[i]);
       const vc = Math.max(-3, Math.min(3, (cmp - this.cPrev[i]) / dt));
       // 底づきの 手前 (bump) から 急に 硬くなる ゴム
-      const over = cmp - sag - SUSP.bump;
+      const over = cmp - sag - bump;
       let f = k * cmp + cc * vc + (over > 0 ? k * 12 * over + cc * 2 * Math.max(0, vc) : 0);
       f = Math.max(0, f);
       F[i] = f; Fsum += f;
@@ -154,7 +157,7 @@ export class Body3D {
     this.roll += this.wr * dt;
     // 底づき: 縮みの 限界 (sag + bump + 0.06) を 超えた 輪は 撃力で 止める (車体は 路面に めり込まない)
     this.landing = 0;
-    const lim = sag + SUSP.bump + 0.06;
+    const lim = sag + bump + 0.06;
     for (let it = 0; it < 3; it++) {
       for (let i = 0; i < 4; i++) {
         const tp2 = Math.sin(this.pitch), tr2 = Math.sin(this.roll);

@@ -76,6 +76,8 @@ export interface CarRaw {
   TRACTION?: number;     // 発進・加速時の駆動グリップの上乗せ (縦方向は横より 食いつく)。省略 = 1
   ROLL_FRONT?: number;   // 左右の荷重移動を前軸が受け持つ割合 (大きいほど アンダー寄り)。省略 = 0.58
   BODY_MOTION?: number;  // 見た目の 車体の傾き (ロール・ピッチ) の倍率。背が高く 柔らかい車ほど 大きい。省略 = 1
+  /** 乗り心地 (P6): 固有振動数 [Hz]・減衰比・底づきまでの 余裕 [m]。硬く 小さく 揺れる スーパーカー、柔らかく 大きく 揺れる 軽 など。省略 = R33 と 同じ */
+  SUSP?: { hz: number; zeta: number; bump: number };
   CVT?: boolean;         // 無段変速 (GEARS の 最初と最後の比の間を 連続に動く。段は 表示・音のための いちばん近い段)
   sound: SoundSpec;
 }
@@ -85,6 +87,7 @@ export interface CarSpec extends CarRaw {
   LSD: number;
   ROLL_FRONT: number;
   BODY_MOTION: number;
+  SUSP: { hz: number; zeta: number; bump: number };
   CVT: boolean;
   TRACTION: number;
   WHEELBASE: number;
@@ -114,6 +117,7 @@ export function defineCar(r: CarRaw): CarSpec {
     LSD: r.LSD ?? 2.5,
     ROLL_FRONT: r.ROLL_FRONT ?? 0.58,
     BODY_MOTION: r.BODY_MOTION ?? 1,
+    SUSP: r.SUSP ?? { hz: 1.6, zeta: 0.42, bump: 0.09 },
     CVT: r.CVT ?? false,
     TRACTION: r.TRACTION ?? 1,
     WHEELBASE: r.CG_FRONT + r.CG_REAR,
@@ -150,6 +154,7 @@ export const R33 = defineCar({
  */
 export const AVENTADOR = defineCar({
   id: 'aventador', name: 'アヴェンタドール LP700-4 (緑)', blurb: 'V12 自然吸気・ミッドシップ4WD・7速ISR。左ハンドル・フルデジタルメーター・パドルシフト・ドライブモード切替。',
+  SUSP: { hz: 2.0, zeta: 0.5, bump: 0.07 },
   MASS: 1625, CG_FRONT: 1.54, CG_REAR: 1.16, CG_HEIGHT: 0.45, IZ: 2400,
   WHEEL_R: 0.343, FINAL: 3.4, GEARS: [3.909, 2.438, 1.810, 1.458, 1.185, 0.967, 0.806], REVERSE_RATIO: 3.909, EFF: 0.9,
   IDLE: 900, REDLINE: 8500, SHIFT_UP: 8150, AERO: 0.47, C_RR: 0.014,
@@ -177,6 +182,7 @@ export const AVENTADOR = defineCar({
  */
 export const LFA = defineCar({
   id: 'lfa', name: 'レクサス LFA (白)', blurb: 'V10 自然吸気・フロントミッド後輪駆動・6速ASG。(外装・内装は準備中で R33 のまま)',
+  SUSP: { hz: 1.9, zeta: 0.48, bump: 0.075 },
   MASS: 1480, CG_FRONT: 1.355, CG_REAR: 1.25, CG_HEIGHT: 0.45, IZ: 2250,
   WHEEL_R: 0.346, FINAL: 4.302, GEARS: [3.231, 2.188, 1.609, 1.233, 0.970, 0.795], REVERSE_RATIO: 3.59, EFF: 0.9,
   IDLE: 1000, REDLINE: 9000, SHIFT_UP: 8700, AERO: 0.42, C_RR: 0.014,
@@ -205,6 +211,7 @@ export const LFA = defineCar({
  */
 export const CHALLENGER = defineCar({
   id: 'challenger', name: 'ダッジ チャレンジャー (黒)', blurb: 'スーパーチャージャー V8・後輪駆動・8速AT。左ハンドル。',
+  SUSP: { hz: 1.35, zeta: 0.36, bump: 0.1 },
   MASS: 2008, CG_FRONT: 1.267, CG_REAR: 1.679, CG_HEIGHT: 0.55, IZ: 3900,
   WHEEL_R: 0.363, FINAL: 2.62, GEARS: [4.71, 3.14, 2.10, 1.67, 1.29, 1.00, 0.84, 0.67], REVERSE_RATIO: 3.30, EFF: 0.88,
   IDLE: 700, REDLINE: 6200, SHIFT_UP: 6000, AERO: 0.52, C_RR: 0.015,
@@ -233,6 +240,7 @@ export const CHALLENGER = defineCar({
  */
 export const ROADSTER = defineCar({
   id: 'roadster', name: 'マツダ ロードスター (初代・赤)', blurb: '1.6L 自然吸気・後輪駆動・5速。軽くて素直。右ハンドル。リトラクタブルヘッドライト (「目」ボタンで開閉)。',
+  SUSP: { hz: 1.5, zeta: 0.4, bump: 0.085 },
   MASS: 940, CG_FRONT: 1.13, CG_REAR: 1.135, CG_HEIGHT: 0.42, IZ: 1150,
   WHEEL_R: 0.289, FINAL: 4.1, GEARS: [3.136, 1.888, 1.330, 1.0, 0.814], REVERSE_RATIO: 3.758, EFF: 0.84,
   IDLE: 850, REDLINE: 7000, SHIFT_UP: 6500, AERO: 0.39, C_RR: 0.014,
@@ -253,6 +261,7 @@ export const ROADSTER = defineCar({
 
 export const NBOX = defineCar({
   id: 'nbox', name: 'ホンダ N-BOX (緑)', blurb: '660cc 3 気筒ターボ・前輪駆動・CVT。背が高く 室内が広い軽自動車。右ハンドル。',
+  SUSP: { hz: 1.2, zeta: 0.32, bump: 0.11 },
   MASS: 930, CG_FRONT: 1.0, CG_REAR: 1.52, CG_HEIGHT: 0.62, IZ: 1000,
   WHEEL_R: 0.279, FINAL: 5.4, GEARS: [2.6, 1.85, 1.38, 1.07, 0.84, 0.66, 0.52], REVERSE_RATIO: 2.6, EFF: 0.82,
   IDLE: 800, REDLINE: 7000, SHIFT_UP: 6000, AERO: 0.56, C_RR: 0.013,

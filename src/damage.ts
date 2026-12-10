@@ -47,6 +47,9 @@ export class Damage {
   total = 0;
   /** 割れた 前の ライト: 左・右 (前照灯の 明るさに 使う) */
   frontLampsOut = [false, false];
+  /** 走りへの 影響 (P6, 軽め): 部位ごとの 傷み 0..1 と、前輪の 向きの ずれ (−1..1, + = 右) */
+  wear = { front: 0, rear: 0, left: 0, right: 0 };
+  private pullAcc = 0;
 
   /**
    * group = 車体 (この 座標で 当たりを 測る)。inner = 同じ 位置に 重なる 内装 (運転席まわり): いっしょに へこませる
@@ -72,7 +75,15 @@ export class Damage {
     if (v < 3) return;
     this.group.updateWorldMatrix(true, true);
     this.gi.copy(this.group.matrixWorld).invert();
-    this.jobs.push({ P: pw.clone().applyMatrix4(this.gi), N: nw.clone().transformDirection(this.gi), depth: Math.min(0.22, (v - 3) * 0.018), R: Math.min(1.1, 0.3 + v * 0.035), v, i: 0 });
+    const P = pw.clone().applyMatrix4(this.gi);
+    // 傷み: 当たりの 強さ (約 110 km/h で 当たる 速さ = 30 m/s で 1 回 0.6)。前 = −z
+    const sev = Math.min(1, (v - 3) / 27) * 0.6, w = this.wear;
+    if (P.z < -0.6) w.front = Math.min(1, w.front + sev);
+    else if (P.z > 0.6) w.rear = Math.min(1, w.rear + sev);
+    else if (P.x < 0) w.left = Math.min(1, w.left + sev); else w.right = Math.min(1, w.right + sev);
+    // 前輪の まわり (車体の 前半分) を 横から・角に 当てると 足回りが 曲がって その側へ 取られる
+    if (P.z < 0.3 && Math.abs(P.x) > 0.35) this.pullAcc = Math.max(-1, Math.min(1, this.pullAcc + Math.sign(P.x) * sev));
+    this.jobs.push({ P, N: nw.clone().transformDirection(this.gi), depth: Math.min(0.22, (v - 3) * 0.018), R: Math.min(1.1, 0.3 + v * 0.035), v, i: 0 });
   }
 
   /** 予約した 仕事を 進める (ms まで)。戻り値 = 残りが あるか */
@@ -311,6 +322,15 @@ export class Damage {
   }
 
   /** 前照灯の 明るさの 倍率 (片方 割れると 半分) */
+  /** エンジンの 力の 倍率 (前を 潰すと ラジエーターが 傷んで 最大 −12%) */
+  get power() { return 1 - 0.12 * this.wear.front; }
+  /** 空気抵抗の 倍率 (めくれた・へこんだ 外板で 最大 +11%) */
+  get drag() { const w = this.wear; return 1 + 0.05 * w.front + 0.02 * (w.rear + w.left + w.right); }
+  /** 前輪の 向きの ずれ [rad] (最大 0.35°: まっすぐ 走るには ほんの少し 当て舵) */
+  get pull() { return this.pullAcc * 0.006; }
+  /** 傷みの 合計 0..1 (表示用) */
+  get level() { const w = this.wear; return Math.min(1, (w.front + w.rear + w.left + w.right) / 2); }
+
   get headlight() { return 1 - 0.5 * (+this.frontLampsOut[0]) - 0.5 * (+this.frontLampsOut[1]); }
 
   /** 直す: 形・材質を すべて 元へ */
@@ -324,6 +344,7 @@ export class Damage {
     for (const [, c] of this.clones) c.dispose();
     this.clones = [];
     this.total = 0; this.frontLampsOut = [false, false];
+    this.wear = { front: 0, rear: 0, left: 0, right: 0 }; this.pullAcc = 0;
   }
 
   /** 検証用: へこんだ メッシュの 数・割れた 部品の 数 */

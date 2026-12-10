@@ -80,6 +80,11 @@ export class Car {
   aeroMul = 1;
   /** 前輪駆動で 前輪が 空転している度合い (0..1) */
   frontSpin = 0;
+  /** 前輪駆動の 前輪の 周速 - 車速 [m/s] (浮いて 空転したとき, P6) */
+  frontSlip = 0;
+  /** ダメージ (P6): 前輪の 向きの ずれ [rad] (+ = 右へ 取られる)・エンジンの 力の 倍率 (前を 潰すと 冷えが 落ちる) */
+  dmgPull = 0;
+  dmgPower = 1;
   vx = 0; vz = 0;
   omega = 0;            // 右回り正 [rad/s]
   gear = 1;             // 1..5, 0=N, -1=R
@@ -152,7 +157,7 @@ export class Car {
     this.gear = 1; this.rpm = IDLE; this.steer = this.delta = 0;
     this.speed = this.vf = this.vl = this.beta = 0;
     this.latAcc = this.longAcc = this.slip = this.wheelspin = this.ax = 0;
-    this.pitchA = this.pitchV = this.rollA = this.rollV = this.rearSlip = this.slideHold = this.relT = 0;
+    this.pitchA = this.pitchV = this.rollA = this.rollV = this.rearSlip = this.frontSlip = this.slideHold = this.relT = 0;
     this.shiftTimer = this.revTimer = this.sinceShift = this.driveSlow = this.kickTimer = this.kickCooldown = 0;
     this.boost = this.load = 0; this.limiter = this.shifting = false;
     this.cvtRatio = 0;
@@ -175,7 +180,7 @@ export class Car {
   idle(dt: number, throttle: number) {
     const { MASS, CG_FRONT, CG_REAR, CG_HEIGHT, IZ, WHEEL_R, FINAL, GEARS, REVERSE_RATIO, EFF, IDLE, REDLINE, SHIFT_UP, AERO, C_RR, TIRE_B_FRONT, TIRE_B_REAR, I_ENGINE, I_WHEELS, HALF_WIDTH, HALF_LENGTH, WHEELBASE, LOCK_SLIP, TURBO, GRIP, DOWNFORCE, DF_FRONT, FRONT_BASE, FRONT_EXTRA, torqueFull, torqueNA } = this.spec;
     const mode = this.spec.modes[Math.min(this.driveMode, this.spec.modes.length - 1)];
-    this.vx = this.vz = this.omega = this.rearSlip = 0;
+    this.vx = this.vz = this.omega = this.rearSlip = this.frontSlip = 0;
     this.gear = 0;
     const target = IDLE + throttle * (REDLINE - 300 - IDLE);
     this.rpm += (target - this.rpm) * Math.min(1, dt * (throttle > 0.05 ? 6 : 3));
@@ -220,7 +225,8 @@ export class Car {
     let lock = Math.min(MAX_LOCK, LOCK_SLIP + (WHEELBASE * mu0 * G) / Math.max(vf * vf, 1));
     // カウンターステア方向には車体スリップ角ぶん余計に切れる
     if (this.steer * beta > 0) lock = Math.min(MAX_LOCK, lock + Math.abs(beta));
-    let delta = this.steer * lock;
+    // ダメージで 足回りが 曲がると 前輪が 少し 片側へ 向く (まっすぐ 走るには 少し 当て舵)
+    let delta = this.steer * lock + this.dmgPull;
     // ドリフトアシスト: 車体が横を向いて滑っているとき、前輪を進行方向へ自動で切る (カウンターステア)。
     // プレイヤーの舵は上乗せ → 曲がる方へ切れば角度が深くなり、緩めれば浅くなる
     if (this.driftAssist > 0 && vf > 0 && spd0 > 6) {
@@ -333,8 +339,10 @@ export class Car {
     const wrW = (Math.abs(vf + this.rearSlip) / WHEEL_R) * ratio * (60 / (2 * Math.PI));   // 後輪の実回転ぶん
     // 低速は半クラッチ。CVT は トルクコンバーターで 発進から 目標回転の近くまで 回る
     const clutchRpm = drive > 0.05 ? (cvt ? Math.max(1500 + drive * 2300, cvtTarget - 700) : 1500 + drive * 2300) : IDLE;
-    let engineRpm = Math.max(wrW, clutchRpm);
-    const coupled = this.shiftTimer === 0 && hb < 0.5 && wrW >= clutchRpm - 50;   // クラッチがつながっている
+    // 前輪駆動は 前輪の 空転 (浮いたとき) も エンジンを 回す
+    const wrD = FRONT_BASE >= 1 ? Math.max(wrW, (Math.abs(vf + this.frontSlip) / WHEEL_R) * ratio * (60 / (2 * Math.PI))) : wrW;
+    let engineRpm = Math.max(wrD, clutchRpm);
+    const coupled = this.shiftTimer === 0 && hb < 0.5 && wrD >= clutchRpm - 50;   // クラッチがつながっている
     // クラッチキック: クラッチを切って回転を上げ、つなぎ直す → エンジン+フライホイールの勢いで後輪が一気に空転する
     if (kickFire && this.shiftTimer === 0 && hb < 0.5) {
       const add = Math.max(0, Math.min(2800, REDLINE - 300 - engineRpm));
@@ -354,8 +362,9 @@ export class Car {
       if (drive > 0.02) {
         if (engineRpm < REDLINE) torque = torqueNA(engineRpm) * drive + (torqueFull(engineRpm) - torqueNA(engineRpm)) * this.boost;
         else this.limiter = drive > 0.9;                                    // 燃料カット
-      } else if (wrW > IDLE * 1.3) torque = -(12 + wrW * 0.008);           // エンジンブレーキ
+      } else if (wrD > IDLE * 1.3) torque = -(12 + wrD * 0.008);           // エンジンブレーキ
     }
+    if (torque > 0) torque *= this.dmgPower;
     this.load += (clamp(torque / Math.max(torqueFull(engineRpm), 1), 0, 1) - this.load) * Math.min(1, dt * 20);
     this.shifting = this.shiftTimer > 0;
     if (reverse && vf < -12) torque = Math.min(torque, 0);
@@ -390,6 +399,7 @@ export class Car {
     // 滑っている (β が大きい) か、舵を戻しているのに車体が勢いよく回っている (ヨーレートが大きい = スピン気味)
     const relK = (1 - hold) * Math.max(clamp((aB - 0.1) / 0.15, 0, 1), clamp((yawEx - 0.15) / 0.3, 0, 1)) * (this.driftAssist > 0 ? clamp((this.relT - 0.06) / 0.1, 0, 1) : clamp(this.relT / 0.03, 0, 1)) * (reverse ? 0 : 1);
     if (slide > 0 && drive > 0.4) Fdrive = Math.max(Fdrive * (1 + 0.7 * slide * drive), Dr0 * 0.95 * slide * Math.min(1, drive * 1.25));
+    const FdriveAll = Fdrive;
     let Fdf = 0;
     if (Fdrive !== 0) {
       const want = Math.max(clamp((Math.abs(Fdrive) * 0.85 / Dr0 - 0.55) / 0.45, 0, 1), clamp((Math.abs(kapR) - 0.04) / 0.12, 0, 1));
@@ -404,22 +414,31 @@ export class Car {
         Fdf = Math.sign(Fdf) * capF;
       } else if (ff) this.frontSpin = 0;
       // TCS (アシスト): いまの旋回に必要な横力を残す範囲まで後輪の駆動を絞り、空転し始めたらさらに絞る
-      if (assistE > 0 && kickK === 0 && drive > 0.02) {
+      if (onGround && assistE > 0 && kickK === 0 && drive > 0.02) {
         const tcCap = Math.max(0.15 * Dr0, Math.sqrt(Math.max(0, (0.95 * Dr0) ** 2 - Fyr0 * Fyr0)));
         const cap = (Dr0 + (tcCap - Dr0) * assistE) * lsdCap * this.spec.TRACTION;
         if (Math.abs(Fdrive) > cap) Fdrive = Math.sign(Fdrive) * cap;
         Fdrive *= 1 - assistE * clamp((Math.abs(kapR) - 0.05) / 0.08, 0, 1);
       }
     }
-    if (relK > 0 && kickK === 0) Fdrive = Math.sign(Fdrive) * Math.min(Math.abs(Fdrive), Dr0 * (1 - 0.5 * relK));   // 離したら駆動を絞って後輪を食い付かせる
+    if (onGround && relK > 0 && kickK === 0) Fdrive = Math.sign(Fdrive) * Math.min(Math.abs(Fdrive), Dr0 * (1 - 0.5 * relK));   // 離したら駆動を絞って後輪を食い付かせる
     // 舵が中立でほぼ直進のとき (= まっすぐ走りたい) は、後輪が空転しない範囲に駆動を留める (アシストの有無にかかわらず)。
     // 空転したままだと後輪の横グリップがなくなり、路面のわずかな横傾斜 (カント・かまぼこ) でも 勝手に向きが変わっていく。
     // 舵を入れる・キック・サイドブレーキ・すでに滑っている (ドリフト) ときは効かせない
     const straightK = clamp(this.relT / 0.05, 0, 1) * (1 - clamp((aB - 0.05) / 0.08, 0, 1)) * (1 - clamp((Math.abs(omega) - 0.08) / 0.1, 0, 1))
       * (reverse || kickK > 0 || hb > 0.05 ? 0 : 1);
-    if (straightK > 0 && Fdrive > 0) {
+    // (浮いている間は どれも 効かせない: タイヤが 路面に ないので エンジンの 力で 空転し、回転が 吹け上がる, P6)
+    if (onGround && straightK > 0 && Fdrive > 0) {
       Fdrive = Math.min(Fdrive, Dr0 * this.spec.TRACTION * (1 - 0.06 * straightK));
       Fdrive *= 1 - 0.95 * straightK * clamp((Math.abs(kapR) - 0.08) / 0.1, 0, 1);   // 空転し始めたら 一気に絞って 食い付かせる
+    }
+    // 前輪駆動: 浮いた 前輪は エンジンの 力だけで 回る (吹け上がる)。着地すると 路面に つかまって すぐ 戻る
+    if (ff) {
+      if (!onGround && this.shiftTimer === 0 && hb < 0.5) {
+        const mEqF = (I_ENGINE * ratio * ratio + I_WHEELS) / (WHEEL_R * WHEEL_R);
+        this.frontSlip = clamp(this.frontSlip + (dt * FdriveAll) / mEqF, 0, 80);
+      } else this.frontSlip *= Math.exp(-dt / (onGround ? 0.12 : 0.5));
+      if (this.frontSlip > 0.5) this.frontSpin = Math.max(this.frontSpin, clamp(this.frontSlip / 6, 0, 1));
     }
     if (kickK > 0 && !reverse && !ff) Fdrive = Math.max(Fdrive, Dr0 * (0.6 + 0.25 * kickK));   // キック直後はつながったクラッチで押し続ける
 
